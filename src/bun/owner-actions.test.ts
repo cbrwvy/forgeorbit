@@ -19,6 +19,7 @@ test("nothing waits on an empty database", () => {
     deploymentRequestHolds: [],
     deploymentExecutionAuthHolds: [],
     projectPermissionRequests: [],
+    handsoffBlockers: [],
   });
 });
 

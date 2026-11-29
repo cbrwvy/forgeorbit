@@ -8,7 +8,7 @@ import type { Page, Request } from "@playwright/test";
 const SECTIONS = ["general", "providers", "autonomy", "plans", "tools", "library", "advanced"] as const;
 const PANELS: Record<(typeof SECTIONS)[number], string[]> = {
   general: ["appearance", "preferences"],
-  providers: ["harnesses", "accounts", "ai_router"],
+  providers: ["harnesses"],
   autonomy: ["autonomy_layers", "autonomy_policy", "owner_trust"],
   plans: ["execution_plans"],
   tools: ["tools", "git", "tool_links"],
@@ -44,6 +44,10 @@ test("Settings shows its sections and every previous panel is reachable", async 
     await dialog.getByTestId(`settings-nav-${section}`).click();
     await expect(dialog.getByTestId(`settings-nav-${section}`)).toHaveAttribute("aria-current", "page");
     for (const panel of PANELS[section]) await expect(dialog.getByTestId(`settings-sub-${panel}`)).toBeVisible();
+    if (section === "providers") {
+      await dialog.getByTestId("providers-advanced-accounts").locator("summary").click();
+      await expect(dialog.getByTestId("accounts-dashboard")).toBeVisible();
+    }
   }
 });
 

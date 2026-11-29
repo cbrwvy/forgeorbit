@@ -8,6 +8,11 @@ import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
 import { openBrainStore } from "./brain-store.ts";
 
+const originalColumns = (db: Database, table: string): string[] =>
+  db.query(`PRAGMA table_info(${table})`).all().map((c) => String((c as { name: unknown }).name));
+const projectRows = (rows: Record<string, unknown>[], cols: string[]) =>
+  rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c]])));
+
 /**
  * Direction 17: a disposable schema-142 profile (core database plus Brain store)
  * upgrades to migration 143 without changing a Brain record. Nothing here is the
@@ -47,7 +52,8 @@ test("a schema-142 profile with Brain records upgrades through 143 and keeps eve
     );
 
     const tables = ["projects", "brain_extraction_candidates", "brain_context_grants", "brain_memory_proposals"];
-    const before = tables.map((table) => core.query(`SELECT * FROM ${table}`).all());
+    const original = tables.map((table) => originalColumns(core, table));
+    const before = tables.map((table) => core.query(`SELECT * FROM ${table}`).all() as Record<string, unknown>[]);
     const files = (dir: string) =>
       readdirSync(dir, { recursive: true })
         .map(String)
@@ -58,7 +64,7 @@ test("a schema-142 profile with Brain records upgrades through 143 and keeps eve
     expect(filesBefore.length).toBeGreaterThan(0);
 
     expect(migrate(core, migrations)).toEqual(ids.slice(at));
-    expect(tables.map((table) => core.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(tables.map((table, i) => projectRows(core.query(`SELECT * FROM ${table}`).all() as Record<string, unknown>[], original[i]!))).toEqual(before);
     expect(core.query(`SELECT name FROM sqlite_master WHERE name = 'router_v2_issued_plans'`).all()).toHaveLength(1);
     expect(files(path.join(root, "brain"))).toEqual(filesBefore);
 

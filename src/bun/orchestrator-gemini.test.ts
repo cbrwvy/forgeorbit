@@ -37,6 +37,7 @@ test("startTask (gemini) sets tmux_session + persists the self-issued uuid as ge
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -69,6 +70,7 @@ test("sendInput (gemini, idle) spawns a NEW run row that resumes the same sessio
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -109,6 +111,7 @@ test("sendInput (gemini, busy) queues the follow-up; it spawns after the active 
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

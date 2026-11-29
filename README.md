@@ -31,9 +31,15 @@ Coding agents are useful individually, but coordinating tasks, context, review a
 
 ## Screenshots
 
+### Dashboard
+
 ![ForgeOrbit Home with sample projects, work awaiting review, and Emergency Stop](docs/screenshots/home.png)
 
-The dark-mode views use sample projects, tasks and agent profiles. [Project Kanban](docs/screenshots/kanban.png) · [Agent profiles](docs/screenshots/agents.png) · [Provider settings](docs/screenshots/providers.png) · [Pipeline editor](docs/screenshots/pipelines.png) · [Execution plans](docs/screenshots/execution-plans.png)
+### Project Kanban
+
+![ForgeOrbit project board with Backlog, Inbox, Ready, Running, Blocked, Review and Done columns, assigned agents, priorities and execution status](docs/screenshots/kanban.png)
+
+The dark-mode views use sample projects, tasks and agent profiles. [Agent profiles](docs/screenshots/agents.png) · [Provider settings](docs/screenshots/providers.png) · [Pipeline editor](docs/screenshots/pipelines.png) · [Execution plans](docs/screenshots/execution-plans.png)
 
 ## Core Capabilities
 
@@ -80,7 +86,7 @@ ForgeOrbit uses locally installed tools and their existing logins. Availability,
 | Gemini CLI (`gemini`) | CLI discovery and a structured, tmux-backed turn adapter. |
 | fx (`fx`) | Agent Client Protocol adapter and Gateway model discovery. The Gateway account represents the routing service. |
 | Cursor (`cursor-agent`) | Manual task adapter with structured output. Isolated autonomous execution is blocked by the macOS sandbox conflict. |
-| DeepSeek DSH | Read-only detection. Live execution is unsupported. |
+| DeepSeek DSH | Installed-CLI detection plus an optional custom manual harness. The installed CLI's `headless` profile needs a DeepSeek API key; autonomous provider-runtime execution remains blocked. |
 | Custom CLI | Configurable executable, arguments and prompt delivery for manual runs or captured output. |
 
 Managed mission execution has narrower eligibility than the manual task interface. The runtime contract describes the recorded and authorized paths and their account boundaries. [Provider runtime](docs/architecture/provider-runtime.md)
@@ -133,7 +139,7 @@ Development mode uses a separate data directory (`~/.agetor-dev`) and API port (
 ```bash
 bun run typecheck
 bun scripts/audit-i18n.ts
-bun test
+bun test --isolate
 ```
 
 ### Build a Local macOS App Bundle (Unsigned / Ad-hoc)

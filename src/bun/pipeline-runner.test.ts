@@ -3011,7 +3011,8 @@ test("Medium 4: a response with no valid handoff but a pending interaction block
   await waitFor(() => {
     const t = tasks.get(parentId);
     const stillBlocked = t?.pipelineRun?.blocked.some((b) => b.taskId === stepAId);
-    return stillBlocked === false ? t : undefined;
+    const record = t?.pipelineRun?.history.find((h) => h.stepId === A.id);
+    return stillBlocked === false && (record?.responseKind ?? null) === null ? t : undefined;
   });
   const afterRunning = tasks.get(parentId)!.pipelineRun!;
   const recordAfterRunning = afterRunning.history.find((h) => h.stepId === A.id);

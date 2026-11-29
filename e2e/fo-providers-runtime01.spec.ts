@@ -5,6 +5,7 @@ test("Owner inspects provider runtime readiness without starting a run", async (
   await gotoApp(page, backend.bootBase);
   const dialog = await openSettingsGeneral(page);
   await dialog.getByTestId("settings-nav-providers").click();
+  await dialog.getByTestId("providers-system-diagnostics").locator("summary").first().click();
   const matrix = dialog.getByTestId("provider-runtime-matrix");
   await expect(matrix).toBeVisible();
   await expect(matrix.getByTestId("provider-runtime-codex")).toContainText("Not authorized");

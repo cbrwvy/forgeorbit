@@ -20,21 +20,14 @@ export function deepseekHome(harness: Harness): string {
 }
 
 /**
- * Check whether DeepSeek has local credentials configured (API key env var or
- * non-empty `$DSH_HOME/.credentials.yaml` records). Read-only, never returns
- * secrets to callers.
+ * Check whether DeepSeek has a usable API credential configured. Only a real
+ * `DEEPSEEK_API_KEY` / `sk-…` secret counts: a `$DSH_HOME/.credentials.yaml`
+ * can hold unrelated OAuth grants for the desktop app, and those do not make
+ * the CLI's `headless` profile executable (the live check fails with
+ * `MISSING_CREDENTIAL`). Read-only, never returns secrets to callers.
  */
 export function hasDeepSeekLocalCredentials(harness: Harness, env?: Record<string, string>): boolean {
-  const effectiveKey = readDeepSeekApiKey(harness, env);
-  if (effectiveKey) return true;
-  try {
-    const credsPath = path.join(deepseekHome(harness), ".credentials.yaml");
-    if (!existsSync(credsPath)) return false;
-    const raw = readFileSync(credsPath, "utf8");
-    return /\brecords\s*:\s*\n\s*-/.test(raw) || /\b(?:token|secret)\s*:\s*["']?[^\s"']+/.test(raw);
-  } catch {
-    return false;
-  }
+  return readDeepSeekApiKey(harness, env) !== null;
 }
 
 /**

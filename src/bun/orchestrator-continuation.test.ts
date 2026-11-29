@@ -97,6 +97,7 @@ async function createTaskWithAgent(title: string, agent: "claude-code" | "codex"
     agent,
     workdir: process.cwd(),
     isolation: "none", // don't materialize a worktree off the live repo during tests
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   createdTaskIds.push(created.task.id);

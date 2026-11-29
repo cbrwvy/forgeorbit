@@ -29,7 +29,7 @@
     "release:build-only": "bun run build:stable && bun scripts/verify-release.ts",
     "release:upload-only": "bun scripts/upload-release.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test",
+    "test": "bun test --isolate",
     "version:next": "bun scripts/version.ts",
     "version:build": "bun scripts/version.ts build",
     "verify:provenance": "bun scripts/verify-provenance.ts"

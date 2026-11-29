@@ -81,7 +81,7 @@ test("2. Upgrade from 091 to 092 applies only 092 and preserves existing tables"
     );
 
     const upgraded = migrate(db, migrations);
-    expect(upgraded).toEqual(["092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression"]);
+    expect(upgraded).toEqual(migrations.slice(index092).map((m) => m.id));
 
     const task = db.query<{ id: string }, []>("SELECT id FROM tasks WHERE id = 't1'").get();
     expect(task?.id).toBe("t1");

@@ -545,6 +545,11 @@ export async function run(cmd: string[], cwd?: string, timeoutMs = 10_000): Prom
   try {
     proc = Bun.spawn(cmd, {
       cwd,
+      // Pass the CURRENT environment explicitly. Bun.spawn does not always
+      // re-read process.env for executable lookup when `env` is omitted
+      // (notably a PATH changed after startup), which made test seams and
+      // runtime credential-dir overrides silently invisible to git/gh.
+      env: { ...process.env },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",

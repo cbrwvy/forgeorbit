@@ -1281,6 +1281,11 @@ function recordedIds(db: Database): string[] {
 }
 
 const through = (id: string) => migrations.slice(0, migrations.findIndex((m) => m.id === id) + 1);
+const from = (id: string) => {
+  const at = migrations.findIndex((m) => m.id === id);
+  return migrations.slice(at).map((m) => m.id);
+};
+const without = (ids: string[], ...excluded: string[]) => ids.filter((id) => !excluded.includes(id));
 const throughManagers = through("070_project_managers");
 const estimation = migrations.find((m) => m.id === "074_project_estimation")!;
 
@@ -1315,7 +1320,7 @@ test("a database at 070-071 gains 072 through 076 and keeps its rows", () => {
   db.run(
     `INSERT INTO project_manager_executions (id, project_path, task_id, status, data, created_at, updated_at) VALUES ('e1', '/p', 't1', 'started', '{}', 1, 1)`,
   );
-  expect(migrate(db, migrations)).toEqual(["072_task_scheduling", "073_execution_batches", "074_project_estimation", "075_portfolio_manager", "076_account_quota_core", "077_cluster_registry", "078_knowledge_documents", "079_ai_employees", "080_infrastructure_inventory", "081_employee_task_assignments", "082_knowledge_context", "084_organization_assignment_proposals", "085_employee_execution_attribution", "086_head_portfolio_binding", "087_employee_professional_profiles", "088_employee_hiring_proposals", "088a_legacy_hiring_compatibility", "089_hiring_proposal_dedup", "090_professional_runtime", "091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression"]);
+  expect(migrate(db, migrations)).toEqual(from("072_task_scheduling"));
   expect(db.query("SELECT id FROM project_manager_executions").get()).toEqual({ id: "e1" });
   expect(managerTables(db)).toEqual(MANAGER_TABLES);
   expect(migrate(db, migrations)).toEqual([]);
@@ -1332,13 +1337,7 @@ test("a database with the legacy 071_project_estimation id is backfilled to 074,
     `INSERT INTO project_estimation (project_path, settings, backlog_fingerprint, updated_at) VALUES ('/tmp/kept', '{}', 'v1:0:0', 1)`,
   );
   // The legacy id is not the manager-executions migration: 071 still runs.
-  expect(migrate(db, migrations)).toEqual([
-    "071_project_manager_executions",
-    "072_task_scheduling",
-    "073_execution_batches",
-    "075_portfolio_manager",
-    "076_account_quota_core", "077_cluster_registry", "078_knowledge_documents", "079_ai_employees", "080_infrastructure_inventory", "081_employee_task_assignments", "082_knowledge_context", "084_organization_assignment_proposals", "085_employee_execution_attribution", "086_head_portfolio_binding", "087_employee_professional_profiles", "088_employee_hiring_proposals", "088a_legacy_hiring_compatibility", "089_hiring_proposal_dedup", "090_professional_runtime", "091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression",
-  ]);
+  expect(migrate(db, migrations)).toEqual(without(from("071_project_manager_executions"), "074_project_estimation"));
   expect(db.query("SELECT project_path AS path FROM project_estimation").get()).toEqual({ path: "/tmp/kept" });
   const recorded = recordedIds(db);
   expect(recorded).toContain("074_project_estimation");
@@ -1351,7 +1350,7 @@ test("a database with the legacy 071_project_estimation id is backfilled to 074,
   migrate(both, through("071_project_manager_executions"));
   both.exec(projectEstimationSql);
   both.run(`INSERT INTO _migrations (id, applied_at) VALUES ('071_project_estimation', 1)`);
-  expect(migrate(both, migrations)).toEqual(["072_task_scheduling", "073_execution_batches", "075_portfolio_manager", "076_account_quota_core", "077_cluster_registry", "078_knowledge_documents", "079_ai_employees", "080_infrastructure_inventory", "081_employee_task_assignments", "082_knowledge_context", "084_organization_assignment_proposals", "085_employee_execution_attribution", "086_head_portfolio_binding", "087_employee_professional_profiles", "088_employee_hiring_proposals", "088a_legacy_hiring_compatibility", "089_hiring_proposal_dedup", "090_professional_runtime", "091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression"]);
+  expect(migrate(both, migrations)).toEqual(without(from("072_task_scheduling"), "074_project_estimation"));
   expect(managerTables(both)).toEqual(MANAGER_TABLES);
   db.close();
   both.close();
@@ -1364,13 +1363,7 @@ test("a database that already applied 074 still gets 071-073 inserted ahead of i
   db.run(
     `INSERT INTO project_estimation (project_path, settings, backlog_fingerprint, updated_at) VALUES ('/tmp/proj', '{}', 'v1:0:0', 1)`,
   );
-  expect(migrate(db, migrations)).toEqual([
-    "071_project_manager_executions",
-    "072_task_scheduling",
-    "073_execution_batches",
-    "075_portfolio_manager",
-    "076_account_quota_core", "077_cluster_registry", "078_knowledge_documents", "079_ai_employees", "080_infrastructure_inventory", "081_employee_task_assignments", "082_knowledge_context", "084_organization_assignment_proposals", "085_employee_execution_attribution", "086_head_portfolio_binding", "087_employee_professional_profiles", "088_employee_hiring_proposals", "088a_legacy_hiring_compatibility", "089_hiring_proposal_dedup", "090_professional_runtime", "091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression",
-  ]);
+  expect(migrate(db, migrations)).toEqual(without(from("071_project_manager_executions"), "074_project_estimation"));
   expect(db.query("SELECT project_path AS path FROM project_estimation").get()).toEqual({ path: "/tmp/proj" });
   expect(managerTables(db)).toEqual(MANAGER_TABLES);
   expect(migrate(db, migrations)).toEqual([]);
@@ -1378,7 +1371,7 @@ test("a database that already applied 074 still gets 071-073 inserted ahead of i
   // Main's build (071) followed by the renumbered estimation build (074).
   const mixed = new Database(":memory:");
   migrate(mixed, [...through("071_project_manager_executions"), estimation]);
-  expect(migrate(mixed, migrations)).toEqual(["072_task_scheduling", "073_execution_batches", "075_portfolio_manager", "076_account_quota_core", "077_cluster_registry", "078_knowledge_documents", "079_ai_employees", "080_infrastructure_inventory", "081_employee_task_assignments", "082_knowledge_context", "084_organization_assignment_proposals", "085_employee_execution_attribution", "086_head_portfolio_binding", "087_employee_professional_profiles", "088_employee_hiring_proposals", "088a_legacy_hiring_compatibility", "089_hiring_proposal_dedup", "090_professional_runtime", "091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression"]);
+  expect(migrate(mixed, migrations)).toEqual(without(from("072_task_scheduling"), "074_project_estimation"));
   expect(migrate(mixed, migrations)).toEqual([]);
   db.close();
   mixed.close();

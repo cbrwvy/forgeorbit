@@ -419,7 +419,11 @@ function readCodexLocalAuth(harness: Harness, env: Record<string, string>): Stat
   } catch {
     // ignore malformed auth.json
   }
-  if (process.env.AGETOR_CODEX_DRIVER === "fake" && harness.home === null) {
+  // The in-process fake driver needs no login, and it is exactly the test
+  // seam every isolated e2e/unit backend uses. Re-homing the harness inside
+  // the disposable profile (so credential reads never touch the Owner's
+  // files) must not turn that fake driver into a false "logged out".
+  if (process.env.AGETOR_CODEX_DRIVER === "fake") {
     return { loggedIn: null, authHelp: null };
   }
   return { loggedIn: false, authHelp: "Run codex login to sign in." };
@@ -897,14 +901,35 @@ export function checkAllHarnesses(): Promise<HarnessStatus[]> {
   // Passive dashboard reads must not launch Codex, Claude profiles, or arbitrary custom CLIs.
   // Filesystem binary presence is distinct from auth and execution readiness.
   return Promise.all(
-    harnesses.list().map((h) =>
-      checkHarness(
-        h,
-        h.kind === "codex" || h.kind === "custom" || isClaudeProfile(h)
-          ? { probeVersion: false }
-          : undefined,
-      ),
-    ),
+    harnesses.list().map(async (h) => {
+      try {
+        return await checkHarness(
+          h,
+          h.kind === "codex" || h.kind === "custom" || isClaudeProfile(h)
+            ? { probeVersion: false }
+            : undefined,
+        );
+      } catch (error) {
+        // A stale Codex registration (its directory moved, its binding was
+        // withdrawn, …) must make THAT harness unavailable — never turn the
+        // whole provider screen into a 500. `selectedCodexAccount` throws
+        // by design when a registration can no longer be honoured.
+        return {
+          harnessId: h.id,
+          kind: h.kind,
+          bin: resolveBin(h),
+          available: false,
+          path: null,
+          version: null,
+          reason: error instanceof Error ? error.message : String(error),
+          installHint: null,
+          loggedIn: null,
+          authHelp: null,
+          account: null,
+          usage: null,
+        } satisfies HarnessStatus;
+      }
+    }),
   );
 }
 

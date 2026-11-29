@@ -92,6 +92,7 @@ async function createClaudeTask(title: string): Promise<string> {
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none", // don't materialize a worktree off the live repo during tests
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   createdTaskIds.push(created.task.id);
@@ -330,6 +331,7 @@ test("regression guard: a codex task with no subagent rows settles straight to r
       agent: "codex",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     createdTaskIds.push(created.task.id);

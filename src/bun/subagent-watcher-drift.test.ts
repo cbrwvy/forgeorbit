@@ -350,6 +350,7 @@ test(
         agent: "claude-code",
         workdir,
         isolation: "none",
+        column: "ready",
       });
       if ("error" in created) throw new Error(created.error);
       const taskId = created.task.id;

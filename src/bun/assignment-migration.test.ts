@@ -4,6 +4,18 @@ import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
 import { InfrastructureCore } from "./infrastructure-core.ts";
 
+/**
+ * `SELECT *` shape changes as later migrations add columns to shared tables.
+ * The 081 contract is about preserving the ROWS that existed at 081, so
+ * project each row onto the column set read before the migration.
+ */
+function originalColumns(db: Database, table: string): string[] {
+  return db.query(`PRAGMA table_info(${table})`).all().map((column) => String((column as { name: unknown }).name));
+}
+function projectRows(rows: Record<string, unknown>[], columns: string[]): Record<string, unknown>[] {
+  return rows.map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
+}
+
 test("081 follows the real 080 infrastructure inventory and applies from a database at 079 or at 080", () => {
   const ids = migrations.map((migration) => migration.id);
   const at079 = ids.indexOf("079_ai_employees");
@@ -49,9 +61,10 @@ test("081 adds assignment tables without rewriting employees, tasks, runs, or pr
     );
     const employeeColumns = db.query(`PRAGMA table_info(ai_employees)`).all();
     const tables = ["projects", "tasks", "runs", "ai_employees", "ai_employee_events", "project_managers"];
-    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all());
+    const original = tables.map((table) => originalColumns(db, table));
+    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all() as Record<string, unknown>[]);
     expect(migrate(db, migrations)).toEqual(migrations.map(m => m.id).slice(at));
-    expect(tables.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(tables.map((table, i) => projectRows(db.query(`SELECT * FROM ${table}`).all() as Record<string, unknown>[], original[i]!))).toEqual(before);
     expect(db.query(`PRAGMA table_info(ai_employees)`).all()).toEqual(employeeColumns);
     expect(db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'employee_task_assignment%' ORDER BY name`).all()).toEqual([
       { name: "employee_task_assignment_events" },
@@ -106,9 +119,10 @@ test("081 applied over a populated 080 keeps infrastructure, knowledge, employee
     );
     new InfrastructureCore(db, { now: () => 50 }).create({ name: "Host", resourceType: "vps", clusterIds: ["3f1c7c1e-0a41-4d7e-9a5b-0b3a6f1d2e90"] });
     const tables = ["projects", "clusters", "knowledge_documents", "knowledge_revisions", "ai_employees", "infrastructure_resources", "infrastructure_cluster_links"];
-    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all());
+    const original = tables.map((table) => originalColumns(db, table));
+    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all() as Record<string, unknown>[]);
     expect(migrate(db, migrations)).toEqual(migrations.map(m => m.id).slice(at));
-    expect(tables.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(tables.map((table, i) => projectRows(db.query(`SELECT * FROM ${table}`).all() as Record<string, unknown>[], original[i]!))).toEqual(before);
 
     db.run(
       `INSERT INTO employee_task_assignments (id, task_id, project_path, employee_id, status, provenance, revision, created_at, updated_at, assigned_at)

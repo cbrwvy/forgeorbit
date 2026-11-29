@@ -38,6 +38,9 @@ test("ordinary HOME resolution and the temporary test fallback precede imports",
     plugins: [{ name: "inert-app-import", setup(build) {
       build.onResolve({ filter: /^\.\/index\.ts$/ }, () => ({ path: "inert-app", namespace: "test" }));
       build.onLoad({ filter: /.*/, namespace: "test" }, () => ({ loader: "ts", contents: `import {resolveDataDir} from ${JSON.stringify(path.join(import.meta.dir, "data-dir.ts"))}; console.log(JSON.stringify({data: resolveDataDir()}));` }));
+    } },{ name: "stub-unused-chromium-bidi", setup(build) {
+      build.onResolve({ filter: /^chromium-bidi(\/|$)/ }, () => ({ path: "chromium-bidi-stub", namespace: "test-stub" }));
+      build.onLoad({ filter: /.*/, namespace: "test-stub" }, () => ({ loader: "js", contents: "module.exports = { BidiMapper: class {}, BidiCdpConnection: class {} };" }));
     } }] });
   expect(built.success).toBe(true);
   for (const nodeEnv of ["production", "test"]) {

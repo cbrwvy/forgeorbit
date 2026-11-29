@@ -52,7 +52,7 @@ async function startedWorktreeTask(opts: { title: string; prompt?: string }) {
   const { tasks, harnesses } = await import("./db.ts");
   harnesses.setEnabled("claude-code", true);
   const repo = await makeRepo();
-  const created = await createTask({ title: opts.title, prompt: opts.prompt ?? "p", agent: "claude-code", workdir: repo, isolation: "worktree" });
+  const created = await createTask({ title: opts.title, prompt: opts.prompt ?? "p", agent: "claude-code", workdir: repo, isolation: "worktree", column: "ready" });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
   const started = await startTask(taskId);
@@ -244,7 +244,7 @@ test("teardownBranchesForTask never names the default branch and is empty for is
   });
   tasks.delete(taskId);
 
-  const plain = await createTask({ title: "plain", prompt: "p", agent: "claude-code", workdir: repoMain, isolation: "none" });
+  const plain = await createTask({ title: "plain", prompt: "p", agent: "claude-code", workdir: repoMain, isolation: "none", column: "ready" });
   if ("error" in plain) throw new Error(plain.error);
   expect((await teardownBranchesForTask(plain.task)).branches).toEqual([]);
   tasks.delete(plain.task.id);
@@ -266,7 +266,7 @@ test("deleteTask removes both branches but skips one another task holds", async 
   const { taskId: aId, wt: aWt, taskBranch: aBranch } = await startedWorktreeTask({ title: "delete held" });
   const aRepo = tasks.get(aId)!.workdir;
   await drift(aWt, "shared/branch");
-  const other = await createTask({ title: "holder", prompt: "p", agent: "claude-code", workdir: aRepo, isolation: "worktree" });
+  const other = await createTask({ title: "holder", prompt: "p", agent: "claude-code", workdir: aRepo, isolation: "worktree", column: "ready" });
   if ("error" in other) throw new Error(other.error);
   tasks.update(other.task.id, { branch: "shared/branch" });
 

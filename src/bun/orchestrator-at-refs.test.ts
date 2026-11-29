@@ -99,6 +99,7 @@ test("startTask (claude, worktree isolation) expands @tokens to the worktree's a
     agent: "claude-code",
     workdir: repo,
     isolation: "worktree",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -142,6 +143,7 @@ test("startTask (claude, isolation none) expands @tokens to <workdir>-rooted abs
     agent: "claude-code",
     workdir: repo,
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -174,6 +176,7 @@ test("sendInput (claude follow-up) expands @tokens against the task's live cwd (
     agent: "claude-code",
     workdir: repo,
     isolation: "worktree",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -239,6 +242,7 @@ test("startTask (gemini) accepts expanded references above the old argv threshol
     agent: "gemini",
     workdir: dir,
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -267,6 +271,7 @@ test("sendInput (legacy gemini follow-up) accepts expanded input above the old a
     agent: "gemini",
     workdir: dir,
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -306,6 +311,7 @@ test("sendInput (claude, withheld paste): re-stash keeps the RAW @token text, no
     agent: "claude-code",
     workdir: repo,
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

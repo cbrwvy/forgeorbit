@@ -69,11 +69,15 @@ const ACTION_GROUP: Record<TaskMenuAction, TaskMenuGroup> = {
 const actions = (entries: ReturnType<typeof buildTaskContextMenu>) => entries.map((e) => e.action);
 
 describe("buildTaskContextMenu", () => {
-  test("backlog task, nothing set -> open, start, diff, open-in-finder, delete", () => {
+  test("backlog task, nothing set -> open, admit-inbox (not start), diff, open-in-finder, delete", () => {
     const task = makeTask();
     const entries = buildTaskContextMenu(task, { isOpen: false });
 
-    expect(actions(entries)).toEqual(["open", "start", "diff", "open-in-finder", "delete"]);
+    // Admission to the project inbox replaces Run: the server refuses to
+    // start a backlog task (`columnExecutionBlocked`), so offering Run here
+    // would only produce an error.
+    expect(actions(entries)).toEqual(["open", "admit-inbox", "diff", "open-in-finder", "delete"]);
+    expect(actions(entries)).not.toContain("start");
 
     // delete is last and danger-styled.
     const last = entries[entries.length - 1]!;
@@ -163,7 +167,7 @@ describe("buildTaskContextMenu", () => {
 
     expect(actions(entries)).toEqual([
       "open",
-      "start",
+      "admit-inbox",
       "diff",
       "open-in-finder",
       "view-pr",
@@ -244,7 +248,7 @@ describe("buildTaskContextMenu", () => {
       const task = makeTask({ issueUrl: "https://github.com/o/r/issues/9" });
       const entries = buildTaskContextMenu(task, { isOpen: false });
 
-      expect(actions(entries)).toEqual(["open", "start", "diff", "open-in-finder", "view-issue", "delete"]);
+      expect(actions(entries)).toEqual(["open", "admit-inbox", "diff", "open-in-finder", "view-issue", "delete"]);
       const openInFinderIdx = actions(entries).indexOf("open-in-finder");
       const viewIssueIdx = actions(entries).indexOf("view-issue");
       expect(viewIssueIdx).toBe(openInFinderIdx + 1);
@@ -263,7 +267,7 @@ describe("buildTaskContextMenu", () => {
 
       expect(actions(entries)).toEqual([
         "open",
-        "start",
+        "admit-inbox",
         "diff",
         "open-in-finder",
         "view-pr",

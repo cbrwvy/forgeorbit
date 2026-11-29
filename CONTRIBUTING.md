@@ -20,14 +20,14 @@ Use the printed URL and synthetic repositories and tasks. Treat the URL as priva
 ```sh
 bun run typecheck
 bun scripts/audit-i18n.ts
-bun test
+bun test --isolate
 ```
 
 The Bun suite includes backend integration tests. Playwright uses an isolated core per worker with fake provider drivers. Install Chromium and select specs that cover the changed behavior.
 
 ```bash
 bunx playwright install chromium
-bunx playwright test e2e/m3-navigation.spec.ts e2e/emergency-stop.spec.ts
+bun node_modules/@playwright/test/cli.js test e2e/m3-navigation.spec.ts e2e/emergency-stop.spec.ts
 ```
 
 Record commands, exit codes, failures and unverified scenarios. For packaged-window changes, use the separate QA identity and a disposable profile. [Local build instructions](README.md#build-a-local-macos-app-bundle-unsigned--ad-hoc) · [QA packaging contract](docs/release-versioning.md#personal-macos-installation)

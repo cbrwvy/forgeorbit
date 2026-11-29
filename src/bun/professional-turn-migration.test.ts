@@ -37,7 +37,7 @@ test("091 fresh install, populated 090 upgrade, repeat startup and WAL reopen re
   let db = new Database(file);
   try {
     db.exec("PRAGMA journal_mode=WAL"); migrate(db, migrations.slice(0, index));
-    expect(migrate(db, migrations)).toEqual(["091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression"]); seed(db);
+    expect(migrate(db, migrations)).toEqual(migrations.slice(index).map((m) => m.id)); seed(db);
     const core = new ProfessionalTurnCore(db, () => 10);
     const t = core.review(context, "New UTF-8 user message 😀", "key").turn;
     expect(core.claim(t.id, t.revision, "key", context).replayed).toBe(false);
@@ -57,10 +57,15 @@ test("091 interrupted migration atomically rolls schema, triggers and ledger bac
   const db = new Database(":memory:");
   try {
     migrate(db, migrations.slice(0, index));
-    expect(() => migrate(db, [{ ...professionalTurnsMigration, apply(db) { professionalTurnsMigration.apply!(db); throw new Error("injected crash"); } }])).toThrow("injected crash");
+    const crashing = migrations.slice(0, index + 1).map((m) =>
+      m.id === "091_professional_execution_turns"
+        ? { ...professionalTurnsMigration, apply(db: Database) { professionalTurnsMigration.apply!(db); throw new Error("injected crash"); } }
+        : m,
+    );
+    expect(() => migrate(db, crashing)).toThrow("injected crash");
     expect(db.query("SELECT name FROM sqlite_master WHERE name LIKE 'employee_turn%' OR name = 'employee_execution_turns'").all()).toEqual([]);
     expect(db.query("SELECT id FROM _migrations WHERE id = '091_professional_execution_turns'").get()).toBeNull();
-    expect(migrate(db, migrations)).toEqual(["091_professional_execution_turns", "092_company_activity_journal", "093_task_dependency_tombstones", "094_task_plan_queues", "095_task_queue_progression"]);
+    expect(migrate(db, migrations)).toEqual(migrations.slice(index).map((m) => m.id));
   } finally { db.close(); }
 });
 

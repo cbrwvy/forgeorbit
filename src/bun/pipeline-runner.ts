@@ -1005,6 +1005,11 @@ async function retryActiveExecutions(
     // retry (the per-step Retry button) is unaffected by this and still
     // fires on the named execution unconditionally, as before.
     if (run.blocked.some((b) => b.taskId === a.taskId)) return true;
+    // A whole-run Stop sets `status` to cancelled before every step's own
+    // settle handler has recorded its history outcome — Retry must not lose
+    // that race and answer "nothing to retry" for the step Stop just took
+    // down. Every still-active execution of a cancelled run is retryable.
+    if (run.status === "cancelled") return true;
     const historyEntry = run.history.find((h) => h.taskId === a.taskId && h.seq === a.seq);
     return historyEntry?.outcome === "failed" || historyEntry?.outcome === "cancelled";
   });

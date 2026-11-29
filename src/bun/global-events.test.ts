@@ -23,6 +23,7 @@ test("startTask emits column → running and run-status → succeeded", async ()
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
 
@@ -37,13 +38,13 @@ test("startTask emits column → running and run-status → succeeded", async ()
   await new Promise((r) => setTimeout(r, 250));
   unsub();
 
-  // Expect at least: column → running (prev backlog) AND run-status terminal.
+  // Expect at least: column → running (prev ready) AND run-status terminal.
   const colRunning = events.find(
     (e) => e.kind === "column" && e.column === "running",
   );
   expect(colRunning).toBeDefined();
   if (colRunning?.kind === "column") {
-    expect(colRunning.prev).toBe("backlog");
+    expect(colRunning.prev).toBe("ready");
   }
 
   const terminal = events.find((e) => e.kind === "run-status");
@@ -123,6 +124,7 @@ test("reconcileOrphans emits run-status → orphaned + column → ready", async 
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -176,6 +178,7 @@ test("a step task's event is stamped with its pipeline parent's id and title", a
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none",
+    column: "ready",
   });
   if ("error" in parent) throw new Error(parent.error);
   const stepId = randomUUID();

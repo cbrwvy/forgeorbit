@@ -35,6 +35,7 @@ async function createClaudeTask(title: string) {
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   return created.task;
@@ -194,6 +195,7 @@ test("never considers a codex task, even when its updatedAt is old enough to oth
     agent: "codex",
     workdir: process.cwd(),
     isolation: "none",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

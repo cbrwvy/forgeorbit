@@ -62,6 +62,20 @@ test("claude-code is unavailable when tmux is missing, with the install hint", a
   expect(status.installHint).toContain("tmux");
 });
 
+test("the fake codex driver stays auth-fail-open even when the harness is re-homed into an isolated profile", async () => {
+  process.env.AGETOR_CODEX_BIN = "/bin/echo";
+  process.env.AGETOR_CODEX_DRIVER = "fake";
+  const home = mkdtempSync(path.join(tmpdir(), "agetor-codex-fake-home-"));
+  try {
+    const status = await checkHarness({ ...builtin("codex"), home }, { probeVersion: false });
+    expect(status.available).toBe(true);
+    expect(status.loggedIn).toBeNull();
+  } finally {
+    delete process.env.AGETOR_CODEX_DRIVER;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("returns available=false with install hint when the bin is missing", async () => {
   process.env.AGETOR_CODEX_BIN = "definitely-not-a-real-binary-xyz123";
   const status = await checkAgent("codex");
@@ -336,7 +350,9 @@ test("passive local auth detection works for codex, antigravity, gemini, and cus
     const stGem = await checkHarness(gemHarness, { probeVersion: false });
     expect(stGem.loggedIn).toBe(true);
 
-    // 5. Custom DeepSeek with .credentials.yaml -> loggedIn: true
+    // 5. Custom DeepSeek with unrelated OAuth grants -> unknown, never a
+    // false "authenticated": those grants do not make the CLI's headless
+    // profile executable. A real API-key secret does.
     writeFileSync(join(isoHome, ".credentials.yaml"), "version: 1\nrecords:\n  - kind: oauth\n    payload:\n      token: test-dsh\n");
     const dshHarness: Harness = {
       id: "dsh-auth-test",
@@ -350,7 +366,11 @@ test("passive local auth detection works for codex, antigravity, gemini, and cus
       cliConfig: { args: [], promptDelivery: "arg", interactionMode: "manual", serviceId: "deepseek" },
     };
     const stDsh = await checkHarness(dshHarness, { probeVersion: false });
-    expect(stDsh.loggedIn).toBe(true);
+    expect(stDsh.loggedIn).toBeNull();
+
+    writeFileSync(join(isoHome, ".credentials.yaml"), "version: 1\nrecords:\n  - kind: api_key\n    payload:\n      secret: sk-test-dsh-key-123456\n");
+    const stDshKey = await checkHarness(dshHarness, { probeVersion: false });
+    expect(stDshKey.loggedIn).toBe(true);
 
     // 6. Generic custom CLI without env key -> loggedIn: null
     const genericCustom: Harness = {

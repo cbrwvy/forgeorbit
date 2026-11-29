@@ -198,7 +198,9 @@ async function ready(resetMarks = true) {
   const s = await synthetic();
   for (const id of [s.A, s.B, s.C]) {
     assign(id, s.dir);
-    store.tasks.update(id, { agent: "codex", model: "gpt-6.1-sol", mode: "ask" as never });
+    // PM-approved proposal items land in Backlog by design; the Owner admits
+    // them to the project inbox before execution. Simulate that admission.
+    store.tasks.update(id, { column: "ready", agent: "codex", model: "gpt-6.1-sol", mode: "ask" as never });
   }
   return s;
 }

@@ -75,6 +75,7 @@ test("createTask({agentProfileId}) copies harness/model/effort/mode/fast/maxMode
       workdir: process.cwd(),
       isolation: "none",
       agentProfileId: profile.id,
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;
@@ -107,6 +108,7 @@ test("createTask({agentProfileId}) copies harness/model/effort/mode/fast/maxMode
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: "not-a-real-profile-id",
+    column: "ready",
   });
   expect("error" in badCreate).toBe(true);
   if ("error" in badCreate) {
@@ -165,6 +167,7 @@ test("createTask(input, { resolvedAgentProfile }) binds the supplied profile eve
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
+    column: "ready",
   });
   expect("error" in reread).toBe(true);
   if ("error" in reread) expect(reread.error).toMatch(/unknown agent profile/i);
@@ -179,6 +182,7 @@ test("createTask(input, { resolvedAgentProfile }) binds the supplied profile eve
     isolation: "none",
     agentProfileId: profile.id,
     ...({ resolvedAgentProfile: profile } as Record<string, unknown>),
+    column: "ready",
   });
   expect("error" in smuggled).toBe(true);
   if ("error" in smuggled) expect(smuggled.error).toMatch(/unknown agent profile/i);
@@ -213,6 +217,7 @@ test("createTask + startTask: a profile with effort:null on claude-code's defaul
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -311,6 +316,7 @@ test("startTaskInner's live-profile refresh is a no-op across repeated pre-fligh
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -357,6 +363,7 @@ test("effectiveAgentProfile: null for a plain task; live before any run; snapsho
     prompt: "p",
     workdir: process.cwd(),
     isolation: "none",
+    column: "ready",
   });
   if ("error" in plain) throw new Error(plain.error);
   try {
@@ -381,6 +388,7 @@ test("effectiveAgentProfile: null for a plain task; live before any run; snapsho
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: liveProfile.id,
+    column: "ready",
   });
   if ("error" in liveTaskCreated) throw new Error(liveTaskCreated.error);
   const liveTaskId = liveTaskCreated.task.id;
@@ -447,6 +455,7 @@ test("effectiveAgentProfile: null for a plain task; live before any run; snapsho
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: deletedProfile.id,
+    column: "ready",
   });
   if ("error" in deletedTaskCreated) throw new Error(deletedTaskCreated.error);
   const deletedTaskId = deletedTaskCreated.task.id;
@@ -480,6 +489,7 @@ test("effectiveAgentProfile: null for a plain task; live before any run; snapsho
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: orphanHarnessProfile.id,
+    column: "ready",
   });
   if ("error" in orphanTaskCreated) throw new Error(orphanTaskCreated.error);
   const orphanTaskId = orphanTaskCreated.task.id;
@@ -527,6 +537,7 @@ test("fake-claude launch: the first user event equals appendReferences(composeLa
     isolation: "none",
     agentProfileId: profile.id,
     references: [ref],
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -573,6 +584,7 @@ test("fake-claude launch: the first user event equals appendReferences(composeLa
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: blankProfile.id,
+    column: "ready",
   });
   if ("error" in blankCreated) throw new Error(blankCreated.error);
   const blankTaskId = blankCreated.task.id;
@@ -611,6 +623,7 @@ test("live-before-first-run: startTask copies down live profile edits + refreshe
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -707,6 +720,7 @@ test("gemini stdin accepts existing Agent Profile instructions above the old arg
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -744,6 +758,7 @@ test("sendInput on a task with a profile does not inject the preamble — the fo
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

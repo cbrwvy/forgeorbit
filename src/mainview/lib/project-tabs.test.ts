@@ -24,7 +24,7 @@ test("old pages map to their new owner tab", () => {
 
 test("test ids of the moved tabs are the pre-M5 ids", () => {
   expect(PROJECT_MORE_PAGES.map((m) => m.testId).sort()).toEqual([
-    "project-page-brain", "project-page-environment", "project-page-estimates", "project-page-knowledge", "project-page-settings",
+    "project-page-brain", "project-page-environment", "project-page-estimates", "project-page-knowledge", "project-page-recurring", "project-page-settings",
   ]);
   expect(PROJECT_PRIMARY_TABS.map((t) => t.testId)).toEqual(["project-page-overview", "project-page-board", "project-page-analytics", "project-page-manager", "project-page-team"]);
 });

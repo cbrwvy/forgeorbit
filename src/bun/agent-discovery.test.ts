@@ -360,13 +360,20 @@ function plantFakeFxModelsBin(script: string): string {
 }
 
 async function withFxBin(bin: string, run: () => Promise<void>): Promise<void> {
-  const prev = process.env.AGETOR_FX_BIN;
+  // Keep the sweep hermetic/fast: these tests only assert the fx/harness
+  // cache, so the other kinds' real CLIs must not be probed (their slow
+  // model-list calls were what pushed the 5 s test timeout).
+  const keys = ["AGETOR_FX_BIN", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN", "AGETOR_CURSOR_BIN", "AGETOR_GEMINI_BIN", "AGETOR_ANTIGRAVITY_BIN"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]])) as Record<(typeof keys)[number], string | undefined>;
   process.env.AGETOR_FX_BIN = bin;
+  for (const key of keys) if (key !== "AGETOR_FX_BIN" && !process.env[key]) process.env[key] = "/bin/echo";
   try {
     await run();
   } finally {
-    if (prev === undefined) delete process.env.AGETOR_FX_BIN;
-    else process.env.AGETOR_FX_BIN = prev;
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
   }
 }
 
@@ -467,6 +474,7 @@ test("refreshDiscoveredModels: pruning drops a harness absent from a later call;
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["x"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({
+      skipCodex: true,
       fxHarnesses: [
         { harnessId: "fx", env: {} },
         { harnessId: "fx-2", env: { HOME: "/nonexistent-agetor-fx-home-a" } },
@@ -478,12 +486,12 @@ test("refreshDiscoveredModels: pruning drops a harness absent from a later call;
     });
 
     // "fx-2" is absent from this call's target list -> pruned.
-    await refreshDiscoveredModels({ fxHarnesses: [{ harnessId: "fx", env: {} }] });
+    await refreshDiscoveredModels({ skipCodex: true, fxHarnesses: [{ harnessId: "fx", env: {} }] });
     expect(getAllHarnessDiscoveredModels()).toEqual({ fx: [{ id: "x" }] });
 
     // A call with no opts at all must leave harnessCache exactly as-is —
     // it never enters the fxHarnesses branch, so nothing is pruned or added.
-    await refreshDiscoveredModels();
+    await refreshDiscoveredModels({ skipCodex: true });
     expect(getAllHarnessDiscoveredModels()).toEqual({ fx: [{ id: "x" }] });
   });
 });
@@ -496,12 +504,14 @@ test("refreshDiscoveredModels: overlapping calls serialize — the final harness
     // short-circuit were still in place, the second call would just return
     // the first call's promise and its target list would never be probed.
     const first = refreshDiscoveredModels({
+      skipCodex: true,
       fxHarnesses: [
         { harnessId: "fx", env: {} },
         { harnessId: "old-harness", env: {} },
       ],
     });
     const second = refreshDiscoveredModels({
+      skipCodex: true,
       fxHarnesses: [
         { harnessId: "fx", env: {} },
         { harnessId: "new-harness", env: {} },
@@ -542,7 +552,7 @@ test("refreshFxHarnessModels: updates only the targeted harness, leaving the kin
 test("refreshFxHarnessModels: an empty-env target also drift-corrects the kind-level cache (it IS the built-in account)", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["seed"]}'; exit 0`), async () => {
-    await refreshDiscoveredModels({ fxHarnesses: [{ harnessId: "fx", env: {} }] });
+    await refreshDiscoveredModels({ skipCodex: true, fxHarnesses: [{ harnessId: "fx", env: {} }] });
   });
   expect(getDiscoveredModels("fx")).toEqual([{ id: "seed" }]);
 
@@ -580,7 +590,7 @@ test("refreshDiscoveredModels: a target's explicit `bin` is probed instead of AG
 test("refreshFxHarnessModels: an explicit `bin` on the target is honored independent of AGETOR_FX_BIN, and — unlike an empty-env/no-bin target — does not drift-correct the kind-level cache", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["seed"]}'; exit 0`), async () => {
-    await refreshDiscoveredModels({ fxHarnesses: [{ harnessId: "fx", env: {} }] });
+    await refreshDiscoveredModels({ skipCodex: true, fxHarnesses: [{ harnessId: "fx", env: {} }] });
   });
   expect(getDiscoveredModels("fx")).toEqual([{ id: "seed" }]);
 

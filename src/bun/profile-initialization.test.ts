@@ -75,6 +75,9 @@ test("native pre-import bootstrap and DB/CLI credentials agree on fresh and expl
     plugins: [{ name: "profile-only-no-native-gui", setup(build) {
       build.onResolve({ filter: /^\.\/index\.ts$/ }, () => ({ path: "profile-probe", namespace: "test" }));
       build.onLoad({ filter: /.*/, namespace: "test" }, () => ({ loader: "ts", contents: `import {probeProfile} from ${JSON.stringify(probe)}; await probeProfile();` }));
+    } },{ name: "stub-unused-chromium-bidi", setup(build) {
+      build.onResolve({ filter: /^chromium-bidi(\/|$)/ }, () => ({ path: "chromium-bidi-stub", namespace: "test-stub" }));
+      build.onLoad({ filter: /.*/, namespace: "test-stub" }, () => ({ loader: "js", contents: "module.exports = { BidiMapper: class {}, BidiCdpConnection: class {} };" }));
     } }] });
   expect(native.success, JSON.stringify(native.logs)).toBe(true);
   for (const override of [undefined, path.join(f.root, "Explicit New Root With Spaces")]) {

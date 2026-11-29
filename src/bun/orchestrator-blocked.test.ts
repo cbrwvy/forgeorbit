@@ -44,6 +44,7 @@ test("orchestrator leaves claude task in 'blocked' column when the run hits an A
       agent: "claude-code",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;
@@ -103,6 +104,7 @@ test("orchestrator: cancellation wins over api-error in column resolution (cance
       agent: "claude-code",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;
@@ -160,6 +162,7 @@ test("orchestrator moves task to 'blocked' when a running tmux session dies mid-
       agent: "claude-code",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;
@@ -217,6 +220,7 @@ test("orchestrator moves task to 'blocked' when claude's TUI rejects the message
       agent: "claude-code",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;
@@ -278,6 +282,7 @@ test("orchestrator: cancellation wins over unknown-command (cancelled task → '
       agent: "claude-code",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;
@@ -323,6 +328,7 @@ test("orchestrator: cancellation wins over session-death (cancelled task → 're
       agent: "claude-code",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const task = created.task;

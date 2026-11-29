@@ -71,6 +71,7 @@ test("withheld folded follow-up: re-stashed to backlog with a status breadcrumb,
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -170,6 +171,7 @@ describe("withheld fold with the default PASTE_MODAL_GRACE_MS", () => {
       isolation: "none",
       model: "sonnet-5",
       effort: "high",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const taskId = created.task.id;
@@ -259,6 +261,7 @@ test("withheld send on a task archived mid-paste reports savedToBacklog:false, s
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -316,6 +319,7 @@ test("withheld idle send: the fresh run ends failed, the task returns to ready, 
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -387,6 +391,7 @@ test("reconcileTaskSession: a withheld /model mirror leaves a '\u26a0\ufe0f mode
     isolation: "none",
     model: "opus-4.7",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -460,6 +465,7 @@ test("reconcileTaskSession: a withheld /plan mirror leaves a '\u26a0\ufe0f plan 
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -774,6 +780,7 @@ test("non-withheld send: delivered:true resolves promptly, driven by the paste's
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -866,6 +873,7 @@ test("reconcileTaskSession: a full /model picker mirror walks the cursor, confir
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -939,6 +947,7 @@ test("reconcileTaskSession: a model id the picker can't select exactly (opus-4.8
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -998,6 +1007,7 @@ test("reconcileTaskSession: a superseded pinned id (opus-5) never drives the pic
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1059,6 +1069,7 @@ test("reconcileTaskSession: a superseded pinned id (sonnet-5) never drives the p
     isolation: "none",
     model: "opus-5.5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1127,6 +1138,7 @@ test("reconcileTaskSession: model mirror poll timeout when the picker never rend
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1206,6 +1218,7 @@ test("reconcileTaskSession: model mirror closes the picker with Escape when the 
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1282,6 +1295,7 @@ test("reconcileTaskSession: an effort change is never mirrored into the live ses
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1349,6 +1363,7 @@ test("reconcileTaskSession: effort breadcrumb falls back to before.effort when t
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1416,6 +1431,7 @@ test("reconcileTaskSession: a model change with NO in-memory session state (even
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1481,6 +1497,7 @@ test("withheld send: whole-backlog dedupe — a withheld message whose matching 
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1554,6 +1571,7 @@ test("POST /ask-questions/:id/answer: a custom free-text answer while a blocking
     isolation: "none",
     model: "sonnet-5",
     effort: "high",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

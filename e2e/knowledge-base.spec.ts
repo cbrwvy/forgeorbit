@@ -142,7 +142,7 @@ test("project notes do not appear on another project", async ({ page, request, f
   await page.getByTestId("project-more").click(); await page.getByTestId("project-page-knowledge").click();
   await expect(page.getByTestId("knowledge-item")).toHaveCount(0);
   await page.getByTestId("knowledge-search").fill("alpha-private");
-  await expect(page.getByTestId("knowledge-empty")).toBeVisible();
+  await expect(page.getByTestId("knowledge-no-match")).toBeVisible();
   await expect(page.getByTestId("project-page-overview")).toBeVisible();
   await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-overview")).toBeVisible();

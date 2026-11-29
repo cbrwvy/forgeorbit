@@ -46,8 +46,10 @@ const ENV_KEYS = [
   "BITBUCKET_TOKEN",
   "BITBUCKET_EMAIL",
   "AGETOR_SSH_BIN",
+  "GH_CONFIG_DIR",
 ] as const;
 let dataDir: string;
+let ghConfigDir: string;
 let savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -58,6 +60,12 @@ beforeEach(() => {
     savedEnv[key] = process.env[key];
     delete process.env[key];
   }
+  // The `gh` tier must fail closed here. Shadowing it on PATH is not enough:
+  // Bun.spawn resolves `gh` against the PATH captured at process start, so
+  // the developer's real, authenticated gh would still answer. Point gh's
+  // own config at an empty dir so `gh auth token` cannot return a token.
+  ghConfigDir = mkdtempSync(path.join(tmpdir(), "agetor-clone-ghconfig-"));
+  process.env.GH_CONFIG_DIR = ghConfigDir;
   // See git-provider.test.ts: apiHostForRemote's cache is keyed by raw
   // remoteHost, so without clearing it a host string reused across tests
   // could read a stale resolution from an earlier test's AGETOR_SSH_BIN stub.
@@ -66,6 +74,9 @@ beforeEach(() => {
 
 afterEach(() => {
   rmTestDataDir(dataDir);
+  rmSync(ghConfigDir, { recursive: true, force: true });
+  if (savedEnv.GH_CONFIG_DIR === undefined) delete process.env.GH_CONFIG_DIR;
+  else process.env.GH_CONFIG_DIR = savedEnv.GH_CONFIG_DIR;
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];

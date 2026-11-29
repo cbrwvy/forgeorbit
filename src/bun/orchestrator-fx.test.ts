@@ -162,6 +162,7 @@ test("createTask (fx) on a no-effort model (zai/glm-4.7) stores effort null — 
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
 
@@ -180,6 +181,7 @@ test("createTask (fx) with an explicit effort keeps it verbatim, not overridden 
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
 
@@ -223,6 +225,7 @@ test("startTask (fx) is blocked with an actionable error when the harness report
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -259,6 +262,7 @@ test("startTask (fx) proceeds normally when the stub doesn't implement status --
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -284,6 +288,7 @@ test("startTask (fx) proceeds when the harness reports logged-in (auth:ok) — t
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -299,7 +304,7 @@ test("startTask (fx) proceeds when the harness reports logged-in (auth:ok) — t
 
 test("startTask (fx) sets tmux_session (inert, for row-shape symmetry) + persists the discovered session id as fx_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
-  const { runs, harnesses } = await import("./db.ts");
+  const { runs, tasks, harnesses } = await import("./db.ts");
   const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
@@ -310,6 +315,7 @@ test("startTask (fx) sets tmux_session (inert, for row-shape symmetry) + persist
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -332,7 +338,8 @@ test("startTask (fx) sets tmux_session (inert, for row-shape symmetry) + persist
   expect(list[0]?.geminiSessionId).toBeNull();
   // The fake resolves done(0) -> succeeded -> review column.
   expect(list[0]?.status).toBe("succeeded");
-  expect((await import("./db.ts")).tasks.get(taskId)?.column).toBe("review");
+  await waitFor(() => tasks.get(taskId)?.column === "review");
+  expect(tasks.get(taskId)?.column).toBe("review");
 });
 
 test("sendInput (fx, idle) spawns a NEW run row that resumes the same session", async () => {
@@ -347,6 +354,7 @@ test("sendInput (fx, idle) spawns a NEW run row that resumes the same session", 
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -390,6 +398,7 @@ test("sendInput (fx, busy) queues the follow-up; drainFxQueue spawns it after th
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -428,6 +437,7 @@ test("cancelRun (fx) mid-turn records the run cancelled and returns the task to 
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -461,6 +471,7 @@ test("deleteTask (fx) tears down without throwing and removes the task", async (
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -487,6 +498,7 @@ test("deleteTask (fx) mid-turn does not crash on late chunks", async () => {
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -705,6 +717,7 @@ test("fx: TaskCreate/TaskUpdate chunks persist tasks.todo_progress the same kind
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -737,6 +750,7 @@ test("fx: a follow-up sent while an fx_permission card is open queues (no second
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -794,6 +808,7 @@ test("fx: yolo-mode never registers a card and completes with an auto-allowed st
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -829,6 +844,7 @@ test("model-null fallback regression (fx): task.model=null still resolves via DE
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -857,6 +873,7 @@ test("model-null fallback regression (claude-code): task.model=null still resolv
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -896,6 +913,7 @@ test("spawn-throw hardening (gemini): an oversized prompt hits spawnAgentOrFail'
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -966,6 +984,7 @@ test("resumeFxRecovery: storm → paused → resume happy path — the resumed r
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1014,6 +1033,7 @@ test("resumeFxRecovery: storm → paused → resume happy path — the resumed r
 
   const secondRun = await waitForRunSettled(secondRunId, 3000);
   expect(secondRun.status).toBe("succeeded");
+  await waitFor(() => tasks.get(taskId)?.column === "review");
   expect(tasks.get(taskId)?.column).toBe("review");
 
   const secondEvents = runs.eventsForTask(taskId).filter((e) => e.runId === secondRunId);
@@ -1061,6 +1081,7 @@ test("resumeFxRecovery: a non-fx (claude-code) task → 400 'only fx tasks can r
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
 
@@ -1084,6 +1105,7 @@ test("resumeFxRecovery: an archived fx task → 400 'task is archived'", async (
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1111,6 +1133,7 @@ test("resumeFxRecovery: an fx task whose latest run succeeded → 400 'no paused
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1183,6 +1206,7 @@ test("resumeFxRecovery: a turn already in flight for the task → 409", async ()
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1225,6 +1249,7 @@ test("spawnFxRun refactor equivalence: an ordinary sendInput follow-up still ech
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1347,6 +1372,7 @@ test("spawnFxRun (Phase 8 review #10): the ordinary spawn path still returns { s
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1397,6 +1423,7 @@ test("fx auto-resume: storm → paused (scheduled, attempt 1/3) → timer fires 
       workdir: process.cwd(),
       isolation: "none",
       taskType: "task",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const taskId = created.task.id;
@@ -1448,8 +1475,10 @@ test("fx auto-resume: storm → paused (scheduled, attempt 1/3) → timer fires 
     expect(secondEvents.some((e) => e.stream === "assistant" && e.data === "recovered answer")).toBe(true);
 
     expect(runs.get(secondRun.id)?.status).toBe("succeeded");
-    expect(tasks.get(taskId)?.column).toBe("review");
-    expect(tasks.get(taskId)?.fxRecovery).toBeNull();
+    await waitFor(() => tasks.get(taskId)?.column === "review");
+  expect(tasks.get(taskId)?.column).toBe("review");
+    await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
+  expect(tasks.get(taskId)?.fxRecovery).toBeNull();
     expect(__testing.pendingFxAutoResume(taskId)).toBe(false);
   } finally {
     unsub();
@@ -1481,6 +1510,7 @@ test("fx auto-resume: cap — a repause chain reaches FX_AUTO_RESUME_MAX and sto
       workdir: process.cwd(),
       isolation: "none",
       taskType: "task",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const taskId = created.task.id;
@@ -1533,7 +1563,8 @@ test("fx auto-resume: cap — a repause chain reaches FX_AUTO_RESUME_MAX and sto
     if (!resumed.ok) throw new Error(resumed.error);
     await waitForRunSettled(resumed.runId, 3000);
     expect(runs.get(resumed.runId)?.status).toBe("succeeded");
-    expect(tasks.get(taskId)?.fxRecovery).toBeNull();
+    await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
+  expect(tasks.get(taskId)?.fxRecovery).toBeNull();
   } finally {
     delete process.env.AGETOR_FAKE_FX_REPAUSE;
     unsub();
@@ -1557,6 +1588,7 @@ test("fx auto-resume: cancelFxAutoResume cancels a pending schedule (status line
       workdir: process.cwd(),
       isolation: "none",
       taskType: "task",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const taskId = created.task.id;
@@ -1603,6 +1635,7 @@ test("fx auto-resume: cancelRun (Stop) on a paused task with no active run cance
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1636,6 +1669,7 @@ test("fx auto-resume: an ordinary sendInput follow-up while a schedule is pendin
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1657,6 +1691,7 @@ test("fx auto-resume: an ordinary sendInput follow-up while a schedule is pendin
 
   await waitForRunSettled(res.runId, 3000);
   expect(runs.get(res.runId)?.status).toBe("succeeded");
+  await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
   expect(tasks.get(taskId)?.fxRecovery).toBeNull();
 }, 8000);
 
@@ -1674,6 +1709,7 @@ test("fx auto-resume: a manual resumeFxRecovery while a schedule is pending canc
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1699,6 +1735,7 @@ test("fx auto-resume: a manual resumeFxRecovery while a schedule is pending canc
 
   await waitForRunSettled(resumed.runId, 3000);
   expect(runs.get(resumed.runId)?.status).toBe("succeeded");
+  await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
   expect(tasks.get(taskId)?.fxRecovery).toBeNull();
 }, 8000);
 
@@ -1721,6 +1758,7 @@ test("fx auto-resume: the fxAutoResume preference off marks the pause autoResume
       workdir: process.cwd(),
       isolation: "none",
       taskType: "task",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const taskId = created.task.id;
@@ -1763,6 +1801,7 @@ test("fx auto-resume: two synchronous resumeFxRecovery calls on the same paused 
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1791,6 +1830,7 @@ test("fx auto-resume: two synchronous resumeFxRecovery calls on the same paused 
 
   await waitForRunSettled(first.runId, 3000);
   expect(runs.get(first.runId)?.status).toBe("succeeded");
+  await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
   expect(tasks.get(taskId)?.fxRecovery).toBeNull();
 }, 8000);
 
@@ -1809,6 +1849,7 @@ test("rearmFxAutoResumes: re-arms a past-due persisted schedule (fires after a r
       workdir: process.cwd(),
       isolation: "none",
       taskType: "task",
+      column: "ready",
     });
     if ("error" in created) throw new Error(created.error);
     const taskId = created.task.id;
@@ -1871,6 +1912,7 @@ test("rearmFxAutoResumes: re-arms a past-due persisted schedule (fires after a r
   const secondRun = runs.listForTask(valid.taskId).find((r) => r.id !== valid.runId)!;
   await waitForRunSettled(secondRun.id, 3000);
   expect(runs.get(secondRun.id)?.status).toBe("succeeded");
+  await waitFor(() => tasks.get(valid.taskId)?.fxRecovery == null);
   expect(tasks.get(valid.taskId)?.fxRecovery).toBeNull();
 }, 20000);
 
@@ -1893,6 +1935,7 @@ test("startTask (fx): a stored null mode's opening status breadcrumb reports the
     // ?? null); buildCommand/spawnAgent resolve that null via
     // defaultModeFor("fx"), which is "yolo" (AGENT_OPTIONS.fx.modes[0]), not
     // a literal "auto" — the started-status breadcrumb must agree.
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   expect(created.task.mode).toBeNull();
@@ -1934,6 +1977,7 @@ test("startTask (fx): a pre-flight failure leaves a paused fxRecovery row untouc
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -1975,6 +2019,7 @@ test("startTask (fx): a pre-flight failure leaves a paused fxRecovery row untouc
   // resolves.
   const secondStart = await startTask(taskId);
   if ("error" in secondStart) throw new Error(secondStart.error);
+  await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
   expect(tasks.get(taskId)?.fxRecovery).toBeNull();
 
   const secondRunId = "runId" in secondStart ? secondStart.runId : "";
@@ -1995,6 +2040,7 @@ test("noteFxRunSettled clears a stale paused row via clearFxRecovery — cancels
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -2026,6 +2072,7 @@ test("noteFxRunSettled clears a stale paused row via clearFxRecovery — cancels
   // it would still be sitting in `fxAutoResumeTimers` ready to fire later
   // against an already-null row. The fix routes through `clearFxRecovery`,
   // which cancels the timer too.
+  await waitFor(() => tasks.get(taskId)?.fxRecovery == null);
   expect(tasks.get(taskId)?.fxRecovery).toBeNull();
   expect(__testing.pendingFxAutoResume(taskId)).toBe(false);
 }, 8000);
@@ -2044,6 +2091,7 @@ test("fireFxAutoResume: when resumeFxRecovery itself rejects the auto-resume att
     workdir: process.cwd(),
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;
@@ -2120,6 +2168,7 @@ test("auto-resume asks the shared resource-eligibility contract: an Owner prohib
     workdir: project,
     isolation: "none",
     taskType: "task",
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

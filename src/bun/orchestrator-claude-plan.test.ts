@@ -67,6 +67,7 @@ async function newClaudeTask(): Promise<{ id: string; workdir: string }> {
     agent: "claude-code",
     workdir,
     isolation: "none",
+    column: "ready",
     taskType: "task",
   });
   if ("error" in created) throw new Error(created.error);

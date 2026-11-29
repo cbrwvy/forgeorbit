@@ -2160,7 +2160,16 @@ test.each(AGENTS)("AGENT_OPTIONS[%s] has unique ids and no 'default' placeholder
 
   const modelIds = models.map((m) => m.id);
   expect(new Set(modelIds).size).toBe(modelIds.length);
-  expect(modelIds).not.toContain("default");
+  // `custom` is the one kind whose picker row IS the CLI-default sentinel —
+  // it is a visible, labelled choice ("CLI default"), not the old invisible
+  // placeholder the invariant forbids for the real providers.
+  if (agent === "custom") {
+    expect(models).toHaveLength(1);
+    expect(models[0]?.id).toBe("default");
+    expect(models[0]?.label.trim()).not.toBe("");
+  } else {
+    expect(modelIds).not.toContain("default");
+  }
 
   const modeIds = modes.map((m) => m.id);
   expect(new Set(modeIds).size).toBe(modeIds.length);

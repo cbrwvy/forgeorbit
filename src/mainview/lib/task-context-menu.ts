@@ -103,7 +103,14 @@ export function buildTaskContextMenu(task: Task, ctx: { isOpen: boolean }): Task
   } else {
     entries.push({ action: "open", label: tr("common.open_details"), group: "primary" });
   }
-  if (!archived && !awaiting && !active && !openable && task.column !== "backlog" && task.column !== "inbox") {
+  // Backlog/Inbox tasks are normally admitted through PM triage before they
+  // can run (`columnExecutionBlocked`), so the menu offers admission instead
+  // of a doomed Run. Pipeline PARENTS are the exception: `startTask` routes
+  // them straight to the pipeline runner before that intake gate, and
+  // `canAdmitTaskToInbox` refuses them — so without this branch a brand-new
+  // pipeline task would have no way to start from the board at all.
+  const intakeHeld = task.column === "backlog" || task.column === "inbox";
+  if (!archived && !awaiting && !active && !openable && (isPipelineParent || !intakeHeld)) {
     entries.push({ action: "start", label: tr("common.run"), group: "primary" });
   }
   if (!archived && !awaiting && !active && task.column === "backlog" && !isPipelineParent && !isStepTask) {
