@@ -16,8 +16,18 @@ A local-first macOS (Apple Silicon) desktop application and CLI built with [Elec
 
 ---
 
+## Why ForgeOrbit?
+
+Coding agents are useful individually, but coordinating tasks, context, review and permissions across multiple repositories can be difficult. ForgeOrbit brings these activities together in a local-first workspace, using existing coding-agent CLIs rather than requiring a proprietary orchestration service.
+
+- **Coordinate:** plan and track work across projects with a shared task board and role-based agents.
+- **Verify:** inspect changes, run tests and use independent review before accepting work.
+- **Stay in control:** keep local profiles and project state on the Mac, with explicit approval boundaries and an emergency stop.
+
 > [!IMPORTANT]
-> **Personal experimental project.** ForgeOrbit is developed for personal daily use on macOS Apple Silicon. There are **no official signed or notarized public releases**, no public DMG installers, no automatic update distribution, and no commercial support guarantees. Source code is published as-is for inspection, experimentation, and self-building.
+> **Project status:** ForgeOrbit is actively developed for the maintainer's personal use on macOS Apple Silicon. The MIT-licensed source is available for inspection, experimentation and local builds. External adoption and broad platform compatibility have not been established. There are no official public installers, signed or notarized public releases, automatic updates or commercial support guarantees.
+
+[Quick start](#building-from-source) · [Claude Code integration](#claude-code-integration) · [Architecture](#architecture--documentation) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Development notes](CHANGELOG.md)
 
 ## Core Capabilities
 
@@ -52,6 +62,12 @@ A local-first macOS (Apple Silicon) desktop application and CLI built with [Elec
 
 ---
 
+## Claude Code integration
+
+ForgeOrbit can orchestrate an existing local Claude Code CLI as one of its supported agent tools. Install and authenticate Claude Code using its official instructions before configuring the corresponding CLI environment inside ForgeOrbit. Use the existing manual harness/model selection flow to choose Claude Code for a task.
+
+ForgeOrbit does not provide a Claude subscription or bypass provider authentication, quotas or permissions. CLI discovery alone does not establish execution readiness, and unknown quota values must remain unknown. See [local configuration](docs/personal-configuration.md), [release notes and constraints](docs/release-versioning.md) and [architecture](docs/architecture/) for the boundaries of local execution.
+
 ## Known Limitations & Unverified Boundaries
 
 ForgeOrbit is deliberately conservative about safety claims:
@@ -79,6 +95,8 @@ bun install
 ```
 
 ### Run Locally (Development Mode)
+
+Start with an isolated development profile, not the installed personal app or its database. See [CONTRIBUTING.md](CONTRIBUTING.md) for the local validation and reporting workflow.
 ```bash
 bun run dev:hmr
 ```
@@ -112,6 +130,15 @@ Output is written to `build/local/ForgeOrbit.app` along with `forgeorbit-artifac
 - [`docs/release-versioning.md`](./docs/release-versioning.md) — local build, versioning, and provenance contract.
 
 ---
+
+## Development and feedback
+
+This repository follows a local-only build and verification workflow. GitHub Actions are not required or configured as part of the project policy. Build and test commands above are instructions, not a claim that every environment or current commit has passed validation.
+
+- [Contributing and local checks](CONTRIBUTING.md)
+- [Security and responsible reporting](SECURITY.md)
+- [Development notes](CHANGELOG.md)
+- [Local release and recovery contract](docs/release-versioning.md)
 
 ## Acknowledgements & License
 
