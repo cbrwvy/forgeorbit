@@ -1,7 +1,7 @@
 # ForgeOrbit Personal Mac Update & Rollback Checklist
 
 **Canonical procedure** for updating `~/Applications/ForgeOrbit.app` on the Owner's personal Mac.
-All other installation and rollback notes ([release-versioning.md](release-versioning.md), [owner-signing-setup.md](owner-signing-setup.md), [personal-1.0-checklist.md](personal-1.0-checklist.md), [FO-UPGRADE01](qa/fo-upgrade01-results.md)) defer to this checklist.
+The other installation and rollback notes defer to this checklist. [Release versioning](release-versioning.md) · [Owner signing setup](owner-signing-setup.md)
 
 **Non-negotiable rules**
 

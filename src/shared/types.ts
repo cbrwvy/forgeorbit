@@ -3620,9 +3620,8 @@ export function supportedModes(agent: AgentKind, model: string | null): AgentOpt
 
 /**
  * The single spawn-time AND picker default for a stored `null` mode — every
- * kind's `modes[0]` is `"auto"` except fx, whose `modes[0]` is `"yolo"`
- * ("Full access"; see `AGENT_OPTIONS.fx.modes` and the `CODE_PLAN_MODE.fx`
- * comment). Used by every spawn branch in `src/bun/agents.ts`'s
+ * kind's `modes[0]` is `"auto"` except fx (`"yolo"`) and custom CLIs
+ * (`"manual"`). Used by every spawn branch in `src/bun/agents.ts`'s
  * `buildCommand`/`spawnAgent`, by `reconcileTaskSession`, by `agetor add`'s
  * non-interactive default, and by the webview's mode dropdown fallback for a
  * `null` row (RunPanel's `nullModeFallback`) and its reset on switching a
@@ -3635,8 +3634,7 @@ export function supportedModes(agent: AgentKind, model: string | null): AgentOpt
  * escalate to Full access (`docs/plans/fx-recovery-follow-ups.md` §3.6),
  * since fx's `auto` mode blocks on an interactive permission card whenever
  * its hard-wired reviewer is unreachable (see the fx harness section of
- * CLAUDE.md) — `auto` is not actually hands-off for fx the way it is for
- * every other kind.
+ * CLAUDE.md).
  */
 export function defaultModeFor(kind: AgentKind): string {
   return AGENT_OPTIONS[kind].modes[0]?.id ?? "auto";

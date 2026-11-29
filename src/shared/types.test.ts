@@ -555,17 +555,19 @@ test("every antigravity Gemini 4 Argon hint flags the id as unconfirmed and poin
 
 /* ── defaultModeFor (docs/plans/fx-recovery-follow-ups.md §3.6) ─────────── */
 
-test("defaultModeFor: auto for every AgentKind except fx, which is yolo (Full access)", () => {
+test("defaultModeFor preserves the explicitly configured default for each CLI", () => {
+  const defaults: Record<AgentKind, string> = {
+    "claude-code": "auto",
+    codex: "auto",
+    cursor: "auto",
+    gemini: "auto",
+    fx: "yolo",
+    antigravity: "auto",
+    custom: "manual",
+  };
   for (const kind of KINDS) {
-    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : "auto");
+    expect(defaultModeFor(kind)).toBe(defaults[kind]);
   }
-  // Explicit, non-loop pins so a future kind added to the union can't
-  // silently change fx's own expectation without this test noticing.
-  expect(defaultModeFor("claude-code")).toBe("auto");
-  expect(defaultModeFor("codex")).toBe("auto");
-  expect(defaultModeFor("cursor")).toBe("auto");
-  expect(defaultModeFor("gemini")).toBe("auto");
-  expect(defaultModeFor("fx")).toBe("yolo");
 });
 
 test("defaultModeFor: always equals AGENT_OPTIONS[kind].modes[0].id — the single source of truth it's defined against", () => {

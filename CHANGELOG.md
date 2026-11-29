@@ -8,8 +8,14 @@ This file records meaningful source changes and known limitations. It is not a p
 - Document local development, validation, feedback and responsible security reporting.
 - Preserve the existing local-only build, signing, privacy and publication policy.
 
+## Recent source changes
+
+- Head of PM gained conversation reset and can propose multiple Backlog tasks from workspace or project chat.
+- Provider setup gained passive local sign-in detection and manual quota refresh. Antigravity recognizes its completed onboarding state.
+- Kanban gained five-level urgency and persistent ordering. Project planning, execution controls and provider configuration have dedicated surfaces.
+
 ## Existing baseline
 
-The repository currently declares product version 1.0.3 in `package.json`. Existing documented capabilities include agent orchestration, project task management, independent review, local knowledge management and Owner-controlled execution. Refer to the [commit history](https://github.com/cbrwvy/forgeorbit/commits/main/) for exact historical changes, and [release versioning](docs/release-versioning.md) for the local build and recovery contract.
+The source declares product version 1.0.3 in `package.json`. [Commit history](https://github.com/cbrwvy/forgeorbit/commits/main/) · [Release versioning](docs/release-versioning.md)
 
 No new public release, binary distribution or successful build is implied by these notes.

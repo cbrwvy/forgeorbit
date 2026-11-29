@@ -27,21 +27,27 @@ Coding agents are useful individually, but coordinating tasks, context, review a
 > [!IMPORTANT]
 > **Project status:** ForgeOrbit is actively developed for the maintainer's personal use on macOS Apple Silicon. The MIT-licensed source is available for inspection, experimentation and local builds. External adoption and broad platform compatibility have not been established. There are no official public installers, signed or notarized public releases, automatic updates or commercial support guarantees.
 
-[Quick start](#building-from-source) · [Claude Code integration](#claude-code-integration) · [Architecture](#architecture--documentation) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Development notes](CHANGELOG.md)
+[Quick start](#building-from-source) · [AI providers](#ai-providers) · [Claude Code integration](#claude-code-integration) · [Architecture](#architecture--documentation) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Development notes](CHANGELOG.md)
+
+## Screenshots
+
+![ForgeOrbit Home with sample projects, work awaiting review, and Emergency Stop](docs/screenshots/home.png)
+
+The dark-mode views use sample projects, tasks and agent profiles. [Project Kanban](docs/screenshots/kanban.png) · [Agent profiles](docs/screenshots/agents.png) · [Provider settings](docs/screenshots/providers.png) · [Pipeline editor](docs/screenshots/pipelines.png) · [Execution plans](docs/screenshots/execution-plans.png)
 
 ## Core Capabilities
 
 ### Company & Autonomous Delivery
 - **AI company management** — organize workspaces, projects, roles, policies, and reusable agent teams inside one local-first control plane.
 - **Head of PM** — portfolio-level planning, initiative decomposition, cross-project prioritization, and escalation to the Owner.
-- **AI project managers and employees** — role-based specialists (seeded with a vendored role catalog) assigned to project scopes and tasks.
+- **Project teams** — role-based specialists from a vendored catalog, with project scopes and task assignments.
 - **Autonomous software development** — isolated per-task `git worktree` execution, live structured transcripts, follow-ups, slash/file autocomplete, and visual Agent Pipelines.
 - **Independent code review** — separate QC / reviewer passes with diff inspection, evidence checks, and explicit Owner acceptance (`Done` remains a manual Owner action).
-- **Automated testing** — integrated unit, integration, and end-to-end verification workflows before review handoff.
+- **Project verification** — record test commands and inspect their results before review handoff.
 
 ### Planning, Board & Execution Control
-- **Kanban** — structured board columns (*Backlog → Ready → Running → Blocked → Review → Done*) with live run panels and built-in terminals.
-- **Task urgency** — priority levels (`low`, `normal`, `high`, `urgent`) reflected on cards and scheduling.
+- **Kanban** — dedicated Backlog, Inbox, Ready, Running, Blocked, Review and Done columns with live run panels and built-in terminals.
+- **Task urgency** — five levels from Minimal to Critical, with persistent ordering within each level.
 - **Drag-and-drop ordering** — manual board ranking persisted across sessions.
 - **Smart execution queue** — dependency-aware dispatch respecting urgency, board order, and concurrency limits.
 - **UTC task scheduling** — schedule tasks for future UTC availability with local-time preview.
@@ -49,7 +55,7 @@ Coding agents are useful individually, but coordinating tasks, context, review a
 - **Multi-project orchestration** — manage multiple repositories, project clusters, and environment profiles from a single app.
 
 ### Providers, Knowledge & Observability
-- **Multiple AI providers** — drives locally installed CLIs (`claude`, `codex`, `cursor-agent`, `gemini`, `fx`, `agy`) using your existing local logins and isolated multi-account profiles where supported.
+- **Multiple AI providers** — discover local CLIs, choose a harness and model, and see provider-specific account and execution status.
 - **AI service status indicators** — compact top-bar service badges for connected providers with traffic-light quota/availability status and click-to-inspect details.
 - **Brain and knowledge management** — local project knowledge indexing, memory scopes, and contextual retrieval.
 - **Analytics** — local token, run, cost, quota, and forecast views derived from recorded sessions.
@@ -62,11 +68,30 @@ Coding agents are useful individually, but coordinating tasks, context, review a
 
 ---
 
-## Claude Code integration
+## AI providers
 
-ForgeOrbit can orchestrate an existing local Claude Code CLI as one of its supported agent tools. Install and authenticate Claude Code using its official instructions before configuring the corresponding CLI environment inside ForgeOrbit. Use the existing manual harness/model selection flow to choose Claude Code for a task.
+ForgeOrbit uses locally installed tools and their existing logins. Availability, account registration, model entitlement, quota and permission to launch are separate checks.
 
-ForgeOrbit does not provide a Claude subscription or bypass provider authentication, quotas or permissions. CLI discovery alone does not establish execution readiness, and unknown quota values must remain unknown. See [local configuration](docs/personal-configuration.md), [release notes and constraints](docs/release-versioning.md) and [architecture](docs/architecture/) for the boundaries of local execution.
+| Tool | Implemented integration |
+| --- | --- |
+| Claude Code (`claude`) | Interactive tmux sessions, task transcripts and follow-ups. A managed launch requires the applicable account and Owner approval. |
+| OpenAI Codex (`codex`) | Structured turns with thread resume, model selection and account-directory binding. Enable the environment before first use. |
+| Google Antigravity (`agy`) | CLI discovery, local auth detection and a manual harness/model flow. |
+| Gemini CLI (`gemini`) | CLI discovery and a structured, tmux-backed turn adapter. |
+| fx (`fx`) | Agent Client Protocol adapter and Gateway model discovery. The Gateway account represents the routing service. |
+| Cursor (`cursor-agent`) | Manual task adapter with structured output. Isolated autonomous execution is blocked by the macOS sandbox conflict. |
+| DeepSeek DSH | Read-only detection. Live execution is unsupported. |
+| Custom CLI | Configurable executable, arguments and prompt delivery for manual runs or captured output. |
+
+Managed mission execution has narrower eligibility than the manual task interface. The runtime contract describes the recorded and authorized paths and their account boundaries. [Provider runtime](docs/architecture/provider-runtime.md)
+
+### Claude Code integration
+
+1. Install Claude Code and sign in through its official CLI. In Terminal, run `claude --version` and `claude auth status` to check the executable and current login. [Claude Code setup](https://code.claude.com/docs/en/setup)
+2. In ForgeOrbit, open **Settings → AI providers and accounts** and check the Claude Code connection and account. Use the intended registered profile when prompted. [Personal configuration](docs/personal-configuration.md)
+3. Create a task in a project, select Claude Code and an available model, and review the permission mode and any Owner approval before starting. Open the task to follow its transcript or stop the current turn.
+
+Claude Code follows its own model entitlements, permission prompts and usage limits. A separate `CLAUDE_CONFIG_DIR` can select a configuration, while HOME and macOS Keychain access remain shared. Missing quota is shown as Unknown. [Owner Trust](docs/architecture/owner-trust.md)
 
 ## Known Limitations & Unverified Boundaries
 
@@ -75,7 +100,7 @@ ForgeOrbit is deliberately conservative about safety claims:
 - **macOS Apple Silicon only.** Other platforms are not built or tested.
 - **Provider execution varies by CLI.** Detecting a provider or credential on disk does not guarantee unattended execution support. In particular, **DeepSeek detection is read-only / informational and does not imply runnable DeepSeek agent execution**.
 - **Remote deployment execution is blocked by default.** Staging deployment workflows support configurable external staging preflight/dry-run adapters and review-only manual handoff packets, while real remote deployment execution remains intentionally fail-closed (see [`docs/FO-DEPLOY04-trusted-owner-authorization.md`](./docs/FO-DEPLOY04-trusted-owner-authorization.md)).
-- **No telemetry, no cloud backend, no auto-updates.** Everything stays in your local SQLite profile (`~/Library/Application Support/ForgeOrbit` by default, or `FORGEORBIT_DATA_DIR`).
+- **Local profile and disabled updates.** Project and run state are stored on the Mac. Configured AI tools can send prompts and task material to their services. Personal builds have automatic updates disabled.
 
 ---
 
@@ -91,16 +116,18 @@ ForgeOrbit is deliberately conservative about safety claims:
 ```bash
 git clone https://github.com/cbrwvy/forgeorbit.git
 cd forgeorbit
-bun install
+bun install --frozen-lockfile
 ```
 
 ### Run Locally (Development Mode)
 
-Start with an isolated development profile, not the installed personal app or its database. See [CONTRIBUTING.md](CONTRIBUTING.md) for the local validation and reporting workflow.
+Open the development webview in a browser using the local headless core. Use the URL printed by the script.
 ```bash
-bun run dev:hmr
+scripts/dev-headless.sh start
+# When finished:
+scripts/dev-headless.sh stop
 ```
-Development mode uses an isolated data directory (`~/.agetor-dev` on port `4318`) so it does not touch your personal profile. Reset dev state with `bun run wipe:dev`.
+Development mode uses a separate data directory (`~/.agetor-dev`) and API port (`4318`). Use synthetic projects for testing. [Local validation workflow](CONTRIBUTING.md)
 
 ### Verify Types, i18n & Tests
 ```bash
@@ -110,19 +137,21 @@ bun test
 ```
 
 ### Build a Local macOS App Bundle (Unsigned / Ad-hoc)
-Prepare the local `vendor/` prerequisites (first build only — initializes the Electrobun CLI, caches the local Brain embedding model, compiles portable `tmux` and native Swift/C helpers, and stages Playwright Chromium) and build an ad-hoc sealed personal bundle with updates disabled:
+On the first build, initialize the pinned Electrobun CLI, install the Playwright browser, and cache the Brain embedding model. The local builder prepares the pinned vendor helpers in an isolated build directory.
 ```bash
 ./node_modules/.bin/electrobun --version
 bunx playwright install chromium
 bun -e 'import { pipeline } from "@xenova/transformers"; await pipeline("feature-extraction", "Xenova/paraphrase-multilingual-MiniLM-L12-v2");'
-bun run vendor:tmux && bun run vendor:notifier && bun run vendor:disclaim && bun run vendor:owner-trust && bun run vendor:native-computer && bun run vendor:browser
 bun run build:local
+bun --no-env-file scripts/verify-provenance.ts build/local/ForgeOrbit.app build/local
 ```
-Output is written to `build/local/ForgeOrbit.app` along with `forgeorbit-artifact-manifest.json` and `forgeorbit-provenance.json`. Note that `scripts/updater-sdk-contract.ts` verifies pinned SHA-256 hashes of the reviewed Electrobun `1.18.1` SDK/CLI files before packaging; if upstream Electrobun serves a newer CLI binary, audit and update that pin locally before building. See [`docs/release-versioning.md`](./docs/release-versioning.md) and [`docs/owner-signing-setup.md`](./docs/owner-signing-setup.md) if you want to sign with your own local macOS certificate.
+The output is an ad-hoc sealed `build/local/ForgeOrbit.app` with bundled views, the `app.forgeorbit` identity, disabled updates and detached manifest and provenance receipts. Personal installation uses the separate Owner signing and recovery procedure. [Build contract](docs/release-versioning.md) · [Update and rollback checklist](docs/personal-update-checklist.md)
 
 ---
 
 ## Architecture & Documentation
+
+An Electrobun native webview hosts the React frontend in `src/mainview/`. The Bun process in `src/bun/` owns SQLite, the loopback HTTP API, provider processes and server-sent run events. The CLI in `src/cli/` talks to the same core. Shared types and contracts live in `src/shared/`.
 
 - [`CLAUDE.md`](./CLAUDE.md) — detailed architecture, process model (`src/bun/`, `src/mainview/`, `src/shared/`, `src/cli/`), SQLite migrations, and engineering invariants.
 - [`docs/architecture/`](./docs/architecture) — subsystem design specifications (Owner Trust, activity journal, quota sources, catalog integration, i18n).
@@ -134,6 +163,8 @@ Output is written to `build/local/ForgeOrbit.app` along with `forgeorbit-artifac
 ## Development and feedback
 
 This repository follows a local-only build and verification workflow. GitHub Actions are not required or configured as part of the project policy. Build and test commands above are instructions, not a claim that every environment or current commit has passed validation.
+
+Current development priorities are provider-specific readiness and quota evidence, the project planning workflow, and repeatable personal updates with profile recovery. The [product vision](docs/PRODUCT_VISION.md) records longer-term goals.
 
 - [Contributing and local checks](CONTRIBUTING.md)
 - [Security and responsible reporting](SECURITY.md)

@@ -4,16 +4,16 @@ ForgeOrbit is an MIT-licensed, local-first macOS project maintained primarily fo
 
 ## Before starting
 
-Read [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md) and the [local release contract](docs/release-versioning.md). Use macOS on Apple Silicon, Bun 1.3.5 or later, Git, Xcode Command Line Tools and tmux. Provider-specific CLI authentication is only needed when exercising that provider.
+Use macOS on Apple Silicon, Bun 1.3.5 or later, Git, Xcode Command Line Tools and tmux. Provider-specific CLI authentication is only needed when exercising that provider. [Repository rules](AGENTS.md) · [Engineering guide](CLAUDE.md) · [Local release contract](docs/release-versioning.md)
 
 ## Local development
 
 ```sh
-bun install
-bun run dev:hmr
+bun install --frozen-lockfile
+scripts/dev-headless.sh start
 ```
 
-Development mode uses an isolated profile. Do not point a development or QA run at a real personal profile. Use synthetic repositories and task data for reproduction.
+Use the printed URL and synthetic repositories and tasks. Treat the URL as private because it contains the development API token. Stop both processes with `scripts/dev-headless.sh stop`.
 
 ## Validation
 
@@ -23,7 +23,14 @@ bun scripts/audit-i18n.ts
 bun test
 ```
 
-Run relevant integration and end-to-end checks for the changed behavior. Record the actual commands, exit codes, limitations and any failures rather than claiming an unexecuted check passed. Native packaging follows [the local build instructions](README.md#build-a-local-macos-app-bundle-unsigned--ad-hoc). Builds do not publish releases or push commits.
+The Bun suite includes backend integration tests. Playwright uses an isolated core per worker with fake provider drivers. Install Chromium and select specs that cover the changed behavior.
+
+```bash
+bunx playwright install chromium
+bunx playwright test e2e/m3-navigation.spec.ts e2e/emergency-stop.spec.ts
+```
+
+Record commands, exit codes, failures and unverified scenarios. For packaged-window changes, use the separate QA identity and a disposable profile. [Local build instructions](README.md#build-a-local-macos-app-bundle-unsigned--ad-hoc) · [QA packaging contract](docs/release-versioning.md#personal-macos-installation)
 
 ## Changes and reports
 

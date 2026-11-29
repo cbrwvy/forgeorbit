@@ -28,7 +28,7 @@ Claude plans use `--permission-mode dontAsk` with an allow-list. `--dangerously-
 
 Cursor's CLI checks that `/usr/bin/sandbox-exec` is executable and then applies a nested seatbelt. ForgeOrbit's outer Seatbelt returns `EPERM` for that check. Allowing the helper still returns `sandbox_apply: Operation not permitted`. A successful nested apply would also be rejected, because a replacement profile could drop ForgeOrbit's file rules. The production profile does not grant `sandbox-exec`.
 
-The contract records an escalation proposal. `authorizesExecution` is false. Full Computer is not granted. `--force` and `--sandbox disabled` are not a way through this block. The legacy kanban argv for Cursor `auto` still contains those flags, and the real spawn throws `cursorRealExecutionBlock()` before that argv runs.
+The managed contract records an escalation proposal with `authorizesExecution: false`. Isolated execution fails before launching Cursor. Manual Kanban tasks can use the Cursor adapter under the applicable Owner and task permission rules. Cursor's manual `auto` mode uses `--force` and `--sandbox disabled`, so review the mode before starting the task.
 
 ## DeepSeek DSH
 
@@ -81,4 +81,4 @@ A later run needs a separate explicit Owner action. Opening this dashboard must 
 
 ## Launch target (Direction 9)
 
-What a launch will run is stated by one classifier (`src/shared/provider-launch-target.ts`) from the same executable resolution the launch uses. The only enforced compatibility rule is a model-specific minimum CLI version from `MODEL_MIN_CLI_VERSION` (today Codex's GPT-6 rows); there is no provider-wide floor, and Claude Code has none. A model that has a minimum is refused on an executable that printed no version when the driver is real; the recorded fixture driver shows a warning. A passive screen never starts a CLI: it shows a version only if an earlier explicit probe read the identical file. A compatible result is not sign-in, entitlement or capacity. See [the Direction 9 report](../qa/fo-direction9-results.md).
+The [launch-target classifier](../../src/shared/provider-launch-target.ts) uses the same executable resolution as the launcher. The only enforced compatibility rule is a model-specific minimum CLI version from `MODEL_MIN_CLI_VERSION` (currently Codex's GPT-6 rows). A real driver refuses a model with a minimum when the executable prints no version. The recorded fixture driver shows a warning. Passive screens show a version from an earlier explicit probe of the identical file. Sign-in, entitlement and capacity are separate checks.
