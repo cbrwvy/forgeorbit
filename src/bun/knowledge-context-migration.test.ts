@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
+import { captureTables, capturedRows, readCapturedTables } from "./test-support/schema-snapshot.ts";
 
 test("082 follows 081 and adds one metadata-only table without touching earlier data", () => {
   const ids = migrations.map((migration) => migration.id);
@@ -20,10 +21,10 @@ test("082 follows 081 and adds one metadata-only table without touching earlier 
       ["0".repeat(64)],
     );
     const tables = ["projects", "knowledge_documents", "knowledge_revisions"];
-    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all());
+    const before = captureTables(db, tables);
     expect(migrate(db, migrations)).toEqual(ids.slice(at));
     expect(migrate(db, migrations)).toEqual([]);
-    expect(tables.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(readCapturedTables(db, before)).toEqual(capturedRows(before));
     const columns = db.query<{ name: string }, []>(`PRAGMA table_info(knowledge_context_grants)`).all().map((row) => row.name);
     expect(columns).not.toContain("content");
     expect(columns).not.toContain("markdown");

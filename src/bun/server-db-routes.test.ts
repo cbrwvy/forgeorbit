@@ -207,6 +207,7 @@ describe("POST /db/compact", () => {
         agent: "codex",
         workdir: DATA_DIR,
         isolation: "none",
+        column: "ready", // executable from creation; this test covers the compact gate
         taskType: "task",
       });
       if ("error" in created) throw new Error(created.error);

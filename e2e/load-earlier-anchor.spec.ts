@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoBoard } from "./helpers";
 
 /**
  * E1 of docs/plans/first-load-reaches-last-user-message.md: proves
@@ -119,7 +119,8 @@ async function createAndStartTask(
   const auth = authHeaders(backend);
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -187,7 +188,12 @@ function taskCard(page: Page, title: string): Locator {
 async function openTask(page: Page, title: string): Promise<Locator> {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
-  await expect(panel.locator("textarea")).toBeVisible();
+  // FO-UX02-D: the transcript lives behind the run panel's "Details" toggle.
+  if (!(await panel.getByTestId("transcript-log").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("transcript-log")).toBeVisible();
   return panel;
 }
 
@@ -212,6 +218,17 @@ function transcript(panel: Locator): Locator {
  * Playwright's point-based actionability check, which would hit the same
  * backdrop interception a real right-click does) reaches it.
  */
+/** Reveal the technical details (transcript) after a task switch; the panel
+ *  opens on the Manager summary for each newly selected task. */
+async function revealPanelDetails(page: Page): Promise<void> {
+  const panel = runPanel(page);
+  if (!(await panel.getByTestId("transcript-log").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("transcript-log")).toBeVisible();
+}
+
 async function openTaskWhilePanelOpen(page: Page, title: string): Promise<void> {
   await taskCard(page, title).dispatchEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 0, clientY: 0 });
   const openItem = page.locator('[data-testid="task-context-menu-open"]');
@@ -237,10 +254,16 @@ test.describe("first load reaches the last user message (docs/plans/first-load-r
 
     const task = await createAndStartTask(request, backend, title, prompt);
     await waitForRunSettled(request, backend, task.id);
-    const settled = await getTask(request, backend, task.id);
-    expect(settled.column, "long-reply task should settle in review").toBe("review");
+    // The exit handler settles the card asynchronously (and may hold it while
+    // background rows drain), so poll the column instead of racing it.
+    await expect
+      .poll(async () => (await getTask(request, backend, task.id))?.column, {
+        message: "long-reply task should settle in review",
+        timeout: 15_000,
+      })
+      .toBe("review");
 
-    await gotoApp(page, backend.bootBase);
+    await gotoBoard(page, backend.bootBase);
     const panel = await openTask(page, title);
     const log = transcript(panel);
 
@@ -271,6 +294,7 @@ test.describe("first load reaches the last user message (docs/plans/first-load-r
     await waitForRunSettled(request, backend, otherTask.id);
 
     await openTaskWhilePanelOpen(page, otherTitle);
+    await revealPanelDetails(page);
     await expect(log.getByText(`fake response to: ${otherTitle}`, { exact: true })).toBeVisible({
       timeout: 10_000,
     });
@@ -279,6 +303,7 @@ test.describe("first load reaches the last user message (docs/plans/first-load-r
     await expect(log.getByText(promptPrefix, { exact: false })).toHaveCount(0);
 
     await openTaskWhilePanelOpen(page, title);
+    await revealPanelDetails(page);
     await expect(log.getByText(promptPrefix, { exact: false })).toBeAttached({ timeout: 20_000 });
     await expect(panel.getByRole("button", { name: /load earlier messages/i })).toHaveCount(0);
     await expect(

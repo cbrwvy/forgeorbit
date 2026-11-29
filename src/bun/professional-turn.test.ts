@@ -1,4 +1,4 @@
-import { beforeAll, expect, test, spyOn } from "bun:test";
+import { afterEach, beforeAll, expect, test, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,7 +77,26 @@ const payload = (taskId: string) => agents.__getFakeDriver(taskId)!._record[0]!.
 
 let turns: typeof import("./professional-turn.ts");
 beforeAll(async () => { turns = await import("./professional-turn.ts"); });
+// `live()` deliberately parks the fake claude turn so the session stays
+// attached while a test inspects it. That env var is process-wide, so it must
+// be scoped to the test that set it: the resume/async tests below start their
+// own runs and wait for them to settle (3 s ceiling), and a leaked 60 s delay
+// makes every one of those runs look like "Fake run did not settle".
+let resolveDelayBefore: string | undefined;
+let resolveDelayScoped = false;
+function scopeResolveDelay() {
+  if (resolveDelayScoped) return;
+  resolveDelayBefore = process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
+  resolveDelayScoped = true;
+}
+afterEach(() => {
+  if (!resolveDelayScoped) return;
+  if (resolveDelayBefore === undefined) delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
+  else process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = resolveDelayBefore;
+  resolveDelayScoped = false;
+});
 async function live(kind: AgentKind = "claude-code") {
+  scopeResolveDelay();
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "60000";
   const s = await scenario(true, kind, "__agetor_fake_claude_handoff__");
   const a = await reviewed(s, {}, kind); const started = await confirm(a);

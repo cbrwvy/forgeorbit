@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { admitFixtureTaskToReady } from "./test-support/executable-fixture.ts";
 
 /**
  * FO-ORCH08 pipeline accounting. A pipeline's hidden step tasks and a handoff
@@ -87,6 +88,11 @@ async function grantedPipeline(instructions: string, maxRuns: number, steps = 2)
   if ("error" in created) throw new Error(created.error);
   live.push(created.task.id);
   const taskId = created.task.id;
+  // Batches accept executable tasks only; a brand-new pipeline parent is a
+  // Backlog draft, so admit it through the real intake path first. (The
+  // pipeline-parent Backlog exception lives in startTask/the board menu, not
+  // in the batch gate.)
+  await admitFixtureTaskToReady(taskId, dir);
   const draft = must(await batches.createBatch(dir, { taskIds: [taskId], policy: { noOverageHarnessIds: ["claude-code"], maxStarts: 4 } }, batchDeps));
   const approved = must(await batches.approveBatch(dir, draft.id, { revision: draft.revision, previewKey: draft.preview!.key, acknowledgedHarnessIds: draft.preview!.spendingHarnessIds }, batchDeps)).batch;
   const batch = must(await batches.grantAutonomy(dir, approved.id, { previewKey: approved.approval!.previewKey, confirm: true, acknowledgeUnknownQuota: true, maxRuns }, batchDeps)).batch;

@@ -41,6 +41,13 @@ async function openSection(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Repair the gate" }).click();
+  const panel = page.locator("aside").last();
+  // The run panel opens on the Manager summary; this section is in the
+  // technical details area behind the header "Details" toggle.
+  if (!(await page.getByTestId("employee-execution").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   const section = page.getByTestId("employee-execution");
   await expect(section).toBeVisible();
   await section.locator("summary").click();

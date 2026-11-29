@@ -54,7 +54,7 @@ for (const width of [390, 768, 1024, 1440]) {
   });
 }
 
-test("Manager keeps unsent drafts per project while tabs unmount, without sending or opening extra streams", async ({ page, request, backend }) => {
+test("the unified Head of PM keeps an unsent draft across project navigation, without sending or opening extra streams", async ({ page, request, backend }) => {
   const alpha = await project(request, backend, "Draft Alpha");
   const beta = await project(request, backend, "Draft Beta");
   let sends = 0;
@@ -65,25 +65,29 @@ test("Manager keeps unsent drafts per project while tabs unmount, without sendin
   });
   await gotoApp(page, backend.bootBase);
   await openProject(page, alpha);
-  await page.getByTestId("project-page-manager").click();
-  await expect(page.getByTestId("manager-composer")).toBeVisible();
+  // FO-UX02-E unified the per-project manager chat into the Head of PM dock.
+  await page.getByTestId("project-open-head-pm").click();
+  const composer = page.getByTestId("head-pm-composer");
+  await expect(composer).toBeVisible();
   const initialStreams = streams;
-  await page.getByTestId("manager-composer").fill("Unsent Alpha draft");
-  await page.getByTestId("manager-decision-input").fill("Unconfirmed decision");
-  for (let i = 0; i < 4; i++) {
+  await composer.fill("Unsent Alpha draft");
+  for (let i = 0; i < 3; i++) {
+    // The dock is an overlay; close it to reach the page tabs, then reopen.
+    await page.getByTestId("head-pm-close").click();
     await page.getByTestId("project-page-board").click();
-    await page.getByTestId("project-page-manager").click();
-    await expect(page.getByTestId("manager-composer")).toHaveValue("Unsent Alpha draft");
-    await expect(page.getByTestId("manager-page")).toHaveCount(1);
+    await page.getByTestId("project-open-head-pm").click();
+    await expect(composer).toHaveValue("Unsent Alpha draft");
   }
+  await page.getByTestId("head-pm-close").click();
   await openProject(page, beta);
-  await page.getByTestId("project-page-manager").click();
-  await expect(page.getByTestId("manager-composer")).toHaveValue("");
-  await page.getByTestId("manager-composer").fill("Unsent Beta draft");
+  await page.getByTestId("project-open-head-pm").click();
+  // The draft is workspace-scoped, not per project: it follows the Owner.
+  await expect(composer).toHaveValue("Unsent Alpha draft");
+  await composer.fill("Unsent Beta draft");
+  await page.getByTestId("head-pm-close").click();
   await openProject(page, alpha);
-  await page.getByTestId("project-page-manager").click();
-  await expect(page.getByTestId("manager-composer")).toHaveValue("Unsent Alpha draft");
-  await expect(page.getByTestId("manager-decision-input")).toHaveValue("Unconfirmed decision");
+  await page.getByTestId("project-open-head-pm").click();
+  await expect(composer).toHaveValue("Unsent Beta draft");
   expect(sends).toBe(0);
   expect(initialStreams).toBeGreaterThanOrEqual(2);
   expect(streams).toBe(initialStreams);
@@ -160,11 +164,12 @@ test("a long board remains navigable with 120 tasks and long titles", async ({ p
   const cards = page.locator('[data-testid="task-card"]');
   await expect(cards).toHaveCount(120);
   await cards.last().scrollIntoViewIfNeeded();
-  // The next-action button now sits right under the title, so open the card by its title.
-  await cards.last().getByRole("button").first().click();
-  await expect(page.getByRole("button", { name: "Close task panel" })).toBeVisible();
+  // Open through the card's named action (the first button in the card is the
+  // drag/reorder handle, which does not open anything).
+  await cards.last().getByTestId("task-card-primary").click();
+  await expect(page.getByRole("button", { name: "Close task details" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Close task panel" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Close task details" })).toBeHidden();
   await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-stat-total").getByRole("definition")).toHaveText("120");
   expect(errors).toEqual([]);

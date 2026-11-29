@@ -25,5 +25,20 @@ SELECT
   id, kind, label, is_builtin, home, bin, env_json, created_at, updated_at, enabled, NULL
 FROM harnesses;
 
+-- A table rebuild must not reap child rows. `account_harness_bindings`
+-- references `harnesses(id)` ON DELETE CASCADE, and SQLite applies that
+-- cascade to the implicit delete performed by DROP TABLE — silently erasing
+-- every account's harness binding (and, through the binding's own cascade,
+-- its profile associations) on upgrade. Save and restore those rows across
+-- the rebuild so the harness IDs, and therefore the bindings, survive
+-- verbatim. (No other table references `harnesses`.)
+CREATE TABLE _account_harness_bindings_saved AS SELECT * FROM account_harness_bindings;
+CREATE TABLE _account_profile_associations_saved AS SELECT * FROM account_profile_associations;
+
 DROP TABLE harnesses;
 ALTER TABLE harnesses_new RENAME TO harnesses;
+
+INSERT OR IGNORE INTO account_harness_bindings SELECT * FROM _account_harness_bindings_saved;
+INSERT OR IGNORE INTO account_profile_associations SELECT * FROM _account_profile_associations_saved;
+DROP TABLE _account_harness_bindings_saved;
+DROP TABLE _account_profile_associations_saved;

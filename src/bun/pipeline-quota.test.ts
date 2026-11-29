@@ -306,7 +306,7 @@ test("a handoff reminder is a Run the runner chooses to make, so it is checked t
 // ----- direct Approve & Execute and the shared contract ------------------------------------------
 
 async function newBoardTask(dir: string, model = "opus-5.5") {
-  const created = await orchestrator.createTask({ title: "single run", prompt: "Do it.\n\n## Acceptance criteria\n- ok", workdir: dir, column: "backlog", agent: "claude-code", model, isolation: "none" } as never);
+  const created = await orchestrator.createTask({ title: "single run", prompt: "Do it.\n\n## Acceptance criteria\n- ok", workdir: dir, column: "ready", agent: "claude-code", model, isolation: "none" } as never);
   if ("error" in created) throw new Error(created.error);
   live.push(created.task.id);
   return created.task.id;

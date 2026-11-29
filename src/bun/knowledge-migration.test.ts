@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
+import { captureTables, capturedRows, readCapturedTables } from "./test-support/schema-snapshot.ts";
 import { AccountCore } from "./account-core.ts";
 
 test("078 adds the knowledge index without rewriting projects, clusters, or tasks", () => {
@@ -25,15 +26,18 @@ test("078 adds the knowledge index without rewriting projects, clusters, or task
     const quota = accounts.createDefinition({ accountId: account.id, scope: "account", unit: { kind: "tokens" }, window: "daily" });
     accounts.recordObservation(quota.id, { remaining: 42 });
     const tables = ["projects", "clusters", "cluster_project_memberships", "tasks", "resource_accounts", "account_harness_bindings", "quota_definitions", "quota_observations"];
-    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all());
+    const before = captureTables(db, tables);
     expect(migrate(db, migrations)).toEqual(migrations.map(m => m.id).slice(at));
     expect(migrate(db, migrations)).toEqual([]);
-    expect(tables.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(readCapturedTables(db, before)).toEqual(capturedRows(before));
     expect(accounts.listAccounts().map(row => row.id)).toEqual([account.id]);
     expect(accounts.history(quota.id)).toHaveLength(1);
+    // 078 creates the index; 100_knowledge_inheritance later adds its own
+    // settings table, so the expected set is the CURRENT knowledge namespace.
     expect(db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'knowledge%' ORDER BY name`).all()).toEqual([
       { name: "knowledge_context_grants" },
       { name: "knowledge_documents" },
+      { name: "knowledge_inheritance_settings" },
       { name: "knowledge_revisions" },
     ]);
     expect(db.query(`PRAGMA foreign_key_check`).all()).toEqual([]);

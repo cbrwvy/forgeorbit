@@ -58,10 +58,17 @@ test(
     const exitCode = await handle.done;
     expect(exitCode).toBe(0);
 
-    expect(chunks).toHaveLength(5);
-    const [boundary, summary, notice, reply, complete] = chunks;
-
+    // Every claude run now starts with the execution-identity status line
+    // (the provenance record the provider-usage surfaces read). The compaction
+    // sequence follows it, unchanged and in order.
+    expect(chunks[0]!.stream).toBe("status");
+    expect(JSON.parse(chunks[0]!.data)).toMatchObject({
+      kind: "execution-identity", provider: "claude-code", model: "opus-4.7",
+    });
+    expect(chunks).toHaveLength(6);
+    const [boundary, summary, notice, reply, complete] = chunks.slice(1);
     expect(boundary!.stream).toBe("status");
+
     expect(boundary!.data).toContain("450k → 8.6k tokens");
 
     expect(summary!.stream).toBe("compaction_summary");

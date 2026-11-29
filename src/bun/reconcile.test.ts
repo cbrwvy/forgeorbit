@@ -303,6 +303,9 @@ test("reattach pre-seed SQL: detects a prior api-error status row scoped to the 
   expect(ask(cleanRunId)).toBe(0);
 });
 
+// Real codex + real tmux: the session can take a couple of seconds to appear,
+// and the poll below waits up to 5 s for it. State that budget explicitly so
+// bun's 5 s default does not cancel the test while it is still polling.
 test("startTask honors cancel — exit handler records status 'cancelled'", async () => {
   // Codex now hosts its turn in a real tmux session (codex-tmux.ts). Point the
   // codex bin at a `sleep 30` stub so the session stays alive until cancelled;
@@ -349,6 +352,7 @@ test("startTask honors cancel — exit handler records status 'cancelled'", asyn
       agent: "codex",
       workdir: process.cwd(),
       isolation: "none",
+      column: "ready",
       taskType: "task",
     });
     if ("error" in created) throw new Error(created.error);
@@ -381,7 +385,7 @@ test("startTask honors cancel — exit handler records status 'cancelled'", asyn
   } finally {
     restoreEnv();
   }
-});
+}, 30_000);
 
 /* ────────────────────────────────────────────────────────────────────────── *
  * Boot reconciliation of tasks with a dangling `running` subagents row

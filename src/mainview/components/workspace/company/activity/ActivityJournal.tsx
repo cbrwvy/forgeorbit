@@ -112,6 +112,10 @@ export function ActivityRow({ event, ...props }: Props & { event: ActivityEvent 
           } else {
             const result = await api.listAssignmentProposals({projectPath:id}, controller.signal);
             if (!result.proposals.some(p => p.id === proposalId)) throw new Error("unavailable");
+            // Assignment approvals render on the project Team surface (the
+            // Manager context sidebar repeats them, but visiting Manager also
+            // re-persists manager config): land where the affordance promises.
+            page = "team";
           }
         }
         if (!controller.signal.aborted) props.onOpenProject(id, page);

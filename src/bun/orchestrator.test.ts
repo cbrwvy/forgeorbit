@@ -43,6 +43,7 @@ test("startTask refuses to run when the harness is disabled", async () => {
 
   const created = await createTask({
     title: "should not run",
+    column: "ready", // executable from creation; these tests cover launch/settle, not intake
     prompt: "noop",
     agent: "claude-code",
     workdir: process.cwd(),
@@ -71,6 +72,7 @@ test("createTask + startTask runs to completion and emits stdout", async () => {
 
   const created = await createTask({
     title: "echo hello",
+    column: "ready", // executable from creation; these tests cover launch/settle, not intake
     prompt: "hello world",
     agent: "claude-code",
     workdir: process.cwd(),
@@ -110,6 +112,7 @@ test("task.runId survives the resolve-to-review transition (so a question raised
 
   const created = await createTask({
     title: "runId survives review",
+    column: "ready", // executable from creation; these tests cover launch/settle, not intake
     prompt: "hello",
     agent: "claude-code",
     workdir: process.cwd(),
@@ -143,6 +146,7 @@ test("sendInput folds a follow-up into the in-flight run instead of stranding a 
 
   const created = await createTask({
     title: "fold-while-busy",
+    column: "ready", // executable from creation; these tests cover launch/settle, not intake
     prompt: "first message",
     agent: "claude-code",
     workdir: process.cwd(),

@@ -300,7 +300,13 @@ test("attachDoneHandler resolves the run: exit 0 -> succeeded, column -> review 
   hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
 
   resolveDone(0);
-  await wait(75);
+  // Settlement runs through the orchestrator's async done handler; poll for
+  // the observable outcome instead of assuming a fixed 75 ms is enough under
+  // a loaded full-suite run.
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && (runs.get(newRunId)?.status !== "succeeded" || tasks.get(taskId)?.column !== "review")) {
+    await wait(25);
+  }
 
   expect(runs.get(newRunId)?.status).toBe("succeeded");
   expect(tasks.get(taskId)?.column).toBe("review");

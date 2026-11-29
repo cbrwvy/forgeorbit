@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard as gotoApp } from "./helpers";
+import { gotoBoard as gotoApp, openNewTaskAdvanced } from "./helpers";
 import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub";
 
 /**
@@ -168,14 +168,30 @@ function issueRoutes(): StubRoute[] {
 // ---- Locator helpers ------------------------------------------------------
 
 /** The named New Task sidebar; the project sidebar is also an aside. */
-function newTaskForm(page: Page): Locator {
-  return page.getByTestId("new-task-panel");
+async function newTaskForm(page: Page): Promise<Locator> {
+  const form = page.getByTestId("new-task-panel");
+  await openNewTaskAdvanced(form);
+  return form;
 }
 
 /** The run panel's slide-over `<aside>` — the later one in DOM order once a
  *  task has been opened. */
 function runPanel(page: Page): Locator {
   return page.locator("aside").last();
+}
+
+/**
+ * FO-UX02-D stage 2: the run panel opens on the plain-language Manager
+ * summary; the transcript and composer live behind the header "Details"
+ * toggle (`data-testid="manager-task-details"`). Composer specs must reveal
+ * it, exactly as a person does.
+ */
+async function revealRunDetails(panel: Locator): Promise<Locator> {
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  return panel;
 }
 
 function promptTextarea(scope: Locator): Locator {
@@ -276,6 +292,20 @@ function taskCard(page: Page, title: string): Locator {
   return page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
 }
 
+/**
+ * FO-UX02-E: the board's compact card exposes an explicit "Open" action in
+ * addition to the card body. Clicking the body's centre can land on the
+ * estimate/metadata row, so open through the named action when it is present
+ * (the same one a person clicks) and fall back to the body click otherwise.
+ */
+async function openTaskCard(page: Page, title: string): Promise<void> {
+  const card = taskCard(page, title);
+  await expect(card).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+  const open = card.getByRole("button", { name: "Open", exact: true });
+  if ((await open.count()) > 0) await open.first().click();
+  else await card.click();
+}
+
 // ---- Task API helpers -------------------------------------------------
 
 interface TaskRow {
@@ -339,7 +369,7 @@ test.afterAll(async ({ backend }) => {
 test.describe("@ file references", () => {
   test("New Task form: @REA popover lists README.md; Enter commits it and highlights it", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("see @REA");
@@ -368,7 +398,7 @@ test.describe("@ file references", () => {
 
   test("Tab descends into a directory row; Enter commits the narrowed child file", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@sr");
@@ -393,7 +423,7 @@ test.describe("@ file references", () => {
 
   test("Quoted form: picking a file whose name has a space auto-quotes the token", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     // Bare-form active queries can never contain whitespace (findActiveAtQuery
@@ -416,7 +446,7 @@ test.describe("@ file references", () => {
 
   test("Highlighting: only @ tokens that resolve to a real file get a mark", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
 
@@ -443,7 +473,7 @@ test.describe("@ file references", () => {
 
   test("Escape closes only the @ popover, leaving the New Task form open", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@RE");
@@ -458,7 +488,7 @@ test.describe("@ file references", () => {
 
   test("Isolate scope: untracked scratch.txt is listed only in the live (non-isolated) scope", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
 
@@ -486,7 +516,7 @@ test.describe("@ file references", () => {
 
   test("Unresolved @ references warn under the composer; gitignored-but-present files don't (live scope)", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     const warning = form.getByTestId("at-unresolved-warning");
     await textarea.click();
@@ -528,7 +558,7 @@ test.describe("@ file references", () => {
   }) => {
     test.setTimeout(60_000);
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
 
     const title = "at-ref start task";
     await form.getByPlaceholder("Short description").fill(title);
@@ -554,9 +584,9 @@ test.describe("@ file references", () => {
     }).toPass({ timeout: CONVERGE_TIMEOUT });
 
     await expect(taskCard(page, title)).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-    await taskCard(page, title).click();
+    await openTaskCard(page, title);
 
-    const panel = runPanel(page);
+    const panel = await revealRunDetails(runPanel(page));
     await expect(panel.locator("textarea").first()).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
     const expectedPath = `${backend.dataDir}/worktrees/${task.id}/README.md`;
@@ -571,9 +601,9 @@ test.describe("@ file references", () => {
     expect(startedTaskId, "the prior 'Start' scenario must have run first").toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
-    await taskCard(page, startedTaskTitle).click();
+    await openTaskCard(page, startedTaskTitle);
 
-    const panel = runPanel(page);
+    const panel = await revealRunDetails(runPanel(page));
     const textarea = panel.getByTestId("send-textarea");
     await expect(textarea).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
@@ -616,8 +646,8 @@ test.describe("@ file references", () => {
     expect(startedTaskId, "the prior 'Start' scenario must have run first").toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
-    await taskCard(page, startedTaskTitle).click();
-    const panel = runPanel(page);
+    await openTaskCard(page, startedTaskTitle);
+    const panel = await revealRunDetails(runPanel(page));
     const textarea = panel.getByTestId("send-textarea");
     await expect(textarea).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
@@ -666,8 +696,8 @@ test.describe("@ file references", () => {
     expect(seeded.ok).toBe(true);
 
     await gotoApp(page, backend.bootBase);
-    await taskCard(page, startedTaskTitle).click();
-    const panel = runPanel(page);
+    await openTaskCard(page, startedTaskTitle);
+    const panel = await revealRunDetails(runPanel(page));
     await panel.getByRole("button", { name: "Edit", exact: true }).first().click();
 
     // Put the caret at the end of the seeded text deterministically (autoFocus
@@ -704,6 +734,12 @@ test.describe("@ file references", () => {
     await gotoApp(page, backend.bootBase);
     const card = taskCard(page, startedTaskTitle);
     await expect(card).toBeVisible();
+    // FO-UX02-E: the compact card keeps diff/archive/delete in its own
+    // "Details" disclosure, so open it before using the named action.
+    const cardDetails = card.locator("details").first();
+    if (!(await cardDetails.evaluate((el) => (el as HTMLDetailsElement).open))) {
+      await cardDetails.locator("summary").click();
+    }
     await card.getByTitle("View changes (git diff)").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible({ timeout: CONVERGE_TIMEOUT });
@@ -750,8 +786,8 @@ test.describe("@ file references", () => {
     createdTaskIds.push(task.id);
 
     await gotoApp(page, backend.bootBase);
-    await taskCard(page, title).click();
-    const panel = runPanel(page);
+    await openTaskCard(page, title);
+    const panel = await revealRunDetails(runPanel(page));
     const textarea = panel.getByTestId("send-textarea");
     await expect(textarea).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 

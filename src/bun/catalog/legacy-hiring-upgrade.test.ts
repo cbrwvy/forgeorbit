@@ -149,7 +149,7 @@ test('normalized pending proposals retain Owner approval CAS and employee identi
  const first=seed(db,'pending','one',1),second=seed(db,'pending','two',2);migrate(db,migrations);
  // Keep the historical 088→089 proof above, then upgrade before exercising the current approval core.
  const normalized=rows(db);
- expect(migrate(db,registry)).toEqual(['090_professional_runtime','091_professional_execution_turns','092_company_activity_journal','093_task_dependency_tombstones','094_task_plan_queues','095_task_queue_progression']);
+ expect(migrate(db,registry)).toEqual(registry.slice(registry.findIndex(m=>m.id==='090_professional_runtime')).map(m=>m.id));
  expect(rows(db)).toEqual(normalized);
  const core=new HiringProposalCore(db);
  expect(()=>core.approve(second,{expectedRevision:1})).toThrow();expect(()=>core.approve(first,{expectedRevision:2})).toThrow();

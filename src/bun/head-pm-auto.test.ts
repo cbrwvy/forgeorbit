@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, expect, test } from "bun:test";
+import { beforeAll, afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +12,11 @@ process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_FAKE_QC_VERDICT = "PASS";
 process.env.AGETOR_ALLOW_LEGACY_QUEUE_POLICY_SCHEMA = "1";
+// These are end-to-end head-PM coordination tests: several drive two fake
+// provider runs to completion and take 5–15 s on a normal machine. Without
+// this, bun's 5 s default aborts them mid-flight and leaves a reservation
+// that fails every later test in the file with "unsettled Runs".
+setDefaultTimeout(120_000);
 let store: typeof import("./db.ts"), head: typeof import("./head-pm-auto.ts"), initiatives: typeof import("./head-pm-initiative.ts"), batch: typeof import("./pm-orchestrated-batch.ts");
 let server: {stop(): void}, token: string;
 async function call(route: string, data?: unknown) {

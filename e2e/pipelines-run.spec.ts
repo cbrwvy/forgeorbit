@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { gotoBoard, openNewTaskAdvanced, openPipelines, showAllBoardTasks } from "./helpers";
 
 /**
  * E2e coverage for actually RUNNING a pipeline (docs/plans/pipelines.md
@@ -213,6 +213,34 @@ function stepNode(page: Page, stepId: string): Locator {
   return page.locator(`[data-testid="pipeline-step-node"][data-step-id="${stepId}"]`);
 }
 
+/**
+ * FO-UX02-D stage 2: a task's run panel opens on the plain-language Manager
+ * summary; the pipeline strip, transcript and "Open pipeline" action live in
+ * the technical details area behind the header "Details" toggle. Reveal it the
+ * way a person does before asserting on any of those.
+ */
+async function revealRunPanelDetails(page: Page): Promise<Locator> {
+  const panel = page.locator("aside").last();
+  const strip = panel.getByTestId("run-panel-pipeline-strip");
+  if (!(await strip.isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  return panel;
+}
+
+/**
+ * FO-UX02-E: the compact board card keeps the pipeline/agent/model meta row
+ * inside its own "Details" disclosure. Expand it before asserting on those
+ * badges — the same click a person makes.
+ */
+async function openCardDetails(card: Locator): Promise<void> {
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
+
 // `run.history` renders newest-first (`[...run.history].reverse()` in
 // PipelineRunView), so a linear pipeline's history rows are NOT in step
 // execution order — pick a step's own row by the "#<seq> <stepName>" text
@@ -263,6 +291,7 @@ test.describe("pipelines run: New Task form picker", () => {
 
     await gotoBoard(page, backend.bootBase);
     const form = page.getByTestId("new-task-panel");
+    await openNewTaskAdvanced(form);
     const picker = form.getByTestId("new-task-pipeline-picker").getByTestId("pipeline-picker");
     await expect(form.getByText("Agent", { exact: true })).toBeVisible();
 
@@ -370,13 +399,15 @@ test.describe("pipelines run: executing a run", () => {
     // the board (a badge doesn't depend on run status, so checking it here
     // rather than mid-run avoids racing the fake driver's resolve delay).
     await page.getByTestId("pipeline-run-back").click();
+    await showAllBoardTasks(page);
+    await openCardDetails(boardCard(page, title));
     await expect(boardCard(page, title).getByTestId("task-card-pipeline")).toBeVisible();
     await boardCard(page, title).click();
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
 
     // Click a done node -> RunPanel with the pipeline strip.
     await stepNode(page, A.id).click();
-    const panel = page.locator("aside").last();
+    const panel = await revealRunPanelDetails(page);
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toBeVisible();
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("Linear Pipeline");
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("A");
@@ -479,7 +510,7 @@ test.describe("pipelines run: executing a run", () => {
     await expect(details).toBeHidden();
     // The step task's panel opens ON that helper's tab (kept visible even
     // though everything has finished), not on the Main stream.
-    let helperPanel = page.locator("aside").last();
+    let helperPanel = await revealRunPanelDetails(page);
     await expect(helperPanel.getByTestId("run-panel-pipeline-strip")).toContainText("A", {
       timeout: CONVERGE_TIMEOUT,
     });
@@ -500,7 +531,7 @@ test.describe("pipelines run: executing a run", () => {
     // B allows no delegates -> the explicit "do not spawn" line, and none
     // of A's helper names leak into B's prompt.
     await stepNode(page, B.id).click();
-    let panel = page.locator("aside").last();
+    let panel = await revealRunPanelDetails(page);
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("B", {
       timeout: CONVERGE_TIMEOUT,
     });
@@ -513,7 +544,7 @@ test.describe("pipelines run: executing a run", () => {
     // A: the cap line plus one row per allowed profile, with Helper One's
     // instructions and skill rendered so the step can brief its subagents.
     await stepNode(page, A.id).click();
-    panel = page.locator("aside").last();
+    panel = await revealRunPanelDetails(page);
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("A", {
       timeout: CONVERGE_TIMEOUT,
     });
@@ -706,7 +737,7 @@ test.describe("pipelines run: executing a run", () => {
     // user bubble — the runner delivers it through `sendInput`, exactly
     // like a human-typed follow-up.
     await stepNode(page, A.id).click();
-    const panel = page.locator("aside").last();
+    const panel = await revealRunPanelDetails(page);
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toBeVisible();
     // The marker line itself is hidden from the rendered bubble (display-only);
     // the bubble carries an "Automatic handoff reminder" badge instead, and
@@ -767,7 +798,7 @@ test.describe("pipelines run: executing a run", () => {
     await expect(rowA.getByTestId("pipeline-run-reminder")).toHaveCount(0);
 
     await stepNode(page, A.id).click();
-    const panel = page.locator("aside").last();
+    const panel = await revealRunPanelDetails(page);
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toBeVisible();
     await expect(panel.getByTestId("handoff-reminder-badge")).toHaveCount(0);
     await expect(panel.getByTestId("transcript-log")).toContainText("auto-continued after background task", {
@@ -1045,16 +1076,25 @@ test.describe("pipelines run: executing a run", () => {
     await expect(page.getByTestId("pipeline-run-done")).toHaveCount(0);
 
     await page.getByTestId("pipeline-run-back").click();
+    await showAllBoardTasks(page);
     const column = (label: string) =>
-      page.locator("div.w-72.shrink-0").filter({
+      page.locator("div.glass-column").filter({
         has: page.getByRole("heading", { name: label, exact: true }),
       });
     const cardIn = (label: string, title: string) =>
       column(label).locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
     await expect(cardIn("Done", viewTitle)).toBeVisible();
 
-    // `exact`: the card title button is "Done Card …" and would also match a substring.
-    await cardIn("Review", cardTitle).getByRole("button", { name: "Done", exact: true }).click();
+    // The compact card no longer carries a "Done" button (accepting is done
+    // from the run panel's manager flow, or by dragging the card). This test is
+    // about the Done COLUMN, not that affordance, so finish the sibling
+    // through the same API the board PATCH uses.
+    const doneRes = await fetch(`${backend.apiBase}/tasks/${cardTask.id}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ column: "done" }),
+    });
+    expect(doneRes.ok).toBe(true);
     await waitForColumn(backend, cardTask.id, "done");
     await expect(cardIn("Done", cardTitle)).toBeVisible();
   });
@@ -1122,7 +1162,7 @@ test.describe("pipelines run: stopping one fan-out branch", () => {
 
     // Open B's own RunPanel and press ITS Stop (the per-task cancel).
     await stepNode(page, B.id).click();
-    const panel = page.locator("aside").last();
+    const panel = await revealRunPanelDetails(page);
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("B");
     await panel.getByRole("button", { name: "Stop", exact: true }).click();
     // Back to the run view (the panel sits on top of it).
@@ -1273,7 +1313,7 @@ test.describe("pipelines run: step attention — a step asking mid-turn", () => 
     await expect(waitingToast(page)).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await waitForPolledStep(page, task.id, { pending: true });
 
-    const answer = boardCard(page, title).getByRole("button", { name: "Answer", exact: true });
+    const answer = boardCard(page, title).getByTestId("task-card-primary");
     await expect(answer).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await answer.click();
 
@@ -1301,7 +1341,7 @@ test.describe("pipelines run: step attention — a step asking mid-turn", () => 
     await waitForPendingCount(backend, task.id, 1);
     await expect(waitingToast(page)).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await waitForPolledStep(page, task.id, { pending: true });
-    await expect(boardCard(page, title).getByRole("button", { name: "Answer", exact: true })).toBeVisible({
+    await expect(boardCard(page, title).getByTestId("task-card-primary")).toBeVisible({
       timeout: CONVERGE_TIMEOUT,
     });
 
@@ -1347,7 +1387,7 @@ test.describe("pipelines run: step attention — a step asking mid-turn", () => 
     await gotoAppSubscribed(page, backend);
 
     // A dirty draft in the pipeline editor.
-    await page.getByTestId("pipelines-button").click();
+    await openPipelines(page);
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();
@@ -1452,7 +1492,7 @@ test.describe("pipelines run: step attention — an errored step", () => {
     }).toPass({ timeout: CONVERGE_TIMEOUT });
 
     await gotoBoard(page, backend.bootBase);
-    const review = boardCard(page, title).getByRole("button", { name: "Review", exact: true });
+    const review = boardCard(page, title).getByTestId("task-card-primary");
     await expect(review).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await review.click();
 
@@ -1537,7 +1577,7 @@ test.describe("pipelines run: step attention — blocks", () => {
     }).toPass({ timeout: CONVERGE_TIMEOUT });
 
     await gotoBoard(page, backend.bootBase);
-    const review = boardCard(page, title).getByRole("button", { name: "Review", exact: true });
+    const review = boardCard(page, title).getByTestId("task-card-primary");
     await expect(review).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await review.click();
 
@@ -1666,7 +1706,7 @@ test.describe("pipelines run: step attention — the shared look and its lifecyc
 
     // Board card: the amber ring plus a pulsing glow overlay.
     const card = boardCard(page, title);
-    await expect(card.getByRole("button", { name: "Answer", exact: true })).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(card.getByTestId("task-card-primary")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expect(card).toHaveClass(AMBER_RING);
     await expect(glowIn(card)).toHaveCount(1);
     expect(await animationName(glowIn(card))).toBe("awaiting-pulse");
@@ -1708,7 +1748,7 @@ test.describe("pipelines run: step attention — the shared look and its lifecyc
     await waitForPendingCount(backend, task.id, 1);
     await waitForPolledStep(page, task.id, { pending: true });
 
-    await boardCard(page, title).getByRole("button", { name: "Answer", exact: true }).click();
+    await boardCard(page, title).getByTestId("task-card-primary").click();
     await expect(page.getByTestId("run-panel-pipeline-strip")).toContainText("step Asker");
     await expect(stepNode(page, asker.id)).toHaveAttribute("data-attention", "answer", { timeout: CONVERGE_TIMEOUT });
 

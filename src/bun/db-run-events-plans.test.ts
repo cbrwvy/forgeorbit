@@ -312,6 +312,12 @@ function invocationTable(s: Seed): Record<string, Invocation[]> {
         run: () => runs.lastStatusDataWithPrefix(s.runId, "fx-recovery: "),
       },
     ],
+    "runs.lastExecutionIdentityData": [
+      {
+        label: "lastExecutionIdentityData(runId)",
+        run: () => runs.lastExecutionIdentityData(s.runId),
+      },
+    ],
     "runs.toolResultRowsForTrim": [
       {
         label: "toolResultRowsForTrim(runId, minBytes, afterId, limit)",

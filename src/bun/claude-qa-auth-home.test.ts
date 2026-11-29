@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,9 @@ const root=mkdtempSync(path.join(tmpdir(),"fo-auth-home-"));
 const campaign=path.join(root,"campaign"), home=path.join(campaign,"home"), temporary=path.join(campaign,"tmp"), data=path.join(campaign,"data"), project=path.join(campaign,"project");
 const loginHome=path.join(root,"synthetic-login-home"), profile=path.join(loginHome,"qa-profile");
 for(const dir of [home,temporary,data,project,profile]) mkdirSync(dir,{recursive:true});
+// A child reports `process.cwd()` canonicalized (/private/var on macOS), while
+// the fixture path may use the /var symlink form.
+const projectReal=realpathSync(project);
 process.env.HOME=home; process.env.TMPDIR=temporary; process.env.AGETOR_DATA_DIR=data;
 process.env.AGETOR_CLAUDE_DRIVER="offline-executable-fixture";
 for(const key of [CONFIG,AUTH_HOME,ACCEPT,"AGETOR_CLAUDE_ARGS"]) delete process.env[key];
@@ -35,7 +38,7 @@ test("explicit child HOME permits its nested persistent QA config while backend 
   for(const key of [AUTH_HOME,ACCEPT,CONFIG,"AGETOR_API_TOKEN","ANTHROPIC_API_KEY","CLAUDE_CODE_OAUTH_TOKEN","CLAUDE_SECURESTORAGE_CONFIG_DIR","CLAUDE_CODE_USE_BEDROCK"])expect(env[key]).toBeUndefined();
   const count=records().length;
   await assertBoundedClaudeAuthentication(bin,env,{qaConfigDirectory:profile,cwd:project});
-  expect(records().slice(count)).toMatchObject([{argv:["auth","status"],home:loginHome,config:profile,tmp:temporary,cwd:project}]);
+  expect(records().slice(count)).toMatchObject([{argv:["auth","status"],home:loginHome,config:profile,tmp:temporary,cwd:projectReal}]);
 });
 test("HOME policy is opt-in and requires the explicit QA config",()=>{
   expect(boundedClaudeEnvironment(base,{},project).HOME).toBe(home);
@@ -81,7 +84,7 @@ for(const readOnly of [false,true]){
     const count=records().length;const child=await launch(accepted,readOnly,()=>true);expect(await child.done).toBe(0);
     const actual=records().slice(count);expect(actual).toHaveLength(2);
     expect(actual[0].argv).toEqual(["auth","status"]);
-    for(const record of actual){expect(record.home).toBe(loginHome);expect(record.config).toBe(profile);expect(record.tmp).toBe(temporary);expect(record.cwd).toBe(project);expect(record.keys).not.toContain(ACCEPT);}
+    for(const record of actual){expect(record.home).toBe(loginHome);expect(record.config).toBe(profile);expect(record.tmp).toBe(temporary);expect(record.cwd).toBe(projectReal);expect(record.keys).not.toContain(ACCEPT);}
     const argv=actual[1].argv;expect(argv[argv.indexOf("--tools")+1]).toBe(readOnly?"Read,Glob,Grep":"Read,Glob,Grep,Edit,Write");
     expect(argv[argv.indexOf("--max-turns")+1]).toBe("6");expect(argv[argv.indexOf("--max-budget-usd")+1]).toBe("0.25");
     expect(child.writeInput("no continuation")).toBe(false);

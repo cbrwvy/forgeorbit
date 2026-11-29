@@ -206,7 +206,14 @@ describe("GET /tasks/:id/supervised-workflow", () => {
   }, 120_000);
 
   test("an unexpected exception fails only that request and leaves a diagnostic without private data", async () => {
-    const backend = await startBackend(makeProfile("faulty", true));
+    // Break the read-model table AFTER boot: dropping it before boot makes
+    // startApiServer's own recovery query fail, so the server never binds and
+    // the test would check the wrong boundary (boot, not one request).
+    const dir = makeProfile("faulty", false);
+    const backend = await startBackend(dir);
+    const broken = new Database(path.join(dir, "agetor.sqlite"));
+    broken.run("DROP TABLE employee_executions");
+    broken.close();
     try {
       const pidBefore = backend.pid;
       for (let attempt = 0; attempt < 3; attempt++) {

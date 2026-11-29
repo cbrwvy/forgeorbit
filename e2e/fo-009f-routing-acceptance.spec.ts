@@ -29,6 +29,15 @@ async function createTask(request: APIRequestContext, backend: E2EBackend, workd
   return { title, ...(await response.json()) };
 }
 
+/** FO-UX02-D: the run panel opens on the Manager summary; the router
+ *  recommendation sits in the technical details area. */
+async function revealRunDetails(page: Page): Promise<void> {
+  const toggle = page.locator('[data-testid="manager-task-details"]:visible');
+  if ((await toggle.count()) > 0 && !(await page.getByTestId("router-resource-context").isVisible().catch(() => false))) {
+    await toggle.last().click();
+  }
+}
+
 test("FO-009F router shows harness status, trusted quota posture, and manual-only policy", async ({ page, request, freshBackend: backend }) => {
   test.setTimeout(90_000);
   let refreshes = 0;
@@ -47,6 +56,7 @@ test("FO-009F router shows harness status, trusted quota posture, and manual-onl
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: title }).click();
+  await revealRunDetails(page);
   const section = page.getByTestId("ai-resource-recommendation");
   await section.locator("> summary").click();
   await expect(section.getByTestId("router-resource-context")).toBeVisible({ timeout: 15_000 });
@@ -66,6 +76,7 @@ test("FO-009F disabled harness is visible as blocked for automatic and manual la
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: title }).click();
+  await revealRunDetails(page);
   const section = page.getByTestId("ai-resource-recommendation");
   await section.locator("> summary").click();
   await expect(section.getByTestId("router-harness-row-codex")).toHaveAttribute("data-enabled", "false");

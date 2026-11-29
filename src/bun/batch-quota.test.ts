@@ -6,6 +6,7 @@ import type { PlanView } from "../shared/task-plan.ts";
 import type { QueueView } from "../shared/task-queue.ts";
 import type { BatchView } from "../shared/task-scheduling.ts";
 import { parseProposal, type ProposalItem, type TaskProposal } from "../shared/project-manager.ts";
+import { admitFixtureTasksToReady } from "./test-support/executable-fixture.ts";
 
 /**
  * FO-ORCH07.1 AccountCore quota enforcement for Execution Batches. Fake codex driver behind a /bin/echo stub, a
@@ -98,6 +99,9 @@ async function approved(dir: string, items: ProposalItem[], title?: string) {
     const stored = result.value.proposal.items.find((i) => i.id === itemId)!;
     return stored.result!.taskId!;
   };
+  // Proposal approval leaves each new task in Backlog; batches only accept
+  // executable tasks, so admit every fixture task before any batch approval.
+  await admitFixtureTasksToReady(dir, items.map((i) => taskOf(i.id)));
   return { proposal: result.value.proposal, taskOf };
 }
 

@@ -61,6 +61,8 @@ async function createCodexTask(model: string) {
     agent: "codex",
     workdir: process.cwd(),
     isolation: "none",
+    // Executable from creation: this suite covers the follow-up CLI floor.
+    column: "ready",
     taskType: "task",
     model,
   });

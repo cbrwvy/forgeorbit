@@ -31,6 +31,9 @@ import {
 import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
 
+/** Newest applied migration — the schema stamp a fresh snapshot must record. */
+const LATEST_SCHEMA_VERSION = migrations[migrations.length - 1]!.id;
+
 describe("Reliable Backup Manager and Snapshot Packaging (FO-P2-002)", () => {
   let testDir: string;
   let knowledgeDir: string;
@@ -186,7 +189,7 @@ describe("Reliable Backup Manager and Snapshot Packaging (FO-P2-002)", () => {
     expect([2, 3, 4]).toContain(manifest.manifestVersion);
     expect(manifest.coverage).toBe("complete-profile");
     expect(manifest.appVersion).toBe("1.0.3-test");
-    expect(manifest.schemaVersion).toBe("095_task_queue_progression");
+    expect(manifest.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
     expect(manifest.verified).toBe(true);
     expect(manifest.stats.knowledgeDocumentCount).toBe(2);
     expect(manifest.stats.knowledgeRevisionCount).toBe(3);
@@ -873,14 +876,15 @@ describe("Reliable Backup Manager and Snapshot Packaging (FO-P2-002)", () => {
       },
     });
 
-    // The manifest schemaVersion must match the snapshotted DB ("095_task_queue_progression"),
-    // NOT the new migration inserted into the live DB ("096_concurrent_live_migration").
-    expect(snap.manifest.schemaVersion).toBe("095_task_queue_progression");
+    // The manifest schemaVersion must match the snapshotted DB (the newest
+    // migration at snapshot time), NOT the row inserted into the live DB after
+    // the SQLite backup was captured.
+    expect(snap.manifest.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
 
     // The snapshot bundle must pass independent verification
     const verification = await verifyBackupSnapshot(snap.path);
     expect(verification.ok).toBe(true);
-    expect(verification.schemaVersion).toBe("095_task_queue_progression");
+    expect(verification.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
 
     db.close();
   });

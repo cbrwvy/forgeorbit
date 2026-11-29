@@ -47,6 +47,14 @@ export default defineConfig({
   // races on shared preference state are no longer possible. That's what
   // let the old `workers: 1` cap (needed when every worker hit one shared
   // backend) go away.
+  //
+  // Bounded concurrency is the one deliberate cap (FO-TEST-STABILIZATION01):
+  // the default (one worker per core) started a Chromium + headless backend
+  // per core alongside the Vite dev server, drove the host load average to
+  // ~26 on this machine, and produced a wave of timeout failures in specs
+  // that pass individually. Two workers keep isolation (a backend per worker)
+  // while leaving the host headroom for Vite and the webview.
+  workers: 2,
   retries: 0,
   reporter: process.env.CI ? [["list"]] : [["list"], ["html", { open: "never" }]],
   use: {

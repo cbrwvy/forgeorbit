@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
+import { captureTables, capturedRows, readCapturedTables } from "./test-support/schema-snapshot.ts";
 
 const SEED = ["projects", "clusters", "environment_profiles", "knowledge_documents", "tasks"];
 
@@ -44,11 +45,11 @@ test("a database at 078 gains 079 then 080 without rewriting projects, clusters,
     const at = migrations.findIndex((migration) => migration.id === "079_ai_employees");
     migrate(db, migrations.slice(0, at));
     seed(db);
-    const before = SEED.map((table) => db.query(`SELECT * FROM ${table}`).all());
+    const before = captureTables(db, SEED);
     const ids = migrations.map((m) => m.id);
     expect(migrate(db, migrations)).toEqual(ids.slice(at));
     expect(migrate(db, migrations)).toEqual([]);
-    expect(SEED.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(readCapturedTables(db, before)).toEqual(capturedRows(before));
     expectInfrastructureTables(db);
     expect(db.query(`PRAGMA foreign_key_check`).all()).toEqual([]);
   } finally {
@@ -68,11 +69,11 @@ test("a database at 079 gains 080 then 081 and keeps its employees", () => {
        VALUES ('emp-1', 'worker', 'Alex', 'generated', 'QA Engineer', 'quality', 'active', 5, 5)`,
     );
     const tables = [...SEED, "ai_employees"];
-    const before = tables.map((table) => db.query(`SELECT * FROM ${table}`).all());
+    const before = captureTables(db, tables);
     const ids = migrations.map((m) => m.id);
     expect(migrate(db, migrations)).toEqual(ids.slice(at));
     expect(migrate(db, migrations)).toEqual([]);
-    expect(tables.map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(readCapturedTables(db, before)).toEqual(capturedRows(before));
     expectInfrastructureTables(db);
     expect(db.query(`PRAGMA foreign_key_check`).all()).toEqual([]);
   } finally {

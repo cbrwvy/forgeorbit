@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoBoard } from "./helpers";
 
 /**
  * E2E coverage for docs/plans/claude-code-placeholder.md (T6/TT7): Claude
@@ -40,7 +40,7 @@ async function createAndStartTask(
   const auth = { authorization: `Bearer ${backend.apiToken}` };
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir: tmpdir() },
+    data: { title, prompt, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -68,9 +68,21 @@ function runPanel(page: Page) {
 }
 
 async function openTask(page: Page, title: string) {
-  await page.getByText(title, { exact: true }).first().click();
+  // Open the card from the All-tasks board (Home's attention list is a
+  // different navigation path and does not open the run panel).
+  const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
+  await expect(card).toBeVisible();
+  const openButton = card.getByRole("button", { name: "Open", exact: true });
+  if ((await openButton.count()) > 0) await openButton.first().click();
+  else await card.click();
   const panel = runPanel(page);
-  await expect(panel.locator("textarea")).toBeVisible();
+  // FO-UX02-D: the transcript lives behind the run panel's "Details" toggle;
+  // the manager summary also has a textarea, so wait for the send dock itself.
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("send-textarea")).toBeVisible();
   return panel;
 }
 
@@ -93,7 +105,7 @@ test.describe("compaction summary", () => {
     // turn, and the task lands in review like any finished run.
     await expect.poll(() => taskColumn(request, backend, task.id), { timeout: 15_000 }).toBe("review");
 
-    await gotoApp(page, backend.bootBase);
+    await gotoBoard(page, backend.bootBase);
     const panel = await openTask(page, title);
 
     await expect(panel.getByText("context compacted · 450k → 8.6k tokens")).toBeVisible();
@@ -155,7 +167,7 @@ test.describe("compaction summary", () => {
     );
     await expect.poll(() => taskColumn(request, backend, task.id), { timeout: 15_000 }).toBe("review");
 
-    await gotoApp(page, backend.bootBase);
+    await gotoBoard(page, backend.bootBase);
     const panel = await openTask(page, title);
     const block = panel.getByTestId("compaction-summary-block");
     await expect(block).toHaveAttribute("data-state", "collapsed");

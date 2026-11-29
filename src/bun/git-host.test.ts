@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -28,6 +28,27 @@ const ENV_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GITLAB_TOKEN", "BITBUCKET_TOKEN",
 let dataDir: string;
 let savedEnv: Record<string, string | undefined> = {};
 let createdDirs: string[] = [];
+
+/**
+ * Run `fn` with the provider CLIs (gh/glab) genuinely unavailable, while keeping
+ * `git` reachable. On this Mac gh and git share a directory (Homebrew), so a
+ * stub earlier on PATH is not enough — `Bun.which` would skip a non-executable
+ * stub and `refetchCommandFor` would still find the real gh. The helper builds a
+ * PATH containing only a symlink to the resolved git binary, then restores it.
+ */
+async function withoutProviderClis<T>(fn: () => Promise<T>): Promise<T> {
+  const shimDir = mkdtempSync(path.join(tmpdir(), "fo-no-provider-cli-"));
+  const git = Bun.which("git");
+  if (git) symlinkSync(git, path.join(shimDir, "git"));
+  const originalPath = process.env.PATH;
+  process.env.PATH = shimDir;
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = originalPath;
+    rmSync(shimDir, { recursive: true, force: true });
+  }
+}
 let fetchMock: FetchMock | null = null;
 
 beforeEach(() => {
@@ -416,9 +437,7 @@ test("issueThread dispatches a github repo directly (sourcePath already stamped)
     { match: /\/repos\/acme\/app\/issues\/7$/, json: githubIssueJson() },
     { match: "/repos/acme/app/issues/7/comments", json: [] },
   ]);
-  const originalPath = process.env.PATH;
-  process.env.PATH = "/nonexistent-agetor-test-path"; // deny the gh/glab shellouts
-  try {
+  await withoutProviderClis(async () => {
     const res = await issueThread({ dir, number: 7 });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
@@ -426,9 +445,7 @@ test("issueThread dispatches a github repo directly (sourcePath already stamped)
     expect(res.item.kind).toBe("issues");
     expect(res.item.sourcePath).toBe(dir);
     expect(res.refetchCommand).toBeNull();
-  } finally {
-    process.env.PATH = originalPath;
-  }
+  });
 });
 
 test("issueThread with includeComments:false passes it through to the github adapter, skipping the comments fetch", async () => {
@@ -468,9 +485,7 @@ test("issueThread dispatches a gitlab repo and stitches sourcePath onto the item
     },
     { match: "/issues/5/notes", json: [] },
   ]);
-  const originalPath = process.env.PATH;
-  process.env.PATH = "/nonexistent-agetor-test-path"; // deny the glab shellout
-  try {
+  await withoutProviderClis(async () => {
     const res = await issueThread({ dir, number: 5 });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
@@ -478,9 +493,7 @@ test("issueThread dispatches a gitlab repo and stitches sourcePath onto the item
     expect(res.item.kind).toBe("issues");
     expect(res.item.sourcePath).toBe(dir);
     expect(res.refetchCommand).toBeNull(); // glab not on PATH
-  } finally {
-    process.env.PATH = originalPath;
-  }
+  });
 });
 
 test("issueThread dispatches a bitbucket repo and stitches sourcePath onto the item; refetchCommand is always null (no Bitbucket CLI)", async () => {

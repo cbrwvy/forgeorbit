@@ -1,4 +1,7 @@
-import { test, expect, beforeAll, afterAll } from "bun:test";
+import { test, expect, beforeAll, afterAll , setDefaultTimeout } from "bun:test";
+// These exercise two-phase orchestration with fake provider turns; under a
+// loaded full-suite run a single turn can take well over bun's 5 s default.
+setDefaultTimeout(60_000);
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";

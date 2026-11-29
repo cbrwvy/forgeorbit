@@ -4,7 +4,7 @@
  * spawn functions, and the native Owner proof is required before a process.
  */
 import { ActivityJournalCore } from "../activity-journal-core.ts";
-import { selectedClaudeAccount } from "../claude-profiles.ts";
+import { isClaudeProfile, selectedClaudeAccount } from "../claude-profiles.ts";
 import { db, harnesses } from "../db.ts";
 import { explainBinding } from "../multiaccount/binding.ts";
 import { PROVIDER_RUNTIME_IDS, type ProviderRuntimeId } from "../../shared/provider-runtime/contract.ts";
@@ -60,15 +60,25 @@ export function gateMissionProviderLaunch(input: MissionProviderGateInput, now =
   if (!binding.ok) return { ok: false, code: "account-mismatch", reason: binding.reason, processStarted: false };
   const profileDirectory = binding.frozen?.directory ?? null;
   const harness = harnesses.get(input.harnessId);
-  const homeAccessAccepted = providerId === "claude-code"
-    ? Boolean(harness && selectedClaudeAccount(harness)?.claudeProfile?.homeAccessAccepted)
+  // `selectedClaudeAccount` is the resolver for REGISTERED `claude-profile-*`
+  // harnesses and rejects everything else instead of falling back to the
+  // ambient config. The built-in `claude-code` harness is the ambient one and
+  // has no profile to resolve, so asking here made every mission launch on it
+  // fail with "Claude profile registration is unavailable". Only a registered
+  // profile harness has a HOME-access disclosure to read.
+  const homeAccessAccepted = providerId === "claude-code" && harness && isClaudeProfile(harness)
+    ? Boolean(selectedClaudeAccount(harness).claudeProfile?.homeAccessAccepted)
     : false;
   const filesystem = input.role === "reviewer" ? "read-only" as const : "workspace-write" as const;
   const request: RuntimeExecutionRequest = {
     providerId,
     harnessId: input.harnessId,
     accountId: input.accountId ?? "",
-    boundAccountId: binding.frozen?.accountId ?? input.accountId ?? null,
+    // "" (not null) when there is no account on either side, so an ambient
+    // resource presents a CONSISTENT pair (a truthy/missing mismatch stays
+    // detectable). Whether an account-less launch may proceed is still decided
+    // downstream by the provider contract.
+    boundAccountId: binding.frozen?.accountId ?? input.accountId ?? "",
     modelId: input.modelId,
     role: input.role,
     permissionMode: input.mode,

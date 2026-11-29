@@ -4187,18 +4187,33 @@ export const runs = {
     // non-JSONL events still insert unconditionally and we don't accidentally
     // suppress two genuinely distinct status/stderr rows that happen to share
     // (runId, NULL).
-    if (lineUuid) {
+    //
+    // A detached spawn continuation can outlive its run: deleting the task
+    // during the bounded-spawn pending window (or retention purging an old
+    // task) removes the `runs` row before the in-flight agent emits its last
+    // chunks. There is nowhere to persist such an event; the FK violation must
+    // not escape as an unhandled error from a timer callback. Exactly that
+    // missing-parent case returns null (the same "nothing landed" contract as
+    // the dedup path); any other constraint failure still throws.
+    try {
+      if (lineUuid) {
+        const result = db.run(
+          `INSERT OR IGNORE INTO run_events (run_id, stream, data, ts, line_uuid, subagent_id) VALUES (?, ?, ?, ?, ?, ?)`,
+          [runId, stream, data, Date.now(), lineUuid, subagentId ?? null],
+        );
+        return result.changes > 0 ? Number(result.lastInsertRowid) : null;
+      }
       const result = db.run(
-        `INSERT OR IGNORE INTO run_events (run_id, stream, data, ts, line_uuid, subagent_id) VALUES (?, ?, ?, ?, ?, ?)`,
-        [runId, stream, data, Date.now(), lineUuid, subagentId ?? null],
+        `INSERT INTO run_events (run_id, stream, data, ts, subagent_id) VALUES (?, ?, ?, ?, ?)`,
+        [runId, stream, data, Date.now(), subagentId ?? null],
       );
-      return result.changes > 0 ? Number(result.lastInsertRowid) : null;
+      return Number(result.lastInsertRowid);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      const runStillExists = db.query<{ one: number }, [string]>(`SELECT 1 AS one FROM runs WHERE id = ?`).get(runId);
+      if (code === "SQLITE_CONSTRAINT_FOREIGNKEY" && !runStillExists) return null;
+      throw error;
     }
-    const result = db.run(
-      `INSERT INTO run_events (run_id, stream, data, ts, subagent_id) VALUES (?, ?, ?, ?, ?)`,
-      [runId, stream, data, Date.now(), subagentId ?? null],
-    );
-    return Number(result.lastInsertRowid);
   },
   /** Return every JSONL line uuid already persisted across *every* run of
    *  this task. Used by `reattachSession` to seed the in-memory dedup set so
@@ -4338,6 +4353,21 @@ export const runs = {
        WHERE run_id = ? AND stream = 'status' AND data LIKE ?
        ORDER BY id DESC LIMIT 1`,
     ).get(runId, `${prefix}%`);
+    return row?.data ?? null;
+  },
+  /** `data` of the newest main-stream `execution-identity` status event on
+   *  `runId`, or null. Lifted out of `orchestrator.ts`'s resume gate so the
+   *  run_events plan guard covers it: the guard permits run_events reads only
+   *  from this module, and the identity check compares the account a session
+   *  started on with the one it would resume on. Pinned to
+   *  `idx_run_events_run` for the same reason as `lastStatusDataWithPrefix`. */
+  lastExecutionIdentityData(runId: string): string | null {
+    const row = db.query<{ data: string }, [string]>(
+      `SELECT data FROM run_events INDEXED BY idx_run_events_run
+       WHERE run_id = ? AND stream = 'status' AND subagent_id IS NULL
+         AND data LIKE '%"kind":"execution-identity"%'
+       ORDER BY id DESC LIMIT 1`,
+    ).get(runId);
     return row?.data ?? null;
   },
   /** One keyset page of a run's `tool_result` rows that archived-history

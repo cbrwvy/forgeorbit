@@ -202,7 +202,15 @@ test("SDK drift is rejected and normal/QA bootstrap both install the security pl
   expect(config.build.bun.plugins[0]!.name).toBe("forgeorbit-native003");
   expect(config.build.bun.plugins[1]!.name).toBe("forgeorbit-native004");
   const source = readFileSync(path.resolve(import.meta.dir, "../../electrobun.config.ts"), "utf8");
-  expect(source.match(/plugins: \[electrobunRpcSecurity\(\), electrobunLifecycle\(\)(?:, electrobunQaStorage\(\))?\]/g)).toHaveLength(2);
+  // Both the normal and the QA bootstrap must install the RPC-security and
+  // lifecycle plugins first. The QA build's storage plugin is now spread
+  // conditionally (the local isolated-storage variant), so match the invariant
+  // prefix rather than one exact literal line.
+  const pluginLines = source.split("\n").filter((line) => line.includes("plugins: ["));
+  expect(pluginLines).toHaveLength(2);
+  for (const line of pluginLines) expect(line).toContain("electrobunRpcSecurity(), electrobunLifecycle()");
+  expect(pluginLines[0]).toContain("electrobunQaStorage()");
+  expect(pluginLines[1]).toContain("isolatedStorage ? [electrobunQaStorage()] : []");
 });
 
 test("SDK listener works in the launcher-style Bun Worker with authenticated RPC and cleanup", async () => {

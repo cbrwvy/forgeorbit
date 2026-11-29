@@ -5,8 +5,16 @@ import path from "node:path";
 import { FAKE_QC_REVIEW_PROMPT_MARKER } from "../../shared/task-quality-control.ts";
 
 const isolated = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-autonomy-full01-")));
-process.env.AGETOR_DATA_DIR = isolated;
-process.env.HOME = isolated;
+// A registered Claude profile must live inside HOME and must NOT overlap the
+// app data dir (the provider-runtime contract launches Claude missions only
+// through a registered profile), so HOME and the data dir are SIBLINGS under
+// the disposable root rather than the same folder.
+const syntheticHome = path.join(isolated, "home");
+const syntheticData = path.join(isolated, "data");
+mkdirSync(syntheticHome, { recursive: true, mode: 0o700 });
+mkdirSync(syntheticData, { recursive: true, mode: 0o700 });
+process.env.AGETOR_DATA_DIR = syntheticData;
+process.env.HOME = syntheticHome;
 process.env.AGETOR_API_PORT = "4591";
 process.env.AGETOR_USAGE_OFFLINE = "1";
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
@@ -29,6 +37,7 @@ let store: typeof import("../db.ts");
 let coordinator: typeof import("./coordinator.ts");
 let gate: typeof import("./gate.ts");
 let scheduler: typeof import("../orchestration/mission-scheduler.ts");
+let syntheticClaude: import("../claude-profiles.ts").ClaudeProfileView;
 
 async function load() {
   store = await import("../db.ts");
@@ -38,6 +47,22 @@ async function load() {
   scheduler = await import("../orchestration/mission-scheduler.ts");
   (await import("../employee-run.ts")).initEmployeeExecutionTracking();
   store.harnesses.setEnabled("claude-code", true);
+  // A mission on Claude Code launches through the provider-runtime contract,
+  // which requires a REGISTERED profile (HOME access accepted, an explicit
+  // CLAUDE_CONFIG_DIR) instead of the ambient `~/.claude` config. Register a
+  // synthetic one inside this disposable HOME and mark it authenticated so the
+  // suites exercise the production path with no real provider process.
+  const { ClaudeProfiles, __setClaudeAuthProbeForTest } = await import("../claude-profiles.ts");
+  const { noteAuthenticationCheck } = await import("../multiaccount/registry.ts");
+  const syntheticClaudeDir = realpathSync(mkdtempSync(path.join(syntheticHome, "claude-profile-")));
+  __setClaudeAuthProbeForTest(async (directory) => ({ loggedIn: directory === syntheticClaudeDir, configDirectory: directory }));
+  syntheticClaude = new ClaudeProfiles().register({
+    displayName: "Synthetic Mission Claude",
+    directory: syntheticClaudeDir,
+    homeAccessAccepted: true,
+  });
+  noteAuthenticationCheck(store.db, syntheticClaude.accountId, "authenticated", Date.now());
+  store.harnesses.setEnabled(syntheticClaude.harnessId, true);
   store.harnesses.setEnabled("cursor", false);
   coordinator.resetAutonomyLoopForTest();
   engine.setAutonomyClock(() => Date.now());
@@ -53,7 +78,8 @@ function policyInput(projects: string[], overrides: Record<string, unknown> = {}
     specialistRoles: ["developer", "reviewer", "head"],
     providers: ["claude-code"],
     models: ["haiku-4.5", "sonnet-5"],
-    allowUnscopedAccount: true,
+    accounts: [syntheticClaude.accountId],
+    allowUnscopedAccount: false,
     maxConcurrentWorkers: 2,
     maxLaunches: 40,
     maxDurationMs: 60 * 60 * 1000,
@@ -79,6 +105,9 @@ function launch(projectPath: string, taskId: string, key: string) {
       role: "developer",
       provider: "claude-code",
       model: "haiku-4.5",
+      // The policy binds the synthetic Claude profile's account; an
+      // account-less launch is outside it now that unscoped launches are off.
+      accountId: syntheticClaude.accountId,
     },
   });
 }
@@ -235,7 +264,7 @@ test("full autonomy plans, reviews, reworks, and completes only inside the Owner
   expect(byTitle.get("Alpha follow-up")!.dependencies.map((item) => item.taskId)).toContain(byTitle.get("Alpha defect")!.taskId);
   for (const task of mission.plan.tasks) {
     expect(["haiku-4.5", "sonnet-5"]).toContain(task.modelId);
-    expect(task.harnessId).toBe("claude-code");
+    expect(task.harnessId).toBe(syntheticClaude.harnessId);
   }
 
   const unbound = await scheduler.missionScheduler.prepareMission({

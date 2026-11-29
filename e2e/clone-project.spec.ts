@@ -113,10 +113,11 @@ async function waitForLaunchReady(dialog: Locator): Promise<void> {
  *  `TaskLaunchPickers` manual-block markup has no `htmlFor`/`aria-labelledby`
  *  wiring, so each `<label>` + `<Select>` pair is located structurally —
  *  the label's next sibling wraps the actual `<select>`. */
+/** The shared launch pickers label each select with `htmlFor`, so the
+ *  accessible name resolves the control directly (the old structural
+ *  label→sibling lookup no longer matches the current markup). */
 function launchSelect(container: Locator, label: string): Locator {
-  return container
-    .locator("label", { hasText: new RegExp(`^${label}$`) })
-    .locator("xpath=following-sibling::*[1]//select");
+  return container.getByLabel(label, { exact: true });
 }
 
 async function selectProfileInDialog(dialog: Locator, profileId: string): Promise<void> {

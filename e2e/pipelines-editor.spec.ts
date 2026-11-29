@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { gotoBoard, openTopbarMore } from "./helpers";
 
 /**
  * E2e coverage for the pipelines canvas editor (docs/plans/pipelines.md
@@ -92,7 +92,9 @@ function boardReadyColumn(page: Page): Locator {
   return page.getByText("Ready", { exact: true });
 }
 
-function pipelinesButton(page: Page): Locator {
+/** Opens the topbar menu and returns the Pipelines entry (FO-UX02-E). */
+async function pipelinesButton(page: Page): Promise<Locator> {
+  await openTopbarMore(page);
   return page.getByTestId("pipelines-button");
 }
 
@@ -173,7 +175,7 @@ async function agentProfileExists(backend: E2EBackend, name: string): Promise<bo
 /** New pipeline → select the default step → open its "New agent…" dialog. */
 async function openNewAgentDialog(page: Page, backend: E2EBackend): Promise<{ editor: Locator; panel: Locator; dialog: Locator }> {
   await gotoBoard(page, backend.bootBase);
-  await pipelinesButton(page).click();
+  await (await pipelinesButton(page)).click();
   await page.getByTestId("pipelines-new").click();
   const editor = page.getByTestId("pipeline-editor");
   await expect(editor).toBeVisible();
@@ -207,7 +209,7 @@ test.describe("pipelines editor", () => {
     await gotoBoard(page, backend.bootBase);
     await expect(boardReadyColumn(page)).toBeVisible();
 
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await expect(page.getByTestId("pipelines-back")).toBeVisible();
     await expect(boardReadyColumn(page)).toBeHidden();
 
@@ -233,7 +235,7 @@ test.describe("pipelines editor", () => {
     await page.setViewportSize({ width: 1600, height: 900 });
 
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();
@@ -395,7 +397,7 @@ test.describe("pipelines editor", () => {
     // ---- Reload: still there ----
     await page.reload();
     await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     const rowAfterReload = page
       .locator('[data-testid="pipelines-row"]')
       .filter({ hasText: pipelineName });
@@ -463,7 +465,7 @@ test.describe("pipelines editor", () => {
     createdProfileIds.push(helperOne.id, helperTwo.id);
 
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();
@@ -526,7 +528,7 @@ test.describe("pipelines editor", () => {
     // ---- Reload + reopen: the panel round-trips the same settings ----
     await page.reload();
     await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     const row = page.locator(`[data-testid="pipelines-row"][data-pipeline-id="${pipelineId}"]`);
     await expect(row).toBeVisible();
     await row.getByTestId("pipelines-edit").click();
@@ -604,7 +606,7 @@ test.describe("pipelines editor", () => {
     await page.setViewportSize({ width: 1600, height: 900 });
 
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();
@@ -668,7 +670,7 @@ test.describe("pipelines editor", () => {
 
   test("Escape deselects the step (closes its panel); Enter on a focused node re-selects it", async ({ page, backend }) => {
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();
@@ -692,14 +694,14 @@ test.describe("pipelines editor", () => {
     backend,
   }) => {
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();
     await editor.getByTestId("pipeline-name").fill(`E2E Dirty Draft ${randomUUID()}`);
 
     // The header button routes through App's `navigate` guard.
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     const discardDialog = page.getByRole("dialog").filter({ hasText: "Discard unsaved pipeline changes?" });
     await expect(discardDialog).toBeVisible();
     await discardDialog.getByRole("button", { name: "Keep editing", exact: true }).click();
@@ -707,7 +709,7 @@ test.describe("pipelines editor", () => {
     await expect(editor).toBeVisible();
     await expect(page.getByTestId("pipelines-back")).toHaveCount(0);
 
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await expect(discardDialog).toBeVisible();
     await discardDialog.getByRole("button", { name: "Discard", exact: true }).click();
     await expect(discardDialog).toBeHidden();
@@ -720,7 +722,7 @@ test.describe("pipelines editor", () => {
     const created = await createPipelineRest(backend, name);
 
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     const row = page.locator(`[data-testid="pipelines-row"][data-pipeline-id="${created.id}"]`);
     await expect(row).toBeVisible();
 
@@ -796,7 +798,7 @@ test.describe("pipelines editor", () => {
     await page.setViewportSize({ width: 1600, height: 900 });
 
     await gotoBoard(page, backend.bootBase);
-    await pipelinesButton(page).click();
+    await (await pipelinesButton(page)).click();
     await page.getByTestId("pipelines-new").click();
     const editor = page.getByTestId("pipeline-editor");
     await expect(editor).toBeVisible();

@@ -3065,6 +3065,13 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
                 prompt: buildEli5Prompt(resolved.repo),
                 workdir: dest,
                 isolation: "none",
+                // Clone-with-explain is an explicit, Owner-initiated launch
+                // (the request is the approval): create it executable. A
+                // Backlog draft would be refused by startTask's admission gate
+                // and the ELI5 task would never run. This is the same column
+                // "Approve & Execute"/bounded batches launch from — not a
+                // bypass of the Ready requirement.
+                column: "ready",
                 ...launch,
               }, {
                 // The profile validated before the clone, not a post-clone

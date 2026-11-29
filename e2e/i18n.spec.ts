@@ -86,6 +86,11 @@ test("Russian Employee Execution, frozen professional profile, Owner review and 
   await boot(page, request, backend, "ru");
   await openAllTasks(page);
   await page.getByRole("button", { name: "Untranslated Task" }).click();
+  // The execution section is in the run panel's technical details area.
+  if (!(await page.getByTestId("employee-execution").isVisible().catch(() => false))) {
+    const details = page.locator('[data-testid="manager-task-details"]:visible');
+    if ((await details.count()) > 0) await details.last().click();
+  }
   const execution = page.getByTestId("employee-execution"); await expand(execution);
   await expect(execution.locator("summary").first()).toContainText("Выполнение сотрудника");
   await page.getByTestId("employee-execution-harness").selectOption("claude-code");
@@ -94,6 +99,11 @@ test("Russian Employee Execution, frozen professional profile, Owner review and 
   await page.getByTestId("employee-execution-run").click();
   const dialog = page.getByTestId("employee-run-dialog");
   await expect(dialog).toContainText("Проверить и подтвердить запуск");
+  // The attestation lives inside the dialog's own collapsed "Details" block.
+  const outerDetails = dialog.locator("details").first();
+  if ((await outerDetails.getAttribute("open")) === null) {
+    await outerDetails.locator("> summary").first().click();
+  }
   await expand(dialog.getByTestId("professional-attribution"));
   await expect(dialog.getByTestId("professional-historical-prompt")).toHaveText(historical);
   await expect(dialog.getByTestId("professional-historical-prompt").locator("img")).toHaveCount(0);
@@ -106,7 +116,23 @@ test("Russian Employee Execution, frozen professional profile, Owner review and 
   await expect.poll(async () => (await call(request, backend, "GET", attemptsPath)).attempts[0]?.finishedAt).toBeTruthy();
   const attempt = (await call(request, backend, "GET", attemptsPath)).attempts[0];
   const turnsPath = `/employee-execution/runs/${attempt.runId}/turns`;
-  const panel = page.getByTestId("employee-run-status").getByTestId("professional-turns"); await expand(panel);
+  // Once the run settles the task moves to Review, which unmounts the inline
+  // employee-execution panel; the durable attempt — and its professional turn
+  // history — lives in the employee's Execution History. Close the panel (its
+  // scrim covers the rail) before navigating.
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("manager-task-technical-details")).toHaveCount(0);
+  await page.getByTestId("workspace-company").click();
+  await page.getByTestId("company-tab-staff").click();
+  await page.getByTestId("staff-search").fill("Ada Professional");
+  await page.getByTestId("staff-row").filter({ hasText: "Ada Professional" }).click();
+  await expect(page.getByTestId("employee-execution-history")).toBeVisible();
+  const entry = page.getByTestId("execution-history-entry").first();
+  const entryDetails = entry.locator("details").first();
+  if ((await entryDetails.getAttribute("open")) === null) {
+    await entryDetails.locator("> summary").first().click();
+  }
+  const panel = page.getByTestId("execution-history-status").getByTestId("professional-turns"); await expand(panel);
   await expect(panel.locator("summary").first()).toContainText("можно продолжить");
   const prompt = "Owner authored follow-up · Привет {parameters} <b>unchanged</b>";
   await panel.getByRole("textbox", { name: "Следующее профессиональное сообщение" }).fill(prompt);
@@ -145,21 +171,26 @@ test("Russian Employee Execution, frozen professional profile, Owner review and 
   expect(await call(request, backend, "GET", turnsPath)).toEqual(durable);
 });
 
-test("Russian Project Team Builder and hiring Owner confirmation stay live without starting execution", async ({ page, request, freshBackend: backend }) => {
+test("Russian Team hiring proposal and Owner confirmation stay live without starting execution", async ({ page, request, freshBackend: backend }) => {
   await call(request, backend, "PATCH", "/harnesses/codex", { enabled: true });
   const directory = await mkdtemp(path.join(backend.dataDir, "i18n-team-"));
   await mkdir(path.join(directory, "docs"));
   await writeFile(path.join(directory, "docs/IDEA.md"), "# Synthetic Team Builder\n");
   await call(request, backend, "POST", "/projects", { path: directory, name: "Original Team Project" });
+  // The Head-of-PM team builder now creates hiring proposals server-side;
+  // the Owner-facing surface is the project Team page.
+  const created = await call(request, backend, "POST", "/hiring-proposals", {
+    projectPath: directory,
+    roleSlug: "engineering-frontend-developer",
+    proposedName: "Devon",
+    professionalTitle: "Senior Frontend Engineer",
+    promptMarkdown: "# Original English professional instructions\nTeam builder proposal",
+    justification: "The project needs a specialist for the synthetic team builder.",
+  }, 201);
+  expect(created.proposal.status).toBe("pending");
   await boot(page, request, backend, "ru");
   await page.locator(`[data-testid="project-nav-item"][data-path="${directory}"]`).click();
-  await page.getByTestId("project-page-manager").click();
-  await expect(page.getByTestId("manager-harness")).toHaveValue("codex");
-  await page.getByTestId("manager-consent").check();
-  await page.getByTestId("manager-build-team").click();
-  await expect(page.getByTestId("runbooks-dialog")).toContainText("Локальные сценарии работы");
-  await page.getByTestId("use-runbook-button").click();
-  await page.getByTestId("manager-send").click();
+  await page.getByTestId("project-page-team").click();
   const proposal = page.getByTestId("hiring-proposal-card").filter({hasText:"Devon"});
   await expect(proposal).toBeVisible();
   await expect(proposal.getByTestId("proposal-status")).toHaveText("Ожидает проверки");
@@ -171,4 +202,5 @@ test("Russian Project Team Builder and hiring Owner confirmation stay live witho
   await expect(dialog.getByRole("button",{name:"Одобрить найм",exact:true})).toBeEnabled();
   await dialog.getByRole("button",{name:"Отмена",exact:true}).click();
   await expect(proposal.getByTestId("proposal-status")).toHaveText("Ожидает проверки");
+  expect(await call(request, backend, "GET", "/tasks")).toHaveLength(0);
 });

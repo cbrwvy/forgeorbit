@@ -2,7 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openPipelines } from "./helpers";
 import { DEFAULT_MODEL } from "../src/shared/types.ts";
 
 /**
@@ -179,7 +179,7 @@ function agentRow(section: Locator, name: string): Locator {
 }
 
 async function openPipelinesPage(page: Page): Promise<Locator> {
-  await page.getByTestId("pipelines-button").click();
+  await openPipelines(page);
   const pageRoot = page.getByTestId("pipelines-page");
   await expect(pageRoot).toBeVisible();
   return pageRoot;

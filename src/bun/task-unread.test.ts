@@ -354,6 +354,7 @@ test("POST /tasks/:id/seen works on an archived task (clearing the dot in the ar
 test("a run that never emits an assistant chunk (user prompt + stdout + status only) never flips unread", async () => {
   const created = await createTask({
     title: "no assistant chunk",
+    column: "ready", // executable from creation; this test covers the unread watermark
     prompt: "hello world",
     agent: "claude-code",
     workdir: process.cwd(),
@@ -388,6 +389,7 @@ test("a run that emits a top-level assistant chunk flips the task to unread by t
 
   const created = await createTask({
     title: "assistant chunk",
+    column: "ready", // executable from creation; this test covers the unread watermark
     prompt: "plan and implement",
     agent: "claude-code",
     workdir: process.cwd(),

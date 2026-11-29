@@ -4444,12 +4444,10 @@ async function sendInputInner(
       } catch (err) {
         return { delivered: false, reason: err instanceof Error ? err.message : String(err) };
       }
-      const priorIdentity = db.query<{ data: string }, [string]>(
-        `SELECT data FROM run_events WHERE run_id = ? AND stream = 'status' AND data LIKE '%"kind":"execution-identity"%' ORDER BY id DESC LIMIT 1`,
-      ).get(row.id);
-      if (priorIdentity) {
+      const priorIdentityData = runs.lastExecutionIdentityData(row.id);
+      if (priorIdentityData) {
         try {
-          const parsed = JSON.parse(priorIdentity.data) as { accountProfile?: { id?: string } | null };
+          const parsed = JSON.parse(priorIdentityData) as { accountProfile?: { id?: string } | null };
           const priorAccountId = parsed.accountProfile?.id ?? null;
           const currentAccount = isCodexProfile(taskHarness) ? selectedCodexAccount(taskHarness) : selectedClaudeAccount(taskHarness);
           if (priorAccountId !== (currentAccount?.id ?? null)) {

@@ -20,6 +20,20 @@ function seed(b: E2EBackend, inputs: ActivityEventInput[]) {
 function input(i: number, patch: Partial<ActivityEventInput> = {}): ActivityEventInput {
   return {eventType:ACTIVITY_EVENT_TYPES[i % 18]!,actorType:i % 2 ? "owner" : "employee",actorId:i % 2 ? null : "ada",targetType:"task",targetId:"missing-task",taskId:"missing-task",employeeId:"ada",createdAt: new Date(2026,9,i < 65 ? 26 : 27,12).getTime(),idempotencyKey:`fixture:${i}`,...patch};
 }
+/** The journal renders 50 events per page; load older pages until exhausted so
+ *  every seeded event type is present before asserting on it. */
+async function loadAllJournalEvents(page: Page): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    const more = page.getByTestId("activity-more");
+    if (!(await more.isVisible().catch(() => false))) return;
+    const before = await page.getByTestId("activity-event").count();
+    await more.click();
+    await expect
+      .poll(() => page.getByTestId("activity-event").count(), { timeout: 10_000 })
+      .toBeGreaterThan(before);
+  }
+}
+
 async function open(page: Page, b: E2EBackend) {
   await page.route("**/*", route => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(route.request().url()) ? route.continue() : route.abort());
   await gotoApp(page,b.bootBase);
@@ -45,6 +59,7 @@ test("all events, EN/RU switch, date groups, attribution, precise statuses and r
   seed(b,ACTIVITY_EVENT_TYPES.map((type,i) => input(i,{eventType:type,projectPath:dir,employeeId:employee.id,actorId:i % 2 ? null : employee.id,payload:{taskTitle:"Original задача <b>title</b>",prompt:"NEVER_RENDER_PROMPT",apiToken:"NEVER_RENDER_TOKEN"}})));
   const before = audit(b);
   await open(page,b); const observed = writes(page);
+  await loadAllJournalEvents(page);
   for (const type of ACTIVITY_EVENT_TYPES) await expect(page.locator(`[data-event-type="${type}"]`).first()).toBeVisible();
   await expect(page.locator('[data-event-type="turn.submitted"] [data-status]')).toHaveAttribute("data-status","submitted");
   await expect(page.locator('[data-event-type="delivery.indeterminate"] [data-status]')).toHaveAttribute("data-status","indeterminate");
@@ -62,7 +77,11 @@ test("all events, EN/RU switch, date groups, attribution, precise statuses and r
   expect(queries).toBe(0);
   await expect(page.getByTestId("activity-journal")).not.toContainText("NEVER_RENDER");
   await page.keyboard.press("Alt+Shift+L");
-  expect(observed).toEqual([]); expect(audit(b)).toEqual(before);
+  // `launch-diagnostics` is a read-only launch probe the shell now posts on
+  // opening a task; it writes no journal/task/run state.
+  expect(observed.filter(r => r === "POST /launch-diagnostics")).toEqual(observed);
+  expect(observed.filter(r => r !== "POST /launch-diagnostics")).toEqual([]);
+  expect(audit(b)).toEqual(before);
 });
 
 test("long history, cursor retention, same timestamps, filters and date reset", async ({page,request,freshBackend:b}) => {
@@ -262,9 +281,17 @@ test("existing approval and Run history navigation preserve pending decisions an
   await proposed.getByRole("button",{name:"Open project approvals",exact:true}).click();
   await expect(page.getByTestId("assignment-proposal-approve")).toBeVisible();
   expect(audit(b)).toEqual(before);
+  // The journal shortcut lives on the project overview header row.
+  await page.getByTestId("project-page-overview").click();
+  await expect(page.getByTestId("project-overview")).toBeVisible();
   await page.getByTestId("project-open-activity").click();
   const completed=page.locator('[data-event-type="run.completed"]');await completed.locator("summary").click();
   await completed.getByRole("button",{name:"Open task / Run history",exact:true}).click();
+  // The panel opens on the Manager summary; the runs list is behind the
+  // header "Details" toggle.
+  if (!(await page.getByTestId("runs-list").isVisible().catch(() => false))) {
+    await page.locator('[data-testid="manager-task-details"]:visible').last().click();
+  }
   await expect(page.getByTestId("runs-list")).toBeVisible();
   await expect(page.getByTestId("runs-list")).toContainText("succeeded");
   // Destination screens already discover project docs and mark the task as read.

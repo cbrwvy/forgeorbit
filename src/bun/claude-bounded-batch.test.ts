@@ -67,7 +67,14 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
       if (dir === project) await api("POST", "/task-assignments", {taskId:t.id,employeeId:employee.id});
       return t;
     }
-    const baseBody = (maxLaunches = 2) => ({implementerEmployeeId:employee.id,implementerHarnessId:"bounded-fixture",implementerModel:"haiku-5.5",implementerEffort:"low",implementerMode:"bounded-print",reviewerHarness:"bounded-fixture",reviewerModel:"haiku-5.5",reviewerMode:"bounded-print",autoReviewAfterImplementation:true,autoReworkOnChanges:false,maxLaunches,maxReworkIterations:0});
+    // `requireTaskWorkspace` defaults to true in production: a bounded launch
+    // is meant to run in a task-owned staging folder, never the project folder,
+    // and the batch gate waits for that workspace to be armed. This acceptance
+    // fixture covers grants, budgets, cancellation and restarts in a plain
+    // synthetic project, so it names the queue policy explicitly instead of
+    // pretending a staging workspace exists. The default itself is pinned by
+    // queue-gates.test.ts / pm-orchestrated-batch.test.ts.
+    const baseBody = (maxLaunches = 2) => ({implementerEmployeeId:employee.id,implementerHarnessId:"bounded-fixture",implementerModel:"haiku-5.5",implementerEffort:"low",implementerMode:"bounded-print",reviewerHarness:"bounded-fixture",reviewerModel:"haiku-5.5",reviewerMode:"bounded-print",autoReviewAfterImplementation:true,autoReworkOnChanges:false,maxLaunches,maxReworkIterations:0,requireTaskWorkspace:false,evidencePolicy:"review-without-observed-test"});
     const batchPath = (id:string) => `/project-manager/orchestrated-batches/${id}`;
     const getBatch = (id:string) => api("GET", batchPath(id)+`?path=${encodeURIComponent(project)}`);
     async function batch(ids:string[], maxLaunches = 2) {
@@ -84,16 +91,47 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
     const runIds = async (id:string) => (await api("GET", `/tasks/${id}/runs`)).map((r:any)=>r.id);
     const other = await task("Project B remains untouched", "fixture-case:success", projectB);
     const originalB = await api("GET", `/tasks/${other.id}`);
+
+    // ── A gated queue: Developer grants are explicit, Reviewer follows ──────
+    // The approval selected `review-without-observed-test`, so a settled
+    // implementation launches the Reviewer automatically; only each task's
+    // Developer phase waits for an Owner grant. `completionGate: owner-done`
+    // means A must be marked Done before B is eligible — the same safe policy
+    // a real batch uses. None of this fabricates a run or a QC outcome.
+    const authorizeDeveloper = async (batchId: string, taskId: string) => {
+      await api("POST", batchPath(batchId) + "/phase-grants", { path: project, taskId, phase: "developer" });
+    };
+    const waitForDeveloperGate = async (batchId: string, taskId: string) => {
+      await poll(async () => {
+        const v = await getBatch(batchId);
+        return v.queueGate?.nextTaskId === taskId && v.queueGate?.nextAuthorizationPhase === "developer";
+      });
+    };
+
     const a = await task("A"), b = await task("B", "fixture-case:changes"), c = await task("C");
     const id = await batch([a.id,b.id,c.id]);
     await action(id,"start");
+
+    // A: authorize Developer → implementation runs, then the Reviewer follows.
+    await waitForDeveloperGate(id, a.id);
+    await authorizeDeveloper(id, a.id);
+    await poll(async()=> (await api("GET", `/tasks/${a.id}/qc`)).state.latestVerdict === "PASS");
+    expect((await api("GET", `/tasks/${a.id}`)).column).toBe("review");
+    expect((await api("GET", `/tasks/${a.id}/qc`)).state.awaitingOwnerApproval).toBe(true);
+    expect((await getBatch(id)).tasks.find((t:any)=>t.taskId===a.id)!.phase).toBe("awaiting_owner");
+
+    // Owner Done is the completion gate: only now does B become eligible.
+    await api("PATCH", `/tasks/${a.id}`, { column: "done" });
+    await waitForDeveloperGate(id, b.id);
+    await authorizeDeveloper(id, b.id);
+    // B's Reviewer returns CHANGES_REQUESTED with rework not authorized → the
+    // batch pauses and C never launches.
     await poll(async()=> (await getBatch(id)).batch.status === "paused");
+
     const paused = await getBatch(id);
     expect(paused.batch.progress.pauseReason).toContain("Review requested changes");
     expect(paused.tasks.map((t:any)=>t.phase)).toEqual(["awaiting_owner","paused","queued"]);
     expect(paused.tasks.map((t:any)=>t.remainingLaunches)).toEqual([0,0,2]);
-    expect((await api("GET", `/tasks/${a.id}`)).column).toBe("review");
-    expect((await api("GET", `/tasks/${a.id}/qc`)).state.awaitingOwnerApproval).toBe(true);
     expect((await api("GET", `/tasks/${b.id}/qc`)).state.latestVerdict).toBe("CHANGES_REQUESTED");
     expect(await runIds(c.id)).toEqual([]);
     const before = [await runIds(a.id),await runIds(b.id)];
@@ -114,16 +152,21 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
     const usage = await api("GET", `/runs/${before[0][0]}/execution`);
     expect(usage).toMatchObject({type:"fixture",mode:"bounded-print",provider:"claude-code",turns:2,reportedCostUsd:0.001,configuredThresholdUsd:0.25,limitTermination:false,quota:"unknown",outcome:"succeeded"});
     expect((await api("GET", `/tasks/${a.id}/supervised-workflow`)).usesFakeDriver).toBe(false); // unrelated Codex is fake
-    await action(id,"resume",409); // exhausted grant cannot silently authorize rework
+    await action(id,"resume",409); // no Developer grant remains for B's exhausted rework
     await stop(); await start();
     expect([await runIds(a.id),await runIds(b.id)]).toEqual(before);
     expect((await getBatch(id)).tasks.map((t:any)=>t.phase)).toEqual(["awaiting_owner","paused","queued"]);
     await action(id,"cancel");
     await action(id,"resume",409);
     expect(await runIds(c.id)).toEqual([]);
-    // Owner pause/resume preserves the same grant and consumed launches, then cancellation blocks pending QC.
+
+    // Owner pause/resume preserves the same grant and consumed launches, then
+    // cancellation blocks pending QC. D's implementation is delayed, so the
+    // Owner can pause after the one launch and before automatic review.
     const d = await task("D", "fixture-case:delayed"), e = await task("E");
     const resumable = await batch([d.id,e.id]); await action(resumable,"start");
+    await waitForDeveloperGate(resumable, d.id);
+    await authorizeDeveloper(resumable, d.id);
     await poll(async()=> launches().length===5);
     await action(resumable,"pause");
     await poll(async()=> (await api("GET", `/tasks/${d.id}`)).column === "review");
@@ -139,6 +182,7 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
     await Bun.sleep(300);
     expect(await runIds(e.id)).toEqual([]);
     expect((await api("GET", `/tasks/${d.id}/orchestrated-workflow`)).workflow.id).toBe(wfBefore.id);
+
     // Expiry is a test clock simulation of only the authorization, never fabricated run/QC outcomes.
     const expiredTask = await task("expired"), expired = await batch([expiredTask.id]);
     await stop();
@@ -150,6 +194,7 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
     sqlite.run("UPDATE pm_orchestrated_batches SET data_json = ? WHERE id = ?",[JSON.stringify(data),expired]); sqlite.close();
     await start(); await action(expired,"start",409);
     expect(await runIds(expiredTask.id)).toEqual([]);
+
     // Approved resource removed/disabled after approval: stop, never interactive fallback.
     const unavailableTask = await task("unavailable"), unavailable = await batch([unavailableTask.id]);
     await api("PATCH", "/harnesses/bounded-fixture", {enabled:false});
@@ -158,14 +203,20 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
     expect((await getBatch(unavailable)).blocker).toMatch(/resource|unavailable/i);
     expect(await runIds(unavailableTask.id)).toEqual([]);
     await api("PATCH", "/harnesses/bounded-fixture", {enabled:true});
+
     // One permitted launch cannot authorize QC. Failed bounded output cannot schedule the next task.
     const limitedTask = await task("limited"), limited = await batch([limitedTask.id],1);
     await action(limited,"start");
+    await waitForDeveloperGate(limited, limitedTask.id);
+    await authorizeDeveloper(limited, limitedTask.id);
     await poll(async()=> (await getBatch(limited)).batch.status === "paused");
     expect((await getBatch(limited)).tasks[0].remainingLaunches).toBe(0);
     expect(await runIds(limitedTask.id)).toHaveLength(1);
+
     const failure = await task("turn termination","fixture-case:turn-limit"), afterFailure = await task("never started");
     const failed = await batch([failure.id,afterFailure.id]); await action(failed,"start");
+    await waitForDeveloperGate(failed, failure.id);
+    await authorizeDeveloper(failed, failure.id);
     await poll(async()=> (await getBatch(failed)).batch.status === "paused");
     const failedRuns = await runIds(failure.id);
     expect(failedRuns).toHaveLength(1);
@@ -177,10 +228,13 @@ test("FO-LIVE-READY01 offline bounded batch acceptance, grants, cancellation, re
     expect(await api("GET", `/tasks/${other.id}`)).toEqual(originalB);
     expect(await runIds(other.id)).toEqual([]);
     expect(launches().every(l=>l.argv.includes("--print"))).toBe(true);
+
     const interruptedTask = await task("interrupted", "fixture-case:timeout"), afterInterrupted = await task("after interrupted");
     const interrupted = await batch([interruptedTask.id, afterInterrupted.id]);
     const launchCount = launches().length;
     await action(interrupted,"start");
+    await waitForDeveloperGate(interrupted, interruptedTask.id);
+    await authorizeDeveloper(interrupted, interruptedTask.id);
     await poll(async()=>launches().length===launchCount+1);
     const interruptedIds = await runIds(interruptedTask.id);
     await stop(); await start();

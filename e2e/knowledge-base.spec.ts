@@ -230,7 +230,8 @@ test("cluster knowledge supports edit, filters, dirty tab guard, restore and con
   await page.getByTestId("knowledge-body").press("ControlOrMeta+s");
   await expect(page.getByTestId("knowledge-revision")).toHaveText("2");
   await page.getByTestId("knowledge-filter-category").selectOption("architecture");
-  await expect(page.getByTestId("knowledge-empty")).toBeVisible();
+  // The UI distinguishes a truly empty library from a filtered-to-empty one.
+  await expect(page.getByTestId("knowledge-no-match")).toBeVisible();
   await page.getByTestId("knowledge-filter-category").selectOption("deployment");
   await page.getByTestId("knowledge-filter-tag").fill("staging");
   await expect(page.getByTestId("knowledge-item")).toHaveCount(1);

@@ -111,10 +111,11 @@ async function openSettingsHarnesses(page: Page): Promise<Locator> {
  * change the label→select adjacency). Mirrors `e2e/agent-profiles.spec.ts`'s
  * `detailsRow` xpath-sibling pattern.
  */
+/** The shared launch pickers label each select with `htmlFor`, so the
+ *  accessible name resolves the control directly (the old structural
+ *  label→sibling lookup no longer matches the current markup). */
 function launchSelect(container: Locator, label: string): Locator {
-  return container
-    .locator("label", { hasText: new RegExp(`^${label}$`) })
-    .locator("xpath=following-sibling::*[1]//select");
+  return container.getByLabel(label, { exact: true });
 }
 
 /**
@@ -922,7 +923,13 @@ test.describe("agent profiles — Settings surface", () => {
 
     await gotoApp(page, backend.bootBase);
     const dialog = await openSettingsHarnesses(page);
-    const deleteButton = dialog.getByRole("button", { name: `Delete ${guardLabel}` });
+    // FO-PROVIDERS-SIMPLIFY01: a non-builtin harness is removed from its
+    // provider card's row (an icon button), not a textual Delete button.
+    const providerBody = dialog.getByTestId("provider-card-body-claude-code");
+    if (!(await providerBody.isVisible().catch(() => false))) {
+      await dialog.getByTestId("provider-card-toggle-claude-code").click();
+    }
+    const deleteButton = dialog.getByTestId(`provider-delete-${guardHarnessId}`);
     await expect(deleteButton).toBeVisible();
     await deleteButton.click();
 
@@ -941,7 +948,7 @@ test.describe("agent profiles — Settings surface", () => {
     await expect(toastDescription).toBeVisible();
     await expect(toastDescription).toContainText(guardProfileName);
     // The harness row is still there — the delete did not go through.
-    await expect(dialog.getByRole("button", { name: `Delete ${guardLabel}` })).toBeVisible();
+    await expect(dialog.getByTestId(`provider-delete-${guardHarnessId}`)).toBeVisible();
 
     await deleteAgentProfileRest(request, backend, guardProfileId);
     guardProfileId = "";
@@ -951,7 +958,7 @@ test.describe("agent profiles — Settings surface", () => {
     await expect(confirmDialog2).toBeVisible();
     await confirmDialog2.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(confirmDialog2).toBeHidden();
-    await expect(dialog.getByRole("button", { name: `Delete ${guardLabel}` })).toHaveCount(0);
+    await expect(dialog.getByTestId(`provider-delete-${guardHarnessId}`)).toHaveCount(0);
     guardHarnessId = "";
   });
 

@@ -6,8 +6,16 @@ import { FAKE_PRACTICAL_IMPL_MARKER } from "../../shared/practical-cycle.ts";
 import { canonicalPolicyBody, policyDigest } from "../../shared/autonomy-policy.ts";
 
 const isolated = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-auto-practical01-")));
-process.env.AGETOR_DATA_DIR = isolated;
-process.env.HOME = isolated;
+// A registered Claude profile must live inside HOME and must NOT overlap the
+// app data dir (the provider-runtime contract launches Claude missions only
+// through a registered profile), so HOME and the data dir are SIBLINGS under
+// the disposable root rather than the same folder.
+const syntheticHome = path.join(isolated, "home");
+const syntheticData = path.join(isolated, "data");
+mkdirSync(syntheticHome, { recursive: true, mode: 0o700 });
+mkdirSync(syntheticData, { recursive: true, mode: 0o700 });
+process.env.AGETOR_DATA_DIR = syntheticData;
+process.env.HOME = syntheticHome;
 process.env.AGETOR_API_PORT = "4593";
 process.env.AGETOR_USAGE_OFFLINE = "1";
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
@@ -35,6 +43,7 @@ let engine: typeof import("./policy-engine.ts");
 let store: typeof import("../db.ts");
 let coordinator: typeof import("./coordinator.ts");
 let scheduler: typeof import("../orchestration/mission-scheduler.ts");
+let syntheticClaude: import("../claude-profiles.ts").ClaudeProfileView;
 
 function git(dir: string, args: string[]) {
   const result = Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "pipe" });
@@ -57,6 +66,22 @@ async function load() {
   scheduler = await import("../orchestration/mission-scheduler.ts");
   (await import("../employee-run.ts")).initEmployeeExecutionTracking();
   store.harnesses.setEnabled("claude-code", true);
+  // A mission on Claude Code launches through the provider-runtime contract,
+  // which requires a REGISTERED profile (HOME access accepted, an explicit
+  // CLAUDE_CONFIG_DIR) instead of the ambient `~/.claude` config. Register a
+  // synthetic one inside this disposable HOME and mark it authenticated so the
+  // suites exercise the production path with no real provider process.
+  const { ClaudeProfiles, __setClaudeAuthProbeForTest } = await import("../claude-profiles.ts");
+  const { noteAuthenticationCheck } = await import("../multiaccount/registry.ts");
+  const syntheticClaudeDir = realpathSync(mkdtempSync(path.join(syntheticHome, "claude-profile-")));
+  __setClaudeAuthProbeForTest(async (directory) => ({ loggedIn: directory === syntheticClaudeDir, configDirectory: directory }));
+  syntheticClaude = new ClaudeProfiles().register({
+    displayName: "Synthetic Mission Claude",
+    directory: syntheticClaudeDir,
+    homeAccessAccepted: true,
+  });
+  noteAuthenticationCheck(store.db, syntheticClaude.accountId, "authenticated", Date.now());
+  store.harnesses.setEnabled(syntheticClaude.harnessId, true);
   store.harnesses.setEnabled("cursor", false);
   coordinator.resetAutonomyLoopForTest();
   engine.setAutonomyClock(() => Date.now());
@@ -74,7 +99,10 @@ test("empty test grants keep the previous policy digest, and an agent cannot inv
     specialistRoles: ["developer"],
     providers: ["claude-code"],
     models: ["haiku-4.5"],
-    allowUnscopedAccount: true,
+    // Claude missions may only launch through the registered synthetic
+    // profile (the ambient harness has no provider-runtime launch path).
+    accounts: [syntheticClaude.accountId],
+    allowUnscopedAccount: false,
     maxConcurrentWorkers: 1,
     maxLaunches: 4,
     maxDurationMs: 60_000,
@@ -97,7 +125,10 @@ test("empty test grants keep the previous policy digest, and an agent cannot inv
     specialistRoles: ["developer"],
     providers: ["claude-code"],
     models: ["haiku-4.5"],
-    allowUnscopedAccount: true,
+    // Claude missions may only launch through the registered synthetic
+    // profile (the ambient harness has no provider-runtime launch path).
+    accounts: [syntheticClaude.accountId],
+    allowUnscopedAccount: false,
     maxConcurrentWorkers: 1,
     maxLaunches: 4,
     maxDurationMs: 60_000,
@@ -125,7 +156,8 @@ test("empty test grants keep the previous policy digest, and an agent cannot inv
       specialistRoles: ["developer"],
       providers: ["claude-code"],
       models: ["haiku-4.5"],
-      allowUnscopedAccount: true,
+      accounts: [syntheticClaude.accountId],
+      allowUnscopedAccount: false,
       maxConcurrentWorkers: 1,
       maxLaunches: 4,
       maxDurationMs: 60_000,
@@ -198,7 +230,10 @@ test("a full autonomy mission runs an observed test, one rework, QC, and a depen
     specialistRoles: ["developer", "reviewer", "head"],
     providers: ["claude-code"],
     models: ["haiku-4.5"],
-    allowUnscopedAccount: true,
+    // Claude missions may only launch through the registered synthetic
+    // profile (the ambient harness has no provider-runtime launch path).
+    accounts: [syntheticClaude.accountId],
+    allowUnscopedAccount: false,
     maxConcurrentWorkers: 2,
     maxLaunches: 40,
     maxDurationMs: 60 * 60 * 1000,

@@ -4,6 +4,7 @@ import { test, expect, type APIRequestContext, type E2EBackend } from "./fixture
 import {
   backdateArchivedAt,
   getPreferences,
+  gotoBoard,
   gotoApp,
   openSettingsGeneral,
   queryBackendScalar,
@@ -56,7 +57,8 @@ interface TaskDetail {
 async function createAndStart(request: APIRequestContext, backend: E2EBackend, title: string): Promise<TaskDetail> {
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth(backend),
-    data: { title, prompt: title, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt: title, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskDetail;
@@ -130,9 +132,17 @@ test.describe("archived history retention", () => {
     });
     expect(unarchiveRes.ok(), `POST unarchive -> ${unarchiveRes.status()}: ${await unarchiveRes.text()}`).toBeTruthy();
 
-    await gotoApp(page, backend.bootBase);
-    await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) }).click();
+    await gotoBoard(page, backend.bootBase);
+    const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await card.click();
     const panel = page.locator("aside").last();
+    // The run panel opens on the Manager summary; the transcript is behind
+    // the header "Details" toggle.
+    if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     // The paired tool card renders collapsed; expand it to reach the result.
     const toolCard = panel.getByRole("button", { name: /Bash/ }).first();
     await expect(toolCard).toBeVisible({ timeout: 15_000 });
@@ -144,6 +154,8 @@ test.describe("archived history retention", () => {
 
     // Settings → General: the picker, the size line, Compact.
     const dialog = await openSettingsGeneral(page);
+    // Archived-history retention is under Settings → Advanced → Data.
+    await dialog.getByRole("button", { name: "Advanced", exact: true }).click();
     const picker = dialog.getByTestId("settings-archived-history-retention");
     await expect(picker).toBeVisible();
     await expect(dialog.getByTestId("settings-db-stats")).toBeVisible();
@@ -187,6 +199,8 @@ test.describe("database compaction guard", () => {
 
     await gotoApp(page, backend.bootBase);
     const dialog = await openSettingsGeneral(page);
+    // Database maintenance lives under Settings → Advanced → Data.
+    await dialog.getByRole("button", { name: "Advanced", exact: true }).click();
     await expect(dialog.getByTestId("settings-db-compact")).toBeVisible();
 
     await createAndStart(request, backend, `compact-guard-${randomUUID()}`);

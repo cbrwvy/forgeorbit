@@ -38,9 +38,15 @@ test("090 failed application rolls all columns/triggers and migration stamp back
   const db = new Database(":memory:");
   try {
     migrate(db, migrations.slice(0, at)); seed(db);
-    expect(() => migrate(db, [{ ...professionalRuntimeMigration, apply(db) {
-      professionalRuntimeMigration.apply!(db); throw new Error("fixture transaction interruption");
-    } }])).toThrow("fixture transaction interruption");
+    // Pass the whole migration list (with 090's apply replaced) so the
+    // schema-ahead guard doesn't mistake the already-applied 001–089 set for
+    // an unknown/newer profile; only the injected failure is under test.
+    const interrupted = migrations.map(m => m.id === "090_professional_runtime"
+      ? { ...professionalRuntimeMigration, apply(db: Database) {
+          professionalRuntimeMigration.apply!(db); throw new Error("fixture transaction interruption");
+        } }
+      : m);
+    expect(() => migrate(db, interrupted)).toThrow("fixture transaction interruption");
     expect(db.query<{ name: string }, []>("PRAGMA table_info(employee_executions)").all().map(c => c.name)).not.toContain("professional_json");
     expect(db.query("SELECT * FROM _migrations WHERE id = '090_professional_runtime'").get()).toBeNull();
     expect(db.query("SELECT * FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'employee_professional_%'").all()).toEqual([]);

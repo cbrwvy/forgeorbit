@@ -59,6 +59,8 @@ async function makeTask(title: string) {
     agent: "claude-code",
     workdir,
     isolation: "none",
+    // Executable from creation: the spawn-budget contract runs after admission.
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
   return created.task.id;

@@ -83,6 +83,7 @@ async function makeClaudeTask(title: string) {
     agent: "claude-code",
     workdir,
     isolation: "none",
+    column: "ready", // executable from creation; these tests cover the send budget
   });
   if ("error" in created) throw new Error(created.error);
   return { taskId: created.task.id, workdir };

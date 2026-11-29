@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type Locator } from "./fixtures";
-import { gotoApp, gotoBoard, openSettingsGeneral } from "./helpers";
+import { gotoApp, gotoBoard, openNewTaskAdvanced, openSettingsGeneral } from "./helpers";
 
 /**
  * E2E coverage for `IDENTIFIER_INPUT_PROPS` (docs/plans/remove-autocorrect-
@@ -112,6 +112,8 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     // mounts once a task is opened, which this spec never does).
     const newTaskPanel = page.locator("aside").filter({ hasText: "New task" });
     await expect(newTaskPanel).toBeVisible();
+    // FO-UX02-D: project/branch/worktree controls live under "Advanced".
+    await openNewTaskAdvanced(newTaskPanel);
 
     // 1. Project picker search box.
     const projectTrigger = newTaskPanel.getByTitle(PROJECT_PICKER_TITLE);
@@ -148,6 +150,12 @@ test.describe("identifier inputs opt out of autocorrect", () => {
   test("Kanban filter bar: harness filter search box carries the opt-out set", async ({ page, backend }) => {
     await gotoBoard(page, backend.bootBase);
 
+    // The harness filter sits in the board's collapsed "Details" filter
+    // disclosure (FO-UX02-E); open it first.
+    const technicalFilters = page.getByTestId("board-technical-filters");
+    if (!(await technicalFilters.evaluate((el) => (el as HTMLDetailsElement).open))) {
+      await technicalFilters.locator("summary").click();
+    }
     // "All harnesses" is the MultiSearchSelect trigger's empty-state label
     // (KanbanFilters.tsx) — a plain <button>, not inside the New Task panel,
     // so no extra scoping is needed. The New Task panel's own placeholder
@@ -163,8 +171,8 @@ test.describe("identifier inputs opt out of autocorrect", () => {
   });
 
   test("New Task panel: Extensions picker search box carries the opt-out set", async ({ page, backend }) => {
-    // The Extensions trigger is disabled until the New Task panel has a
-    // non-empty workdir (PromptComposer: `disabled={disabled ||
+    // The Extensions trigger lives in the Advanced composer and is disabled
+    // until the New Task panel has a non-empty workdir (PromptComposer: `disabled={disabled ||
     // !workdir.trim()}`), so a project must be registered and selected
     // first. A directory under the worker's own `dataDir` is unrelated to
     // this repo checkout, so pointing a project at it can't touch a real git
@@ -188,6 +196,8 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     expect(projectRes.ok()).toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
+    // FO-UX02-D: the Extensions key row and composer live under "Advanced".
+    await openNewTaskAdvanced(page.locator("aside").filter({ hasText: "New task" }));
 
     const newTaskPanel = page.locator("aside").filter({ hasText: "New task" });
     await expect(newTaskPanel).toBeVisible();
@@ -248,27 +258,25 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     const dialog = await openSettingsGeneral(page);
 
     await dialog.getByRole("button", { name: "AI providers and accounts", exact: true }).click();
-    const addButton = dialog.getByRole("button", { name: "Add harness", exact: true });
+    // FO-PROVIDERS-SIMPLIFY01: harness registration is the custom-CLI form
+    // under "Add CLI".
+    const addButton = dialog.getByTestId("add-cli-button");
     await expect(addButton).toBeEnabled({ timeout: CONVERGE_TIMEOUT });
     await addButton.click();
 
-    // Any template works for this assertion — its `kind` only changes the
-    // (untested-here) HOME-override field's label text, not the Id/Bin
-    // fields. The button's accessible name also includes the template's
-    // description text, so match on the label via `hasText` rather than an
-    // exact role-name match.
-    const templateButton = dialog.getByRole("button").filter({ hasText: "Additional Claude Code" });
-    await expect(templateButton).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-    await templateButton.click();
-
-    // 8. Id/slug and Bin override inputs (SettingsDialog.tsx's `Editor`).
-    const idInput = dialog.getByPlaceholder("claude-work");
-    await expect(idInput).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-    await expectIdentifierInput(idInput);
-
-    const binInput = dialog.getByPlaceholder("/opt/homebrew/bin/claude");
+    const view = dialog.getByTestId("add-cli-view");
+    await expect(view).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await view.getByTestId("add-cli-tab-custom").click();
+    // 8. The custom CLI's identifier fields: the binary command, its args and
+    // the advanced identifier fields. Its NAME is a display label (prose), so
+    // it deliberately keeps the prose split — assert that too.
+    const nameInput = view.getByTestId("custom-cli-name");
+    await expect(nameInput).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(nameInput).not.toHaveAttribute("autocorrect", "off");
+    const binInput = view.getByTestId("custom-cli-bin");
     await expect(binInput).toBeVisible();
     await expectIdentifierInput(binInput);
+    await expectIdentifierInput(view.getByTestId("custom-cli-args"));
   });
 });
 

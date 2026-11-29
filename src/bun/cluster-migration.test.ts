@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
+import { captureTables, capturedRows, readCapturedTables } from "./test-support/schema-snapshot.ts";
 import { ClusterCore } from "./cluster-core.ts";
 
 test("077 adds the cluster registry without rewriting projects, tasks, or managers", () => {
@@ -18,12 +19,16 @@ test("077 adds the cluster registry without rewriting projects, tasks, or manage
       `INSERT INTO tasks (id, title, prompt, "column", agent, workdir, created_at, updated_at) VALUES ('task-1', 'Keep', 'prompt', 'ready', 'codex', '/registry/app', 5, 5)`,
     );
     db.run(`INSERT INTO project_managers (project_path, config, updated_at) VALUES ('/registry/app', '{"name":"kept"}', 5)`);
-    const before = ["projects", "tasks", "project_managers", "runs", "agent_profiles"].map((table) => db.query(`SELECT * FROM ${table}`).all());
-    const [projectsBefore, tasksBefore, managersBefore] = before;
+    // Snapshot the columns that exist at migration 077; later migrations add
+    // columns to these tables, and re-reading only the original columns keeps
+    // the assertion about preserved DATA rather than a historical shape.
+    const captured = captureTables(db, ["projects", "tasks", "project_managers", "runs", "agent_profiles"]);
+    const before = capturedRows(captured);
+    const { projects: projectsBefore, tasks: tasksBefore, project_managers: managersBefore } = before;
     if (!projectsBefore || !tasksBefore || !managersBefore) throw new Error("snapshot missing");
     expect(migrate(db, migrations)).toEqual(ids.slice(clusterAt));
     expect(migrate(db, migrations)).toEqual([]);
-    expect(["projects", "tasks", "project_managers", "runs", "agent_profiles"].map((table) => db.query(`SELECT * FROM ${table}`).all())).toEqual(before);
+    expect(readCapturedTables(db, captured)).toEqual(before);
     expect(db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'cluster%' ORDER BY name`).all()).toEqual([
       { name: "cluster_membership_events" },
       { name: "cluster_project_memberships" },
@@ -33,9 +38,10 @@ test("077 adds the cluster registry without rewriting projects, tasks, or manage
     expect(core.list()).toEqual([]);
     const cluster = core.create({ name: "Lunarian Forge" });
     core.assign(cluster.id, "/registry/app");
-    expect(db.query(`SELECT * FROM projects`).all()).toEqual(projectsBefore);
-    expect(db.query(`SELECT * FROM tasks`).all()).toEqual(tasksBefore);
-    expect(db.query(`SELECT * FROM project_managers`).all()).toEqual(managersBefore);
+    const afterAssign = readCapturedTables(db, captured);
+    expect(afterAssign.projects).toEqual(projectsBefore);
+    expect(afterAssign.tasks).toEqual(tasksBefore);
+    expect(afterAssign.project_managers).toEqual(managersBefore);
     expect(() => db.run(`DELETE FROM clusters WHERE id = ?`, [cluster.id])).toThrow();
     db.run(`DELETE FROM projects WHERE path = '/registry/app'`);
     expect(db.query(`SELECT * FROM cluster_project_memberships`).all()).toEqual([]);

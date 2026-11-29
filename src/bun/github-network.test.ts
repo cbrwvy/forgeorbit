@@ -2,12 +2,33 @@
 // (URL, method, headers, body, pagination, error mapping) via the fetch-mock
 // harness in github-test-util.ts. Complements github.test.ts, which unit-tests
 // the pure helpers in isolation.
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test, expect, beforeAll } from "bun:test";
+import { afterAll, test, expect, beforeAll } from "bun:test";
 import { makeAliasGitHubRepo, makeGitHubRepo, mockGitHubFetch } from "./github-test-util.ts";
 import { setGitHubToken } from "./github-tokens.ts";
+
+// This file must never see the developer's real GitHub identity. Two seams can
+// supply one: the per-profile token store (reads AGETOR_DATA_DIR) and
+// `githubToken`'s `gh auth token` fallback. Point the store at a throwaway dir
+// and put a failing `gh` stub first on PATH — the "unauthenticated" tests below
+// are only meaningful if both are genuinely absent. Restored in afterAll so a
+// later test file in the same process is unaffected.
+const priorDataDir = process.env.AGETOR_DATA_DIR;
+const priorPath = process.env.PATH;
+const isolatedDataDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-network-"));
+process.env.AGETOR_DATA_DIR = isolatedDataDir;
+const ghStubDir = path.join(isolatedDataDir, "bin");
+mkdirSync(ghStubDir, { recursive: true });
+writeFileSync(path.join(ghStubDir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+process.env.PATH = `${ghStubDir}${path.delimiter}${priorPath ?? ""}`;
+afterAll(() => {
+  if (priorPath === undefined) delete process.env.PATH;
+  else process.env.PATH = priorPath;
+  if (priorDataDir === undefined) delete process.env.AGETOR_DATA_DIR;
+  else process.env.AGETOR_DATA_DIR = priorDataDir;
+});
 import {
   addGitHubDiscussionComment,
   addGitHubProjectItem,

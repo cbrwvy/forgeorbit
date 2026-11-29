@@ -286,6 +286,8 @@ function runPanel(page: Page): Locator {
 }
 
 async function openGitDialog(page: Page, tab: "Issues" | "Pulls"): Promise<Locator> {
+  // The Git entry lives in the All-tasks header; Home has no such button.
+  await openAllTasks(page);
   await page.getByRole("button", { name: "Git", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -472,7 +474,13 @@ test.describe("agent profile picker in the shared launch dialogs", () => {
     // issue-derived "Your task:" body.
     await page.getByText(cardTitle, { exact: true }).first().click();
     const panel = runPanel(page);
-    await expect(panel.locator("textarea")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    // FO-UX02-D: the transcript (and the injected instructions block) sit
+    // behind the run panel's "Details" toggle.
+    if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+      const toggle = page.locator('[data-testid="manager-task-details"]:visible');
+      if ((await toggle.count()) > 0) await toggle.last().click();
+    }
+    await expect(panel.getByTestId("send-textarea")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     const instructionsBlock = panel.getByTestId("agent-instructions-block").first();
     await expect(instructionsBlock).toBeVisible();
     await instructionsBlock.getByRole("button").click();

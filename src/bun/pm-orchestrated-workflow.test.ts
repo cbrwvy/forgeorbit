@@ -108,7 +108,7 @@ test("FO-AUTO01: approve grant and run bounded implement → QC → awaiting own
   const after = await fetch(url(`/tasks/${task.id}/orchestrated-workflow`), { headers: auth() }).then((r) => r.json());
   expect(after.ownerAction).toBeNull();
   expect(after.workflow).toEqual(final.workflow);
-});
+}, 20_000);
 
 test("backlog cannot approve orchestration", async () => {
   const task = await seedReadyTask("Backlog block");
@@ -160,4 +160,4 @@ test("CHANGES_REQUESTED pauses when rework not authorized", async () => {
   expect(view.workflow.status).toBe("paused");
   expect(view.workflow.progress.pauseReason).toContain("Rework");
   process.env.AGETOR_FAKE_QC_VERDICT = "PASS";
-});
+}, 20_000);

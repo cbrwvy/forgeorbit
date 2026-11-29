@@ -317,3 +317,53 @@ export async function waitForTerminalReady(scope: Locator, timeoutMs = 20_000): 
   await expect(pane).toBeAttached({ timeout: timeoutMs });
   return pane;
 }
+
+/**
+ * FO-UX02-D: the New Task panel now shows Title, Project and the plain
+ * Assignment box by default; the full Agent/Profile, Pipeline, Worktree,
+ * Access-mode, Type, Urgency and `PromptComposer` block lives inside the
+ * "Advanced" `<details>` (`data-testid="new-task-advanced"`). Those controls
+ * are rendered but not visible while it is closed, so any spec that drives
+ * them must first open it the way a person does — clicking the summary. The
+ * open state is React state (not persisted), so every fresh page load needs
+ * this call again.
+ */
+export async function openNewTaskAdvanced(form: Locator): Promise<void> {
+  const details = form.getByTestId("new-task-advanced");
+  await expect(details).toBeVisible();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  await expect(details).toHaveJSProperty("open", true);
+}
+
+/**
+ * FO-UX02-E: the All-tasks board defaults to the "Active only" archive filter,
+ * which hides Done tasks. A spec that inspects a finished task's card must
+ * switch that selector to "All" — the same control a person uses.
+ */
+export async function showAllBoardTasks(page: Page): Promise<void> {
+  const select = page.getByRole("combobox", { name: "Filter by archive state" });
+  await expect(select).toBeVisible();
+  if ((await select.inputValue()) !== "all") await select.selectOption("all");
+  await expect(select).toHaveValue("all");
+}
+
+/**
+ * FO-UX02-E: the topbar's extra actions (Pipelines among them) moved into the
+ * "more actions" menu, so a spec must open that menu before clicking the
+ * entry — the button no longer sits bare in the header.
+ */
+export async function openTopbarMore(page: Page): Promise<void> {
+  const menu = page.getByTestId("topbar-more-menu");
+  if (!(await menu.isVisible().catch(() => false))) {
+    await page.getByTestId("topbar-more-actions").click();
+  }
+  await expect(menu).toBeVisible();
+}
+
+/** Open the Pipelines page through the current topbar navigation. */
+export async function openPipelines(page: Page): Promise<void> {
+  await openTopbarMore(page);
+  await page.getByTestId("pipelines-button").click();
+}

@@ -129,6 +129,7 @@ async function newFxTask(promptSuffix = ""): Promise<string> {
     mode: "yolo",
     workdir: scratchWorkdir(),
     isolation: "none",
+    column: "ready",
     taskType: "task",
   });
   if ("error" in created) throw new Error(created.error);

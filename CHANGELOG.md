@@ -4,6 +4,10 @@ This file records meaningful source changes and known limitations. It is not a p
 
 ## Unreleased
 
+- Fix migration `155_custom_cli_harnesses` reaping every account↔harness binding (and its profile associations) through SQLite's `ON DELETE CASCADE` during the harness-table rebuild; the bindings are now saved and restored across it.
+- Fix autonomous mission launches on the built-in Claude harness failing before the provider contract could decide, and gated `review-without-observed-test` workflows parking forever without launching their reviewer.
+- Fix a detached spawn continuation appending run events after its task was deleted (an unhandled foreign-key error), and a clone-with-explain task being created in Backlog so its explainer never ran.
+- Stabilize the automated suite: migrate admission and provider-profile fixtures, isolate GitHub identity, restore the electrobun platform payload locally, and update Playwright selectors to the current New Task, run panel, board card and topbar presentations.
 - Fix pipeline parents in Backlog having no Run action, a cancelled pipeline step failing to retry, a stale Codex profile crashing the provider screen, and DeepSeek's auth heuristic treating unrelated desktop grants as an executable API key.
 - Localize the remaining Owner authorization code and align the README screenshots with the current dashboard and seven-column board.
 - Clarify the project's purpose, current scope and Claude Code integration in the README.

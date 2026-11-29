@@ -111,6 +111,9 @@ async function createTaskRaw(
       prompt: "Do the thing",
       workdir: tmpdir(),
       isolation: "none",
+      // Executable from creation: these REST fixtures start the task directly
+      // and the admission gate refuses a Backlog draft.
+      column: "ready",
       ...overrides,
     },
   });

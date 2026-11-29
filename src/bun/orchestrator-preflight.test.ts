@@ -15,6 +15,9 @@ test("startTask returns a friendly error when the agent is not installed", async
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none",
+    // The pre-flight under test runs after the admission gate, so create the
+    // fixture already in Ready rather than a Backlog draft.
+    column: "ready",
   });
   if ("error" in created) throw new Error(created.error);
 

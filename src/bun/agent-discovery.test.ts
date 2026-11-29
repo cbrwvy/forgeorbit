@@ -819,6 +819,10 @@ test("refreshHarnessTarget: a built-in-like codex target (empty env, default bin
   expect(getDiscoveredModels("codex")).toEqual([{ id: "builtin-like-model", label: "Builtin Like" }]);
 });
 
+// Four fake app-server probes (two harnesses, twice) run in separate
+// processes; under a loaded
+// `bun test` that comfortably exceeds the 5 s default without anything being
+// wrong, so the test states its own budget.
 test("refreshDiscoveredModels({ fxHarnesses }): a codex target populates the harness cache, and a stale codex harness id absent from a later call is pruned", async () => {
   __testing.resetForTests();
   const stub = plantFakeCodexAppServer({ pages: [[{ id: "codex-sweep-model", displayName: "Sweep" }]] });
@@ -841,7 +845,7 @@ test("refreshDiscoveredModels({ fxHarnesses }): a codex target populates the har
   expect(getAllHarnessDiscoveredModels()).toEqual({
     "codex-a": [{ id: "codex-sweep-model", label: "Sweep" }],
   });
-});
+}, 20_000);
 
 /* ── discoverCodex edge cases the shared `plantFakeCodexAppServer` stub can't
  * drive (timing and exact-byte-output control) — small inline stubs built

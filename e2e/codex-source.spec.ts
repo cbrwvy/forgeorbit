@@ -6,6 +6,13 @@ async function open(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "AI providers and accounts", exact: true }).click();
+  // FO-PROVIDERS-SIMPLIFY01: the accounts dashboard sits in the collapsed
+  // "Advanced accounts" disclosure below the CLI provider list.
+  const advanced = page.getByTestId("providers-advanced-accounts");
+  await expect(advanced).toBeVisible();
+  if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await advanced.locator("summary").click();
+  }
   await page.getByTestId("accounts-dashboard").getByRole("button", { name: "Quota Sources", exact: true }).click();
   await expect(page.getByTestId("codex-connector")).toBeVisible();
 }

@@ -58,6 +58,20 @@ const observe = (
     ...values,
   });
 const dashboard = (page: Page) => page.getByTestId("accounts-dashboard");
+
+/**
+ * FO-PROVIDERS-SIMPLIFY01: the accounts dashboard sits in the "Advanced
+ * accounts" disclosure below the CLI provider list. It remounts collapsed
+ * whenever Settings is re-entered, so every navigation back must re-expand it.
+ */
+async function revealAccountsDashboard(page: Page): Promise<void> {
+  const advanced = page.getByTestId("providers-advanced-accounts");
+  await expect(advanced).toBeVisible();
+  if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await advanced.locator("summary").click();
+  }
+  await expect(dashboard(page)).toBeVisible();
+}
 async function open(page: Page, b: E2EBackend) {
   await gotoApp(page, b.bootBase);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -65,6 +79,7 @@ async function open(page: Page, b: E2EBackend) {
     .getByRole("navigation", { name: "Settings sections" })
     .getByRole("button", { name: "AI providers and accounts", exact: true })
     .click();
+  await revealAccountsDashboard(page);
   await expect(
     dashboard(page).getByRole("button", {
       name: "Create Account",
@@ -134,6 +149,7 @@ test("empty global dashboard, loading, read-only navigation, settings and Portfo
     .getByTestId("portfolio-dashboard")
     .getByRole("button", { name: "Accounts & Resources", exact: true })
     .click();
+  await revealAccountsDashboard(page);
   await expect(root).toBeVisible();
   await page
     .getByRole("navigation", { name: "Settings sections" })
@@ -383,6 +399,7 @@ test("subscription forms preserve exact money, shared identity, independent plan
     .getByTestId("portfolio-dashboard")
     .getByRole("button", { name: "Accounts & Resources", exact: true })
     .click();
+  await revealAccountsDashboard(page);
   await dashboard(page)
     .getByRole("button", { name: "Subscriptions", exact: true })
     .click();
@@ -795,6 +812,7 @@ test("large registry, long names, responsive themes, reduced preferences and key
       .getByRole("navigation", { name: "Settings sections" })
       .getByRole("button", { name: "AI providers and accounts", exact: true })
       .click();
+    await revealAccountsDashboard(page);
     for (const width of [390, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 1000 });
       await expect(root).toBeVisible();

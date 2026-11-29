@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { BatchView } from "../shared/task-scheduling.ts";
 import { type ProposalItem, type TaskProposal } from "../shared/project-manager.ts";
+import { admitFixtureTasksToReady } from "./test-support/executable-fixture.ts";
 
 /**
  * FO-ORCH08 bounded autonomous execution. Fake codex driver behind a /bin/echo
@@ -97,6 +98,10 @@ async function tasksFor(dir: string, items: ProposalItem[]) {
   const result = must(await manager.approveProposal(dir, proposal.id, { revision: proposal.revision }));
   const taskOf = (itemId: string) => result.proposal.items.find((i) => i.id === itemId)!.result!.taskId!;
   for (const i of items) store.tasks.update(taskOf(i.id), { agent: "codex", model: MODEL, mode: "ask" as never });
+  // Proposal approval puts each task in Backlog (the product's draft stage).
+  // Batches only accept executable tasks, so walk the real admission path —
+  // Backlog → project inbox → Ready — before approving one.
+  await admitFixtureTasksToReady(dir, items.map((i) => taskOf(i.id)));
   return { dir, taskOf };
 }
 

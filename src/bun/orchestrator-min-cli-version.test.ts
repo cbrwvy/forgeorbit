@@ -52,6 +52,9 @@ async function createCodexTask(model: string | null) {
     agent: "codex",
     workdir: process.cwd(),
     isolation: "none",
+    // Executable from creation: the admission gate refuses Backlog tasks,
+    // and this suite is about the CLI-version pre-flight, not intake.
+    column: "ready",
     taskType: "task",
     ...(model !== null ? { model } : {}),
   });

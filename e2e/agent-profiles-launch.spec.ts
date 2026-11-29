@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp, gotoBoard, openAllTasks } from "./helpers";
+import { gotoApp, gotoBoard, openAllTasks, openNewTaskAdvanced } from "./helpers";
+import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../src/shared/prompt-limits.ts";
 
 /**
  * E2e coverage for the *launch* surfaces of docs/plans/agent-profiles.md
@@ -91,6 +92,11 @@ function boardCard(page: Page, title: string): Locator {
 async function openTask(page: Page, title: string): Promise<Locator> {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D stage 2: the run panel opens on the plain-language Manager
+  // summary; the transcript/composer live under the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    await panel.getByTestId("manager-task-details").click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -233,7 +239,10 @@ async function createTaskWithProfile(
 ): Promise<TaskRow> {
   const res = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth(backend),
-    data: { title, prompt, isolation: "none", workdir: tmpdir(), agentProfileId },
+    // Ready from creation: this fixture launches immediately, and the
+    // admission gate refuses a Backlog draft (workdir is a bare tmpdir, not a
+    // registered project that could be admitted through PM triage).
+    data: { title, prompt, isolation: "none", workdir: tmpdir(), agentProfileId, column: "ready" },
   });
   expect(res.ok(), `POST /tasks -> ${res.status()}: ${await res.text()}`).toBeTruthy();
   const task = (await res.json()) as TaskRow;
@@ -275,6 +284,7 @@ test.describe("agent profiles: launch surfaces", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    await openNewTaskAdvanced(form);
     const picker = form.getByTestId("agent-profile-picker");
 
     // ---- Before any profile exists ----
@@ -339,6 +349,7 @@ test.describe("agent profiles: launch surfaces", () => {
     // `reloadApp`'s doc comment.
     await reloadApp(page);
     const form2 = newTaskForm(page);
+    await openNewTaskAdvanced(form2);
     const picker2 = form2.getByTestId("agent-profile-picker");
     await picker2.getByTestId("agent-profile-picker-trigger").click();
     const popover2 = picker2.getByTestId("agent-profile-picker-popover");
@@ -418,6 +429,7 @@ test.describe("agent profiles: launch surfaces", () => {
   test("Manage agents… opens Settings on Agents; closing refetches the picker", async ({ page, request, backend }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    await openNewTaskAdvanced(form);
     const picker = form.getByTestId("agent-profile-picker");
 
     await picker.getByTestId("agent-profile-picker-trigger").click();
@@ -468,30 +480,36 @@ test.describe("agent profiles: launch surfaces", () => {
     ).toBeVisible({ timeout: CONVERGE_TIMEOUT });
   });
 
-  test("Gemini overage: warning names Gemini's cap with the preamble included; absent for an empty profile", async ({
+  test("Gemini overage: the 4 MiB stdin cap counts the profile preamble; an empty profile fits at the boundary", async ({
     page,
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    await openNewTaskAdvanced(form);
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
+
+    // Gemini used to take the prompt on argv with a ~4 KB cap; that limit is
+    // gone (the transport is stdin now, capped at 4 MiB). A small prompt with
+    // a 4000-byte profile preamble must not warn any more.
     await textarea.fill("p".repeat(300));
+    await selectProfileInForm(form, gammaId);
+    await expect(form.getByText("This prompt is", { exact: false })).toHaveCount(0);
+
+    // Boundary: a raw prompt exactly at the cap fits for the empty profile
+    // (`composeLaunchPrompt` is a byte-for-byte passthrough: no instructions,
+    // no skills), while the SAME prompt plus Gamma's preamble is over.
+    const capKb = Math.floor(GEMINI_PROMPT_ARGV_MAX_BYTES / 1024);
+    await textarea.fill("p".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES));
+    await selectProfileInForm(form, betaId);
+    await expect(form.getByText("This prompt is", { exact: false })).toHaveCount(0);
 
     await selectProfileInForm(form, gammaId);
     await expect(form).toContainText("This prompt is");
     await expect(form).toContainText("Gemini CLI's");
-    // Math.floor(GEMINI_PROMPT_ARGV_MAX_BYTES / 1024) === 4 — deterministic
-    // regardless of the exact (ceil'd) "This prompt is N KB" figure above,
-    // since GAMMA_INSTRUCTIONS alone (4000 bytes) already dwarfs the cap.
-    await expect(form).toContainText("caps prompts at 4 KB");
+    await expect(form).toContainText(`caps prompts at ${capKb} KB`);
     await expect(form).toContainText("Pick another harness or trim the prompt.");
-
-    // Same prompt, empty-instructions/no-skills profile: `composeLaunchPrompt`
-    // is a no-op passthrough (plan D3), so the byte count is just the raw
-    // 300-byte prompt — no warning, regardless of kind.
-    await selectProfileInForm(form, betaId);
-    await expect(form.getByText("This prompt is", { exact: false })).toHaveCount(0);
   });
 
   test("Unavailable-harness hint renders in the selected-card branch", async ({ page, request, backend }) => {
@@ -534,6 +552,7 @@ test.describe("agent profiles: launch surfaces", () => {
 
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    await openNewTaskAdvanced(form);
     await selectProfileInForm(form, deltaId);
 
     const hint = form.getByTestId("agent-profile-harness-unavailable");
@@ -734,6 +753,7 @@ test.describe("agent profiles: launch surfaces", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    await openNewTaskAdvanced(form);
     await selectProfileInForm(form, betaId);
     await expect(form.locator(`[data-testid="agent-profile-card"][data-profile-id="${betaId}"]`).last()).toBeVisible();
 

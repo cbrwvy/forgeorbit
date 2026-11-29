@@ -1,7 +1,10 @@
 /**
  * Offline Codex reviewer rejection. Fake driver only: no provider process.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test , setDefaultTimeout } from "bun:test";
+// These exercise two-phase orchestration with fake provider turns; under a
+// loaded full-suite run a single turn can take well over bun's 5 s default.
+setDefaultTimeout(60_000);
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -231,6 +231,7 @@ async function createClaudeTask(title: string): Promise<string> {
     agent: "claude-code",
     workdir: process.cwd(),
     isolation: "none", // don't materialize a worktree off the live repo during tests
+    column: "ready", // executable from creation; these tests cover the monitor hold
   });
   if ("error" in created) throw new Error(created.error);
   createdTaskIds.push(created.task.id);

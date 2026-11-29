@@ -347,6 +347,7 @@ test("archiveTask force still rejects an active run", async () => {
     agent: "claude-code",
     workdir: repo,
     isolation: "worktree",
+    column: "ready", // executable from creation; this test is about archive's active-run guard
   });
   if ("error" in created) throw new Error(created.error);
   const taskId = created.task.id;

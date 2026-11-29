@@ -158,39 +158,69 @@ test("previewing the independent alternative moves T2 off the shared pool withou
 test("an eligible alternative with Unknown capacity is distinguished from a known shortfall", () => {
   const before = snapshot();
   const base = forecast(selection, now);
-  const option = base.estimates.find(e => e.taskId === t2)!.developerOptions.find(o => o.accountId === c.accountId && o.modelId === model)!;
-  expect(option.eligibility).toBe("eligible");
-  // The recorded refusal is shown beside the candidate and never changes its eligibility or rank.
-  expect(base.candidateRefusals[optionKey(option)]).toMatchObject({ kind: "usage-limit", accountId: c.accountId });
-  const preview = forecast({ ...selection, save: false, alternative: { taskId: t2, optionKey: optionKey(option) } }, now);
-  const cmp = preview.comparison!;
-  expect(cmp.changed.account).toBe(true);
-  const first = preview.constraints.find(item => item.taskId === t2)!.first!;
-  expect(first.kind).toBe("quota-unknown");
-  expect(first.reason).toBe("no-quota-evidence");
-  expect(preview.blockers).toContain("capacity");
-  expect(cmp.affected.find(row => row.taskId === t2)).toMatchObject({ proposed: { kind: "quota-unknown" } });
-  // Unknown is not a number: no demand delta, and the schedule difference is withheld.
-  expect(cmp.elapsed.delta).toBeNull();
-  expect(cmp.elapsed.reason).toBe("capacity-unresolved");
-  expect(cmp.cost.reason).toBeNull(); // C has recorded price and history, so only its capacity is Unknown
-  expect(preview.completionWindow).toBeNull();
-  // With the Owner's explicit assumption the schedule resolves, and the assumption is echoed back as one.
-  const assumed = forecast({ ...selection, save: false, alternative: { taskId: t2, optionKey: optionKey(option) }, assumptions: { unknownCapacity: true, startAuthorized: true } }, now);
-  expect(assumed.comparison!.assumptions).toMatchObject({ unknownCapacity: true, startAuthorized: true });
+  const refused = base.estimates.find(e => e.taskId === t2)!.developerOptions.find(o => o.accountId === c.accountId && o.modelId === model)!;
+  // A recorded provider refusal is a HOLD for automatic dispatch (the Router's
+  // own contract, shared with Direction 16): C is shown, named and blocked —
+  // never silently ranked as if the refusal had not happened.
+  expect(refused.eligibility).toBe("blocked");
+  expect(refused.eligibilityReason).toContain("provider-usage-limit");
+  expect(base.candidateRefusals[optionKey(refused)]).toMatchObject({ kind: "usage-limit", accountId: c.accountId });
+
+  // A later successful answer for the same exact scope ends the refusal. C's
+  // capacity is still Unknown, so it is eligible but never feasible.
+  db.run("UPDATE provider_refusal_observations SET superseded_at = ?", [now]);
+  try {
+    const afterRefusal = forecast(selection, now);
+    const option = afterRefusal.estimates.find(e => e.taskId === t2)!.developerOptions.find(o => o.accountId === c.accountId && o.modelId === model)!;
+    expect(option.eligibility).toBe("eligible");
+    const preview = forecast({ ...selection, save: false, alternative: { taskId: t2, optionKey: optionKey(option) } }, now);
+    const cmp = preview.comparison!;
+    expect(cmp.changed.account).toBe(true);
+    const first = preview.constraints.find(item => item.taskId === t2)!.first!;
+    expect(first.kind).toBe("quota-unknown");
+    expect(first.reason).toBe("no-quota-evidence");
+    expect(preview.blockers).toContain("capacity");
+    expect(cmp.affected.find(row => row.taskId === t2)).toMatchObject({ proposed: { kind: "quota-unknown" } });
+    // Unknown is not a number: no demand delta, and the schedule difference is withheld.
+    expect(cmp.elapsed.delta).toBeNull();
+    expect(cmp.elapsed.reason).toBe("capacity-unresolved");
+    expect(cmp.cost.reason).toBeNull(); // C has recorded price and history, so only its capacity is Unknown
+    expect(preview.completionWindow).toBeNull();
+    // With the Owner's explicit assumption the schedule resolves, and the assumption is echoed back as one.
+    const assumed = forecast({ ...selection, save: false, alternative: { taskId: t2, optionKey: optionKey(option) }, assumptions: { unknownCapacity: true, startAuthorized: true } }, now);
+    expect(assumed.comparison!.assumptions).toMatchObject({ unknownCapacity: true, startAuthorized: true });
+  } finally {
+    db.run("UPDATE provider_refusal_observations SET superseded_at = NULL");
+  }
   expect(snapshot()).toEqual(before);
 });
 
-test("the refusal changes neither selection nor ranking", () => {
+test("the refusal never changes selection or ranking, only the refused option's eligibility", () => {
   const withRefusal = forecast(selection, now);
   db.run("UPDATE provider_refusal_observations SET superseded_at = ?", [now]);
   const without = forecast(selection, now);
   db.run("UPDATE provider_refusal_observations SET superseded_at = NULL");
   const strip = (result: typeof withRefusal) => result.estimates.map(e => ({
     selected: e.developer && optionKey(e.developer), options: e.developerOptions.map(optionKey),
-    eligibility: e.developerOptions.map(o => o.eligibility), worker: e.worker, completion: e.completion,
+    worker: e.worker, completion: e.completion,
   }));
+  // Selection, option order, worker and completion are untouched by a refusal.
   expect(strip(withRefusal)).toEqual(strip(without));
+  const eligibility = (result: typeof withRefusal) => result.estimates.flatMap(e => e.developerOptions.map(o => [optionKey(o), o.eligibility] as const));
+  const before = new Map(eligibility(withRefusal));
+  const after = new Map(eligibility(without));
+  const changed = [...after.keys()].filter(key => before.get(key) !== after.get(key));
+  expect(changed).toHaveLength(1); // exactly the recorded refusal's own option
+  const [changedKey] = changed;
+  expect(before.get(changedKey!)).toBe("blocked");
+  expect(after.get(changedKey!)).toBe("eligible");
+  // The refusal is surfaced for its exact scope — the refused account/model in
+  // every mode it was evaluated in — and never for anyone else.
+  const refusedKeys = Object.keys(withRefusal.candidateRefusals);
+  expect(refusedKeys).toContain(changedKey!);
+  for (const key of refusedKeys) {
+    expect(withRefusal.candidateRefusals[key]).toMatchObject({ kind: "usage-limit", accountId: c.accountId, modelId: null });
+  }
   expect(Object.keys(without.candidateRefusals)).toEqual([]);
 });
 

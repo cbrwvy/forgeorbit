@@ -173,16 +173,28 @@ test("in the guarded QA build a Simulated candidate can be previewed, stays labe
 test("an eligible alternative with Unknown capacity is never feasible, in the QA preview either", () => {
   enableNativeQa(root);
   const before = snapshot();
-  const unknown = option(c.accountId);
-  expect(unknown.eligibility).toBe("eligible");
-  const preview = forecast({ ...selection, save: false, alternative: { taskId: t2, optionKey: optionKey(unknown) } }, now);
-  const first = preview.constraints.find(item => item.taskId === t2)!.first!;
-  expect(first).toMatchObject({ kind: "quota-unknown", reason: "no-quota-evidence" });
-  expect(preview.blockers).toContain("capacity");
-  expect(preview.comparison!.elapsed).toMatchObject({ delta: null, reason: "capacity-unresolved" });
-  expect(preview.completionWindow).toBeNull();
-  // The recorded refusal is shown beside the candidate; it is neither a reading nor a reason to rank it differently.
-  expect(preview.candidateRefusals[optionKey(unknown)]).toMatchObject({ kind: "usage-limit", accountId: c.accountId });
+  const held = option(c.accountId);
+  // A recorded provider refusal is a HOLD for automatic dispatch (the Router's
+  // own contract): the option is shown and named, never silently available.
+  expect(held.eligibility).toBe("blocked");
+  expect(held.eligibilityReason).toContain("provider-usage-limit");
+  db.run("UPDATE provider_refusal_observations SET superseded_at = ?", [now]);
+  try {
+    const unknown = option(c.accountId);
+    expect(unknown.eligibility).toBe("eligible");
+    const preview = forecast({ ...selection, save: false, alternative: { taskId: t2, optionKey: optionKey(unknown) } }, now);
+    const first = preview.constraints.find(item => item.taskId === t2)!.first!;
+    expect(first).toMatchObject({ kind: "quota-unknown", reason: "no-quota-evidence" });
+    expect(preview.blockers).toContain("capacity");
+    expect(preview.comparison!.elapsed).toMatchObject({ delta: null, reason: "capacity-unresolved" });
+    expect(preview.completionWindow).toBeNull();
+  } finally {
+    db.run("UPDATE provider_refusal_observations SET superseded_at = NULL");
+  }
+  // The recorded refusal is shown beside the candidate; it is neither a reading nor a capacity number.
+  const restored = forecast(selection, now);
+  expect(option(c.accountId, restored).eligibility).toBe("blocked");
+  expect(restored.candidateRefusals[optionKey(option(c.accountId, restored))]).toMatchObject({ kind: "usage-limit", accountId: c.accountId });
   expect(snapshot()).toEqual(before);
 });
 

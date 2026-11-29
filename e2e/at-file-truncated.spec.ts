@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Locator, type Page } from "./fixtures";
-import { gotoBoard as gotoApp } from "./helpers";
+import { gotoBoard as gotoApp, openNewTaskAdvanced } from "./helpers";
 
 /**
  * E2E coverage for the `@` file-reference feature PAST the 20k listing cap
@@ -98,8 +98,10 @@ async function registerProject(apiBase: string, apiToken: string, dir: string): 
 // ---- Locator helpers (mirrors e2e/at-file-autocomplete.spec.ts) -----------
 
 /** The named New Task sidebar; the project sidebar is also an aside. */
-function newTaskForm(page: Page): Locator {
-  return page.getByTestId("new-task-panel");
+async function newTaskForm(page: Page): Promise<Locator> {
+  const form = page.getByTestId("new-task-panel");
+  await openNewTaskAdvanced(form);
+  return form;
 }
 
 function promptTextarea(scope: Locator): Locator {
@@ -152,7 +154,7 @@ test.describe("@ file references past the truncation cap", () => {
     expect(body.files).not.toContain("src/zzz-target.ts");
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@zzz");
@@ -176,7 +178,7 @@ test.describe("@ file references past the truncation cap", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     const warning = form.getByTestId("at-unresolved-warning");
     await textarea.click();
@@ -206,7 +208,7 @@ test.describe("@ file references past the truncation cap", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     const warning = form.getByTestId("at-unresolved-warning");
     await textarea.click();
@@ -233,7 +235,7 @@ test.describe("@ file references past the truncation cap", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await newTaskForm(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@REA");

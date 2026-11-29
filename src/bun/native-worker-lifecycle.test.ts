@@ -96,6 +96,10 @@ async function bundle(mode: string) {
   `;
   const built = await Bun.build({ entrypoints: [entry], target: "bun", outdir: appCode,
     naming: "index.js", define: { __FORGEORBIT_NATIVE_QA_ROOT__: JSON.stringify(root) },
+    // Same externals as the production electrobun build (electrobun.config.ts).
+    // Without them the bundle walks the lazy browser-automation graph and tries
+    // to resolve playwright-core's optional chromium-bidi (not installed here).
+    external: ["playwright", "playwright-core", "@xenova/transformers", "onnxruntime-node", "onnxruntime-web"],
     plugins: [electrobunRpcSecurity(), electrobunLifecycle(), { name: "synthetic-native-only", setup(build) {
       build.onResolve({ filter: /^\.\/index\.ts$/ }, args => args.importer.endsWith("native-bootstrap.ts") ? { path: "inert", namespace: "fixture" } : undefined);
       build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "ts", contents: inert }));

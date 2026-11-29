@@ -36,6 +36,12 @@ for (const legacy of [false, true]) {
         row.id = secondId;
         const keys = Object.keys(row);
         db.run(`INSERT INTO hiring_proposals (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`, Object.values(row));
+        // The current approval core records to the Company Activity Journal
+        // (migration 092), so the legacy fixture must finish upgrading before a
+        // two-process approval can run. 088a/089 then resolve the duplicate
+        // roles the legacy row created — which is what makes the second
+        // approval a 409 instead of a second employee.
+        migrate(db, migrations);
       }
       const gate = path.join(dir, "go");
       for (const [i, id] of [proposal.id, secondId].entries()) {

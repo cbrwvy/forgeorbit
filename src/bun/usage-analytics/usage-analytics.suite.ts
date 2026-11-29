@@ -781,7 +781,9 @@ test("three-project portfolio uses one typed shared balance and counts each occu
     expect(allocationRows.map(row => row.objective)).toEqual(["fastest", "lowest-charge", "balanced", "quota-preserving", "minimum-wait"]);
     expect(allocationRows.every(row => row.feasible || !!row.reason)).toBe(true);
     expect(allocationRows.some(row => row.feasible)).toBe(true);
-    expect(allocationRows.filter(row => row.feasible && !row.optimal).every(row => row.reason?.includes("not proven optimal"))).toBe(true);
+    // The production wording is "not proven globally optimal" — an unproven
+    // optimum must say so rather than claim optimality.
+    expect(allocationRows.filter(row => row.feasible && !row.optimal).every(row => row.reason?.includes("not proven globally optimal"))).toBe(true);
     const objectiveMarkup = `<reply>Prepared</reply><head_board_action>${JSON.stringify({
       kind: "replan_mission", missionId: mission.id, objective: "minimum-wait", reason: "Replan around the recorded account wait",
     })}</head_board_action>`;

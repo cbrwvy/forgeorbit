@@ -782,7 +782,22 @@ async function stepGatedWorkflow(record: OrchestratedWorkflowRecord, task: Task,
     await driveImplementation(after, tasks.get(after.taskId) ?? current, deps);
     return;
   }
-  if (action.kind !== "launch-reviewer" || !action.grantId) return;
+  if (action.kind !== "launch-reviewer") return;
+  if (!action.grantId) {
+    // `review-without-observed-test`: there is no per-phase Reviewer grant to
+    // bind — the Owner approved this policy with the batch — and
+    // `decideQueueStep` deliberately returns a null grantId for it. Prepare the
+    // review for the implementation run this workflow just completed. Returning
+    // early here (the pre-fix behavior) parked such a workflow in
+    // `awaiting_review` forever: no grant could ever be claimed.
+    if (fresh.grant.evidencePolicy !== "review-without-observed-test") return;
+    if (current.column !== "review") return;
+    const implementationRunId = fresh.progress.completedImplementationRunIds.at(-1) ?? null;
+    const implementation = implementationRunId ? runs.get(implementationRunId) : null;
+    if (!implementation || implementation.status !== "succeeded" || implementation.taskId !== current.id || implementation.qcReviewId) return;
+    await driveQcReview(fresh, current);
+    return;
+  }
   if (current.column !== "review") return;
   const { resolveGatedReviewerTarget } = await import("./pm-reviewer-launch.ts");
   const binding = await resolveGatedReviewerTarget({
