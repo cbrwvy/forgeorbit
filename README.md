@@ -147,9 +147,16 @@ The first experimental public preview is published:
 - **Download:** [ForgeOrbit-1.0.3-preview.1-macos-arm64.zip](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/ForgeOrbit-1.0.3-preview.1-macos-arm64.zip)
 - **Checksums:** [SHA256SUMS.txt](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/SHA256SUMS.txt)
 - **Provenance:** [BUILD-PROVENANCE.txt](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/BUILD-PROVENANCE.txt), [forgeorbit-provenance.json](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/forgeorbit-provenance.json), and [forgeorbit-artifact-manifest.json](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/forgeorbit-artifact-manifest.json)
+- **GitHub Packages (OCI):** [`ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1`](https://github.com/cbrwvy/forgeorbit/pkgs/container/forgeorbit) — digest `sha256:246303bdfb0fb4a99aace489a6cc24ef8980d0b609d32ac9e145957ee197c684`
 - **Release notes:** [docs/releases/v1.0.3-preview.1.md](docs/releases/v1.0.3-preview.1.md)
 
-The GitHub Release is authoritative. A GitHub Packages OCI mirror is not currently published; [the remaining Owner steps](docs/releases/github-packages-preview.md) are recorded separately, and the release remains independently valid.
+The GitHub Release is authoritative; the public OCI artifact mirrors the same verified ZIP, checksums, and provenance. Retrieve it with [ORAS](https://oras.land):
+
+```bash
+oras pull ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1 -o forgeorbit-preview
+cd forgeorbit-preview/build/preview-assets
+shasum -a 256 -c SHA256SUMS.txt
+```
 
 ### Supported platform
 

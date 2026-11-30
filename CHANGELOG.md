@@ -9,7 +9,7 @@ This file records meaningful source changes and known limitations. It is not a p
 - Restore canonical MIT license wording so GitHub can recognize the license; move upstream/third-party attribution into `NOTICE.md` and `THIRD_PARTY_NOTICES.md`.
 - Rewrite the README as a public project presentation, add a detailed subsystem catalog in `docs/FEATURES.md`, and document the preview's experimental and restricted capabilities honestly.
 - Preserve the installed personal app, Owner Trust, stable signing gates, disabled automatic updates, and local-only build/test policy.
-- Published the GitHub prerelease `v1.0.3-preview.1` from clean source `2e25e04` with a verified ZIP, checksums, and provenance. The GHCR OCI mirror remains unpublished because the current GitHub token lacks `write:packages`.
+- Published the GitHub prerelease `v1.0.3-preview.1` from clean source `2e25e04` with a verified ZIP, checksums, and provenance. Published the same verified artifacts as the public GHCR OCI package `ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1` (digest `sha256:246303bdfb0fb4a99aace489a6cc24ef8980d0b609d32ac9e145957ee197c684`), linked to the repository and verified anonymously.
 
 ## Unreleased
 

@@ -1,44 +1,55 @@
-# GitHub Packages (GHCR) mirror — publication instructions
+# GitHub Packages (GHCR) publication record
 
-The `v1.0.3-preview.1` GitHub Release is published and independently valid. The
-OCI mirror at `ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1` was **not** published
-because the currently authorized GitHub CLI token has `read:packages` but not
-`write:packages`:
+**Status: published and verified.**
 
+The `v1.0.3-preview.1` GitHub Release and its public OCI mirror contain the same
+verified assets.
+
+- **Package:** <https://github.com/cbrwvy/forgeorbit/pkgs/container/forgeorbit>
+- **Reference:** `ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1`
+- **Digest:** `sha256:246303bdfb0fb4a99aace489a6cc24ef8980d0b609d32ac9e145957ee197c684`
+- **Visibility:** public
+- **Repository link:** `cbrwvy/forgeorbit`
+- **Artifact type:** `application/vnd.forgeorbit.preview.v1+json`
+
+## Published layers
+
+| File | Media type | Size |
+| --- | --- | ---: |
+| `ForgeOrbit-1.0.3-preview.1-macos-arm64.zip` | `application/zip` | 370,756,870 |
+| `SHA256SUMS.txt` | `text/plain` | 109 |
+| `BUILD-PROVENANCE.txt` | `text/plain` | 857 |
+| `forgeorbit-provenance.json` | `application/json` | 830 |
+| `forgeorbit-artifact-manifest.json` | `application/json` | 1,569,411 |
+
+Manifest annotations record the source repository, version, MIT license,
+revision `2e25e044c2d6be5d523a25a71c382884e3e31541`, title, description, and
+creation time. The ZIP layer digest equals the archive SHA-256
+`3028bf23433574b1a14ac9ab8c813e8e11dab288f82bd75342223d401ad33681`.
+
+## Anonymous verification
+
+The public package was pulled with a clean ORAS config directory (no cached
+credentials):
+
+```bash
+oras pull ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1 -o forgeorbit-preview
+cd forgeorbit-preview/build/preview-assets
+shasum -a 256 -c SHA256SUMS.txt
 ```
-denied: permission_denied: The token provided does not match expected scopes.
-```
 
-No package was created. This document records the exact Owner action needed to
-complete the mirror later. It does not authorize changing repository history or
-replacing the release assets.
+Result: **PASS** — the downloaded ZIP matched the GitHub Release SHA-256.
 
-## 1. Grant package-write permission
+## Reproduction procedure
 
-Use an interactive terminal as the Owner:
+The Owner's GitHub CLI token must have package-write permission:
 
 ```bash
 gh auth refresh -h github.com -s write:packages,read:packages
-gh auth status
-```
-
-Alternatively, create a classic personal access token with `repo`,
-`read:packages`, and `write:packages`, then authenticate ORAS with it. Do not
-paste a token into a shell history, a Git file, or a public issue.
-
-## 2. Authenticate ORAS to GHCR
-
-Install ORAS 1.4.0 or newer (`brew install oras`, or the official release
-archive), then:
-
-```bash
 printf '%s' "$(gh auth token)" | oras login ghcr.io -u cbrwvy --password-stdin
 ```
 
-## 3. Push the verified assets
-
-Run from the repository root after `bun run build:preview` and
-`bun run package:preview`:
+Push from the repository root after a verified preview package exists:
 
 ```bash
 oras push ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1 \
@@ -57,52 +68,20 @@ oras push ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1 \
   "build/preview-assets/forgeorbit-artifact-manifest.json:application/json"
 ```
 
-## 4. Make the package public and link the repository
+GitHub does not expose a REST or GraphQL endpoint for container-package
+visibility. After the first push, an Owner with package admin permission opens:
 
-Try the API first (the endpoint may not be available for every account/package
-type):
+<https://github.com/users/cbrwvy/packages/container/forgeorbit/settings>
 
-```bash
-gh api --method PATCH /user/packages/container/forgeorbit/visibility \
-  -f visibility=public
-```
-
-If that returns 404/403, use the package settings page:
-
-- <https://github.com/users/cbrwvy/packages/container/forgeorbit/settings>
-- **Danger Zone → Change visibility → Public**
-- Use the repository-access/link control on the same settings page to connect
-  the package to `cbrwvy/forgeorbit` (wording varies by GitHub UI).
-
-A public GHCR package is anonymously readable; package publication does not
-change the GitHub Release.
-
-## 5. Verify public download
-
-Use a clean Docker/ORAS config directory so no cached credential is involved:
-
-```bash
-DOCKER_CONFIG="$(mktemp -d)" oras pull ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1 -o /tmp/forgeorbit-ghcr
-cd /tmp/forgeorbit-ghcr
-shasum -a 256 -c SHA256SUMS.txt
-```
-
-Expected SHA-256:
-
-```
-3028bf23433574b1a14ac9ab8c813e8e11dab288f82bd75342223d401ad33681  ForgeOrbit-1.0.3-preview.1-macos-arm64.zip
-```
-
-Also verify the manifest annotations and the presence of all five files:
-
-```bash
-oras manifest fetch ghcr.io/cbrwvy/forgeorbit:1.0.3-preview.1 | jq .
-```
+and uses **Danger Zone → Change visibility → Public**. Repository linking is
+automatic when the package name matches the repository and the
+`org.opencontainers.image.source` annotation is present; verify the link on the
+package page.
 
 ## Relationship to the GitHub Release
 
 The GitHub Release at
-<https://github.com/cbrwvy/forgeorbit/releases/tag/v1.0.3-preview.1> is the
-authoritative distribution. A failed or delayed GHCR publication must not block
-or invalidate it, and the release assets must not be replaced to work around a
-package-scope problem.
+<https://github.com/cbrwvy/forgeorbit/releases/tag/v1.0.3-preview.1> remains
+authoritative. The OCI artifact mirrors the same bytes and provenance. Neither
+publication replaces the other, and neither changes the installed personal app
+or Owner Trust.
