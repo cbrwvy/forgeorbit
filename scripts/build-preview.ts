@@ -50,7 +50,6 @@ function sanitizeVendoredTmux(): void {
     console.log("[FO-PREVIEW01] stripped local build paths from", name);
   }
 }
-sanitizeVendoredTmux();
 // The build's own git lookups must stay offline and use the reviewed clone,
 // not a parent checkout. HOME/TMPDIR are private to the capsule.
 const clean: NodeJS.ProcessEnv = {
@@ -68,7 +67,12 @@ for (const [name, args] of [
   ["vite", ["node_modules/vite/bin/vite.js", "build"]],
   ["secure", ["scripts/build-native-secure.ts", "--env=dev"]],
 ] as [string, string[]][]) {
-  if (name === "secure") verifyLocalStyles(path.join(source, "dist"));
+  if (name === "secure") {
+    // vendor-tmux runs after the early sanitize and may restore the portable
+    // build output; sanitize again immediately before the SDK copies vendor/.
+    sanitizeVendoredTmux();
+    verifyLocalStyles(path.join(source, "dist"));
+  }
   console.log("[FO-PREVIEW01] building", name);
   const result = spawnSync(process.execPath, ["--no-env-file", ...args], { cwd: source, env: clean, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const log = (result.stdout || "") + (result.stderr || ""); writeFileSync(path.join(logs, name + ".log"), log);
