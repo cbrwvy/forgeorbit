@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { json, sourcePaths, verifyProvenance } from "./release-metadata.ts";
 import { verifyLocalStyles } from "./local-app.ts";
@@ -33,6 +33,24 @@ for (const folder of ["node_modules", "vendor"]) {
   if (!existsSync(path.join(repo, folder))) throw new Error(`Prepare local ${folder} prerequisites first`);
   run(["/bin/cp", "-cRp", path.join(repo, folder), path.join(source, folder)], repo);
 }
+/** The portable tmux build can leave absolute build-tree paths in DWARF.
+ * Public bytes must not carry a maintainer's filesystem path, so strip debug
+ * sections from shipped tmux Mach-O files that contain one and re-apply the
+ * ad-hoc signature the vendor stamp already declares. */
+function sanitizeVendoredTmux(): void {
+  const dir = path.join(source, "vendor/tmux/arm64");
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir).sort()) {
+    const file = path.join(dir, name);
+    if (!lstatSync(file).isFile()) continue;
+    if (!run(["/usr/bin/file", "-b", file], source).includes("Mach-O")) continue;
+    if (!readFileSync(file).includes("/Users/")) continue;
+    run(["/usr/bin/strip", "-S", file], source);
+    run(["/usr/bin/codesign", "--force", "--sign", "-", file], source);
+    console.log("[FO-PREVIEW01] stripped local build paths from", name);
+  }
+}
+sanitizeVendoredTmux();
 // The build's own git lookups must stay offline and use the reviewed clone,
 // not a parent checkout. HOME/TMPDIR are private to the capsule.
 const clean: NodeJS.ProcessEnv = {

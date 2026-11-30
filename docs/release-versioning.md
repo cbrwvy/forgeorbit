@@ -53,7 +53,10 @@ It is **not** the personal Owner-signed app and **not** a stable release:
 - It is packaged from `build/preview/ForgeOrbit.app` into an archive that
   preserves bundle structure and permissions, with detached provenance,
   artifact manifest, and SHA-256 checksums. Extraction and signature
-  verification happen before publication.
+  verification happen before publication. The preview build also strips
+  debug sections from shipped vendored tmux Mach-O files that contain local
+  build-tree paths, then re-applies their ad-hoc signature, so public bytes do
+  not disclose a maintainer's filesystem path.
 - It is published manually only on direct Owner instruction. Build scripts do
   not create tags, push commits, create releases, upload assets, or publish
   packages.
