@@ -141,14 +141,15 @@ The runtime contract and exact provider boundaries are documented in [Provider r
 
 ### Public preview
 
-The first experimental public preview is published from the repository's **Releases** page:
+The first experimental public preview is published:
 
-- **Releases:** <https://github.com/cbrwvy/forgeorbit/releases>
-- **Asset:** `ForgeOrbit-1.0.3-preview.1-macos-arm64.zip`
-- **Checksums:** `SHA256SUMS.txt`
-- **Provenance:** `BUILD-PROVENANCE.txt`, `forgeorbit-provenance.json`, and `forgeorbit-artifact-manifest.json`
+- **Release:** [ForgeOrbit 1.0.3 — Public Preview](https://github.com/cbrwvy/forgeorbit/releases/tag/v1.0.3-preview.1)
+- **Download:** [ForgeOrbit-1.0.3-preview.1-macos-arm64.zip](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/ForgeOrbit-1.0.3-preview.1-macos-arm64.zip)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/SHA256SUMS.txt)
+- **Provenance:** [BUILD-PROVENANCE.txt](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/BUILD-PROVENANCE.txt), [forgeorbit-provenance.json](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/forgeorbit-provenance.json), and [forgeorbit-artifact-manifest.json](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/forgeorbit-artifact-manifest.json)
+- **Release notes:** [docs/releases/v1.0.3-preview.1.md](docs/releases/v1.0.3-preview.1.md)
 
-The release page is the authoritative location. Exact release and package links are added here only after a verified publication.
+The GitHub Release is authoritative. A GitHub Packages OCI mirror is not currently published; [the remaining Owner steps](docs/releases/github-packages-preview.md) are recorded separately, and the release remains independently valid.
 
 ### Supported platform
 
@@ -159,7 +160,7 @@ The release page is the authoritative location. Exact release and package links 
 
 ### Install
 
-1. Download `ForgeOrbit-1.0.3-preview.1-macos-arm64.zip` from the release.
+1. Download [ForgeOrbit-1.0.3-preview.1-macos-arm64.zip](https://github.com/cbrwvy/forgeorbit/releases/download/v1.0.3-preview.1/ForgeOrbit-1.0.3-preview.1-macos-arm64.zip) and `SHA256SUMS.txt` from the release.
 2. Verify the archive before opening it:
 
    ```bash
