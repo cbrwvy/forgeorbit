@@ -563,6 +563,11 @@ test.describe("agent profiles", () => {
     // checked through the rendered transcript, same as scenario 2.
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, taskBTitle);
+    // FO-UX02-D: the transcript section lives behind the header Details toggle.
+    if (!(await panel.getByTestId("agent-instructions-block").isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     const instructionsBlock = panel.getByTestId("agent-instructions-block").first();
     await expect(instructionsBlock).toBeVisible();
     await instructionsBlock.getByRole("button").click();

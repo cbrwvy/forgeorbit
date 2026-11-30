@@ -107,6 +107,12 @@ test("FO-LIVE01 supervised chain: intake → employee run → QC → owner done"
   // A project opens on its Overview; the card lives on its Board.
   await page.getByTestId("project-page-board").click();
   await page.getByRole("button", { name: "Supervised live task", exact: true }).click();
+  // FO-UX02-D: the guided workflow lives in the run panel's technical area.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(page.getByTestId("supervised-live-workflow")).toBeVisible();
   await expect(page.getByTestId("supervised-live-fake-badge")).toBeVisible();
   await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible();

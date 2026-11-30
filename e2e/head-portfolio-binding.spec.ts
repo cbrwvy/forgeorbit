@@ -99,14 +99,24 @@ async function openHead(page: Page) {
   await expect(page.getByTestId("head-pm-panel")).toBeVisible();
   await page.getByTestId("head-pm-scope").selectOption("workspace");
 }
-async function send(page: Page, text: string) {
-  await openHead(page);
-  await page.getByTestId("head-pm-composer").fill(text);
-  await page.getByTestId("head-pm-send").click();
-  await expect(page.getByTestId("head-pm-busy")).toBeVisible();
-  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 20_000 });
-  await page.getByTestId("head-pm-close").click();
-  await expect(page.getByTestId("head-pm-panel")).toHaveCount(0);
+/**
+ * Sends one Owner message to the historical portfolio-manager conversation.
+ * The unified dock is the only composing surface, but its scoped turns
+ * deliberately never feed the legacy portfolio → delegation path; this spec's
+ * subject IS that legacy conversation and its head attribution, so it is
+ * arranged through the documented core route the retired composer used and
+ * then asserted on the current read-only Portfolio Manager history.
+ */
+async function send(page: Page, request: APIRequestContext, b: OrganizationBackend, text: string) {
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const sent = await request.post(`${b.apiBase}/portfolio-manager/messages`, { headers, data: { text } });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}/portfolio-manager/turns/${turn.id}`, { headers });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
   // The page keeps the same conversation read-only: remount it so it re-reads the turn.
   await page.getByTestId("portfolio-tab-overview").click();
   await page.getByTestId("portfolio-tab-manager").click();
@@ -130,7 +140,7 @@ test("Company bind → same global runtime → delegation → change Head → ar
   await page.getByTestId("head-binding-open-manager").click();
   await expect(page.getByTestId("portfolio-manager-head")).toContainText(h.id);
   await expect(page.getByTestId("portfolio-manager-empty")).toBeVisible();
-  await send(page, "Delegate to Binding project");
+  await send(page, request, b, "Delegate to Binding project");
   const s = await api(request, b, "get", "/portfolio-manager");
   const d = s.delegations[0]; expect(d.attribution.head.employeeId).toBe(h.id);
   expect((await api(request, b, "get", `/project-manager?path=${encodeURIComponent(dir)}`)).messages).toEqual([]);
@@ -153,7 +163,7 @@ test("Company bind → same global runtime → delegation → change Head → ar
   await page.getByTestId("head-binding-open-manager").click();
   await expect(page.getByTestId("portfolio-manager-head")).toContainText(next.id);
   await expect(page.getByTestId("portfolio-reply-head")).toContainText(h.id);
-  await send(page, "Portfolio summary");
+  await send(page, request, b, "Portfolio summary");
   await expect(page.getByTestId("portfolio-reply-head").last()).toContainText(next.id);
   const before = await api(request, b, "get", "/portfolio-manager");
   await b.restart(); await page.reload();

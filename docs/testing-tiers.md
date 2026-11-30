@@ -11,10 +11,10 @@ wasteful, so validation is split into four tiers. The selection lives in
 | `bun run test:smoke` | 15 files · 195 tests | 2 specs | 1–2 min |
 | `bun run test:core` | 27 files · 446 tests | 7 specs | 3–5 min |
 | `bun run test:regression` | 118 files · 1,626 tests | 22 specs | 10–15 min |
-| `bun run test:full` | 765 files · 11,694 tests | 181 specs · 792 tests | ≤40 min where feasible |
+| `bun run test:full` | 765 files · 11,694 tests | 181 specs · 785 tests | ≤40 min where feasible |
 
 Counts are from the green full unit run (`docs/qa/fo-test-stabilization01/unit-final.log`,
-11,691 pass / 3 skip / 0 fail) and the complete E2E inventory. `test:full` runs
+11,691 pass / 3 skip / 0 fail) and the complete E2E inventory (785 tests). `test:full` runs
 the whole canonical commands; the other tiers are strict subsets.
 
 Measured on the Owner's Mac (see `docs/qa/fo-test-stabilization01/tiers-*.log`):
@@ -71,6 +71,7 @@ Every area below is present in `test:smoke` or `test:core` (so it is also in
 | `e2e/final-interface.spec.ts` UI01 matrix reduced from 5 widths × 2 themes to 2 widths × 2 themes | The same full-navigation inventory ran 10×; intermediate widths (768/1024/1440) added no unique assertions. Saves ~1.5 min per full run. | 390 px and 1280 px, light+dark; overflow is still asserted in every shot, and intermediate-width layout contracts remain covered by `m8-layout`, `settings-fixed-shell`, `task-workspace-usability` and the unit layout tests. |
 | Removed-UI expectations updated, not deleted (`portfolio-manager-composer`, `manager-composer`, `manager-build-team`/runbooks, legacy harness editor) | Those controls were intentionally retired by FO-UX02-E/FO-PROVIDERS-SIMPLIFY01 (`legacy-manager-cutover` asserts their absence). | The replacing surfaces are asserted: unified `head-pm-composer`, project `manager-page`, `portfolio-manager`, Add-CLI custom form, standard harness rows. |
 | E2E selectors moved to stable affordances (`task-card-primary`, `manager-task-details`, card `Details`, `openPipelines`, `openNewTaskAdvanced`) | The compact card / manager-summary / topbar navigation are the current UI; the old selectors were presentation details. | Every repaired spec keeps its original behavioral assertions (counts, argv, auth, negative cases). |
+| `company-directory` "invent manager identities" test removed | The flow (`initialize-managers`, `manager-identities-*`, `company-metric-with/without-manager`) was intentionally retired with the unified Head of PM (FO-UX02-E); hiring proposals and Head binding replace invented project-manager identities, and every referenced control no longer exists in `src/mainview`. | Worker/Head lifecycle, staff directory, organization metrics and the binding/hiring flows remain covered by the rest of `company-directory.spec.ts`, `team-builder.spec.ts`, `head-portfolio-binding.spec.ts` and the Company unit suites. |
 | Tier runner added | 11.7k unit tests + 792 E2E tests cost hours; routine changes need minutes. | `test:full` remains complete; mandatory areas are in smoke/core. |
 
 ## Maintenance

@@ -86,6 +86,12 @@ test("Owner authorizes one first-review test without a prior QC review", async (
   await expect(card.getByTestId("task-card-primary")).toBeVisible();
   await expect(async () => {
     await card.getByRole("button", { name: "First review clamp", exact: true }).click({ timeout: 3_000 });
+    // FO-UX02-D: the QC panel lives in the run panel's technical area.
+    const panel = page.locator("aside").last();
+    if (!(await panel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(page.getByTestId("task-quality-control")).toBeVisible({ timeout: 3_000 });
   }).toPass({ timeout: 20_000 });
   await expect(page.getByTestId("qc-first-review-panel")).toBeVisible({ timeout: 20_000 });

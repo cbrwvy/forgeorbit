@@ -271,6 +271,11 @@ test.describe("non-blocking session restore", () => {
     const panel = page.locator("aside").last();
     const bOpenedAt = Date.now();
     await boardCard(page, titleB).click();
+    // FO-UX02-D: the transcript is in the run panel's technical area.
+    if (!(await panel.getByTestId("transcript-log").isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(panel.getByText(`fake response to: ${titleB}`, { exact: true })).toBeVisible({ timeout: 3_000 });
     const bMs = Date.now() - bOpenedAt;
     await expect(panel.getByTestId("transcript-loading")).toHaveCount(0);
@@ -315,6 +320,10 @@ test.describe("non-blocking session restore", () => {
     // And A's panel renders its (now two-run) transcript.
     await page.getByTestId("pipeline-run-back").click();
     await boardCard(page, titleA).click();
+    if (!(await panel.getByText(`Real subagent watcher attached over ${SUBAGENT_FILES} transcript(s).`).first().isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(
       panel.getByText(`Real subagent watcher attached over ${SUBAGENT_FILES} transcript(s).`).first(),
     ).toBeVisible({ timeout: 15_000 });

@@ -90,7 +90,7 @@ test.describe("task card header layout", () => {
     const card = taskCard(page, title);
     await expect(card).toBeVisible({ timeout: 10_000 });
 
-    await card.locator("summary").filter({ hasText: "Details" }).click();
+    await card.locator("summary").first().click();
 
     // Row 1, left cluster: task-type icon. "bug" -> TASK_TYPES' "Bug" label
     // (src/shared/types.ts), applied verbatim as the icon's aria-label.

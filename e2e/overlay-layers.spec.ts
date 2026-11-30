@@ -5,23 +5,23 @@ import { test, expect, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp, openAllTasks, openPortfolio } from "./helpers";
 
 /**
- * FO-PM01-UXFIX01 overlay layering. The top-bar usage popovers used to live
- * inside `<header class="overflow-x-auto">`, which clipped them to the 40px bar
- * (overflow-y computes to auto). They are now portaled to <body> on the
- * `z-popover` layer, so on every page they must be fully visible, inside the
- * viewport and the topmost thing at every point of their box.
+ * FO-PM01-UXFIX01 overlay layering. The top-bar AI-service panel (which
+ * replaced the per-harness usage popovers in FO-PROVIDERS-SIMPLIFY01) is
+ * portaled to <body> on the `z-popover` layer rather than living inside
+ * `<header class="overflow-x-auto">`, which used to clip popovers to the 40px
+ * bar. On every page it must be fully visible, inside the viewport and the
+ * topmost thing at every point of its box.
  */
 
 test.describe.configure({ mode: "serial" });
 const auth = (b: E2EBackend) => ({ authorization: `Bearer ${b.apiToken}` });
 
 async function expectPopoverOnTop(page: Page, label: string, viaScript = false): Promise<void> {
-  // The AI-service chips also open dialogs; the usage chip is the one whose
-  // tooltip is "<harness> usage".
-  const chip = page.locator('header button[title$="usage"]').first();
+  // One chip per AI service; each opens the same portaled service panel.
+  const chip = page.locator('header [data-testid^="topbar-service-"]').first();
   if (viaScript) await chip.evaluate((el) => (el as HTMLButtonElement).click());
   else await chip.click();
-  const popover = page.getByRole("dialog", { name: /usage$/i }).first();
+  const popover = page.getByTestId("topbar-service-panel");
   await expect(popover, label).toBeVisible();
   const info = await popover.evaluate((el) => {
     const r = el.getBoundingClientRect();
@@ -43,7 +43,7 @@ async function expectPopoverOnTop(page: Page, label: string, viaScript = false):
   await expect(popover).toHaveCount(0);
 }
 
-test("top-bar usage popovers are topmost and unclipped on every main page, with the dock panel and with a RunPanel", async ({ page, request, freshBackend: backend }) => {
+test("top-bar AI-service panels are topmost and unclipped on every main page, with the dock panel and with a RunPanel", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   const dir = await mkdtemp(path.join(tmpdir(), "uxfix-layer-"));
   await request.post(`${backend.apiBase}/projects`, { headers: auth(backend), data: { path: dir, name: "Layer Project" } });

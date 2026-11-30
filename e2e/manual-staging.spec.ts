@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openNewTaskAdvanced } from "./helpers";
 
 test.describe.configure({ timeout: 120_000 });
 
@@ -75,6 +75,8 @@ test("manual task in a Git project: staging needs isolation off, prepares a task
     await page.getByTestId("project-new-task").click();
     const s = sheet(page);
     await expect(s).toBeVisible();
+    // FO-UX02-D: the harness picker and isolation toggle live in "Advanced".
+    await openNewTaskAdvanced(s);
     const toggle = s.getByTestId("isolate-toggle");
     await expect(toggle).toBeEnabled();
     // The default is unchanged (ticked), and the hint says before creation that staging and worktrees are separate modes.
@@ -104,6 +106,12 @@ test("manual task in a Git project: staging needs isolation off, prepares a task
 
   // The task panel's staging control refuses a worktree-isolated task and says why. Nothing is created.
   await page.getByRole("button", { name: "isOdd (isolation left on)", exact: true }).first().click();
+  // FO-UX02-D: the workspace panel lives in the run panel's technical area.
+  const runPanel = page.locator("aside").last();
+  if (!(await runPanel.getByTestId("task-workspace-panel").isVisible().catch(() => false))) {
+    const details = runPanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await page.getByTestId("task-workspace-output-input").fill("src/is-odd.ts");
   await page.getByTestId("task-workspace-prepare").click();
   await expect(page.getByTestId("task-workspace-error")).toContainText("worktree isolation");
@@ -121,6 +129,12 @@ test("manual task in a Git project: staging needs isolation off, prepares a task
   expect(task.model).toBe("gpt-6.1-sol");
 
   await page.getByRole("button", { name: "isOdd (task staging)", exact: true }).first().click();
+  // FO-UX02-D: the guided workflow lives behind the run panel's Details toggle.
+  const stagingPanel = page.locator("aside").last();
+  if (!(await stagingPanel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
+    const details = stagingPanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   const workflow = page.getByTestId("supervised-live-workflow");
   await expect(workflow).toBeVisible();
   const column = async () => ((await (await request.get(`${b.apiBase}/tasks/${task.id}`, { headers: auth(b) })).json()) as { column: string }).column;

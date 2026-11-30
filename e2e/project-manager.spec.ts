@@ -65,6 +65,59 @@ async function openManager(page: Page, dir: string): Promise<void> {
   await expect(page.getByTestId("manager-page")).toBeVisible();
 }
 
+/**
+ * The Manager page is read-only since the unified Head of PM took over new
+ * work: it renders the recorded conversation, proposals, decisions and turn
+ * state, but has no composer. These scenarios arrange each historical
+ * project-manager turn through the same documented core route the retired
+ * composer called, then assert the current UI — including the live retry and
+ * cancel controls the page still owns.
+ */
+async function arrangeTurn(
+  request: APIRequestContext,
+  backend: E2EBackend,
+  dir: string,
+  text: string,
+): Promise<string> {
+  const sent = await request.post(`${backend.apiBase}/project-manager/messages`, {
+    headers: auth(backend),
+    data: { path: dir, text },
+  });
+  expect(sent.status(), await sent.text()).toBe(202);
+  return ((await sent.json()) as { turn: { id: string } }).turn.id;
+}
+
+async function awaitTurn(
+  request: APIRequestContext,
+  backend: E2EBackend,
+  turnId: string,
+  status: "succeeded" | "failed" | "cancelled" = "succeeded",
+): Promise<void> {
+  await expect.poll(async () => {
+    const res = await request.get(`${backend.apiBase}/project-manager/turns/${turnId}`, { headers: auth(backend) });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe(status);
+}
+
+async function reloadManager(page: Page, dir: string): Promise<void> {
+  await page.reload();
+  await openManager(page, dir);
+}
+
+/** Arrange a settled turn, then re-read the page so it shows the record. */
+async function sendAndRefresh(
+  page: Page,
+  request: APIRequestContext,
+  backend: E2EBackend,
+  dir: string,
+  text: string,
+  status: "succeeded" | "failed" = "succeeded",
+): Promise<void> {
+  await awaitTurn(request, backend, await arrangeTurn(request, backend, dir, text), status);
+  await reloadManager(page, dir);
+}
+
 async function setUpAgent(page: Page): Promise<void> {
   // The harness list (with its CLI probes) can take a while on a busy machine.
   // The manager agent config moved into the collapsed "Legacy manager settings"
@@ -76,16 +129,8 @@ async function setUpAgent(page: Page): Promise<void> {
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await expect(page.getByTestId("manager-isolation")).toBeVisible();
   await expect(page.getByTestId("manager-connection")).toHaveText("Confirm the agent to start");
-  await expect(page.getByTestId("manager-send")).toBeDisabled();
   await page.getByTestId("manager-consent").check();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
-}
-
-async function send(page: Page, text: string): Promise<void> {
-  await page.getByTestId("manager-composer").fill(text);
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0);
 }
 
 test("pending proposals list in Project inbox, not on the kanban board", async ({ page, request, freshBackend: backend }) => {
@@ -94,7 +139,7 @@ test("pending proposals list in Project inbox, not on the kanban board", async (
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
   await setUpAgent(page);
-  await send(page, "Break user authentication into tasks");
+  await sendAndRefresh(page, request, backend, dir, "Break user authentication into tasks");
   await expect(page.getByTestId("manager-proposal")).toHaveAttribute("data-status", "pending");
   expect(await projectTasks(request, backend, dir)).toEqual([]);
 
@@ -128,12 +173,13 @@ test("chat about the project, propose tasks, edit, approve into the backlog", as
   // Opening the tab and confirming the agent sends nothing.
   expect(sends()).toBe(0);
 
-  await send(page, "What is this project?");
-  expect(sends()).toBe(1);
+  await sendAndRefresh(page, request, backend, dir, "What is this project?");
+  // The read-only page never posts a message of its own.
+  expect(sends()).toBe(0);
   await expect(page.getByTestId("manager-reply").last()).toContainText("IDEA: docs/IDEA.md (Orbit Notes)");
   await expect(page.getByTestId("manager-reply").last()).toContainText("Backlog: 0 tasks");
 
-  await send(page, "Break user authentication into tasks");
+  await sendAndRefresh(page, request, backend, dir, "Break user authentication into tasks");
   const proposal = page.getByTestId("manager-proposal");
   await expect(proposal).toHaveAttribute("data-status", "pending");
   await expect(proposal.getByTestId("manager-proposal-item")).toHaveCount(5);
@@ -174,12 +220,11 @@ test("chat about the project, propose tasks, edit, approve into the backlog", as
   expect(tasks.find((task) => task.title === "Create the users table").prompt).toContain("Priority: Low");
 
   // The next question sees the real backlog.
-  await send(page, "What should we do next?");
+  await sendAndRefresh(page, request, backend, dir, "What should we do next?");
   await expect(page.getByTestId("manager-reply").last()).toContainText("Start with #");
 
   // History and proposal state survive a reload.
-  await page.reload();
-  await openManager(page, dir);
+  await reloadManager(page, dir);
   await expect(page.locator('[data-testid="manager-message"][data-role="owner"]')).toHaveCount(3);
   await expect(page.getByTestId("manager-proposal")).toHaveAttribute("data-status", "approved");
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready", { timeout: 20_000 });
@@ -201,7 +246,7 @@ test("reject, invalid reply with retry, cancel, and separate chats per project",
   await expect(page.locator('[data-testid="manager-source"][data-source="idea"]')).toHaveAttribute("data-status", "missing");
   await setUpAgent(page);
 
-  await send(page, "Break login into tasks");
+  await sendAndRefresh(page, request, backend, a, "Break login into tasks");
   const proposal = page.getByTestId("manager-proposal");
   await proposal.getByTestId("manager-proposal-reject").click();
   await proposal.getByTestId("manager-proposal-reject-confirm").click();
@@ -209,18 +254,23 @@ test("reject, invalid reply with retry, cancel, and separate chats per project",
   await expect(page.locator('[data-testid="manager-message"][data-role="system"]').last()).toContainText("No tasks were created");
   expect(await projectTasks(request, backend, a)).toEqual([]);
 
-  await send(page, "tasks __fake_pm_garbage__");
-  await expect(page.getByTestId("manager-turn-error")).toContainText("could not be read");
-  await expect(page.getByTestId("manager-retry")).toBeEnabled();
-  await page.getByTestId("manager-retry").click();
-  await expect(page.getByTestId("manager-turn-error")).toBeVisible();
+  await sendAndRefresh(page, request, backend, a, "tasks __fake_pm_garbage__", "failed");
+  // The composer-area turn error/retry controls were retired with the composer;
+  // the read-only history records the failed turn's state instead.
+  await expect(page.locator('[data-testid="manager-message"][data-role="owner"][data-status="failed"]')).toHaveCount(1);
 
-  await page.getByTestId("manager-composer").fill("__fake_pm_slow__ hello");
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-cancel")).toBeVisible();
+  // A slow turn is owned by the page's live cancel control.
+  const slowId = await arrangeTurn(request, backend, a, "__fake_pm_slow__ hello");
+  await page.reload();
+  await openManager(page, a);
+  await expect(page.getByTestId("manager-cancel")).toBeVisible({ timeout: 20_000 });
   await page.getByTestId("manager-cancel").click();
-  await expect(page.getByTestId("manager-turn-error")).toContainText("Request cancelled");
-  await send(page, "What is this project?");
+  await awaitTurn(request, backend, slowId, "cancelled");
+  await page.reload();
+  await openManager(page, a);
+  await expect(page.locator('[data-testid="manager-message"][data-role="owner"][data-status="cancelled"]')).toHaveCount(1);
+
+  await sendAndRefresh(page, request, backend, a, "What is this project?");
   await expect(page.getByTestId("manager-reply").last()).toContainText("Project Alpha.");
 
   await page.locator(`[data-testid="project-nav-item"][data-path="${b}"]`).click();
@@ -237,19 +287,17 @@ test("manager tab holds up in dark mode, reduced motion and a narrow window", as
   await page.emulateMedia({ reducedMotion: "reduce" });
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
+  await setUpAgent(page);
+  await sendAndRefresh(page, request, backend, dir, "What is this project?");
   const sidebar = page.getByRole("button", { name: "Collapse project sidebar" });
   if (await sidebar.count()) await sidebar.click();
   const taskPanel = page.getByRole("button", { name: "Collapse new task panel" });
   if (await taskPanel.count()) await taskPanel.click();
   await page.setViewportSize({ width: 390, height: 760 });
-  await expect(page.getByTestId("manager-composer")).toBeVisible();
+  await expect(page.getByTestId("manager-page")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
   const fits = await page.getByTestId("manager-page").evaluate((node) => node.scrollWidth <= node.clientWidth + 1);
   expect(fits).toBe(true);
-  // Keyboard: the composer is reachable and Cmd+Enter is the send shortcut.
-  await page.getByTestId("manager-consent").check();
-  await page.getByTestId("manager-composer").focus();
-  await page.keyboard.type("What is this project?");
-  await page.keyboard.press("Meta+Enter");
+  // The recorded reply is readable at a compact width.
   await expect(page.getByTestId("manager-reply").last()).toContainText("Project Narrow.");
 });

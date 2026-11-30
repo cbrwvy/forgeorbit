@@ -380,6 +380,12 @@ test.describe("cursor and fx skill discovery", () => {
     await openAllTasks(page);
     await page.getByText("e2e cursor skill composer", { exact: true }).first().click();
     const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer lives
+  // behind the header "Details" toggle.
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
     const textarea = panel.getByTestId("send-textarea");
     await expect(textarea).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await textarea.click();

@@ -117,7 +117,7 @@ test("management-only project: skip IDEA & PRD and the environment, then use the
   for (const [id, probe] of [
     ["manager", "manager-page"],
     ["knowledge", "knowledge-page"],
-    ["board", "new-task-project"],
+    ["board", "new-task-panel"],
     ["environment", "environment-page"],
   ] as const) {
     await clickProjectPage(page, id);
@@ -167,6 +167,7 @@ test("skip IDEA, keep PRD: the interview needs real input first and writes only 
   await expect(page.getByTestId("project-wizard")).toHaveCount(0);
   expect((await readdir(path.join(dir, "docs"))).sort()).toEqual(["PRD.md"]);
   expect(await readFile(path.join(dir, "docs", "PRD.md"), "utf8")).toContain("PRD");
+  await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-doc-prd")).toHaveAttribute("data-state", "exists");
   await expect(page.getByTestId("project-doc-idea")).toHaveAttribute("data-state", "missing");
 });

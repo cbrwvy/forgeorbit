@@ -100,19 +100,34 @@ export async function projectPage(page: Page, dir: string, surface: string) {
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await clickProjectPage(page, surface);
 }
-/** Sends one Owner message through the unified Head of PM dock — the only
- *  chat surface since FO-UX02-E merged the manager/portfolio composers into
- *  it. `manager` means the dock's project scope (the project the page is
- *  showing); `portfolio-manager` means the workspace-wide scope. The
- *  read-only history on the Manager / Portfolio Manager pages renders the
- *  same unified conversation. */
-export async function managerMessage(page: Page, kind: "manager" | "portfolio-manager", text: string) {
-  await page.getByTestId("head-pm-orb").click();
-  await expect(page.getByTestId("head-pm-panel")).toBeVisible();
-  if (kind === "portfolio-manager") await page.getByTestId("head-pm-scope").selectOption("workspace");
-  await page.getByTestId("head-pm-composer").fill(text);
-  await page.getByTestId("head-pm-send").click();
-  await expect(page.getByTestId("head-pm-busy")).toBeVisible();
-  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0);
-  await page.getByTestId("head-pm-close").click();
+/**
+ * Sends one Owner message to the historical project-manager or portfolio
+ * manager conversation. The unified Head dock is the only *composing*
+ * surface, but its scoped turns deliberately never feed the legacy
+ * manager/portfolio → per-project delegation path; scenarios whose subject IS
+ * that legacy conversation/attribution arrange it through the same documented
+ * core routes those retired composers used, then assert the current read-only
+ * Manager / Portfolio Manager history. Nothing is fabricated: the core records
+ * the turn and its head attribution exactly as it always has.
+ */
+export async function managerMessage(
+  request: APIRequestContext,
+  b: AcceptanceBackend,
+  projectPath: string,
+  kind: "manager" | "portfolio-manager",
+  text: string,
+  extra: Record<string, unknown> = {},
+) {
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const route = kind === "portfolio-manager" ? "/portfolio-manager/messages" : "/project-manager/messages";
+  const data = kind === "portfolio-manager" ? { text, ...extra } : { path: projectPath, text, ...extra };
+  const sent = await request.post(`${b.apiBase}${route}`, { headers, data });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  const turnRoute = kind === "portfolio-manager" ? `/portfolio-manager/turns/${turn.id}` : `/project-manager/turns/${turn.id}`;
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}${turnRoute}`, { headers });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
 }

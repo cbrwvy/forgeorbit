@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { E2E_BASE_URL } from "../playwright.config";
 import { REPO_ROOT, isolatedCoreEnv, seedIsolatedHarnessHomes, writeFxStubBin } from "./isolated-env";
-import { gotoApp } from "./helpers";
+import { gotoApp, openPortfolio } from "./helpers";
 
 /** FO-PRODUCT01: one company/project/worker/task/run chain, not independent page fixtures.
  * Local lifecycle permits an actual backend restart without modifying shared fixtures.
@@ -167,12 +167,32 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   const effective = await call<{ preview: EffectiveKnowledgePreview }>("get", `/knowledge/effective?projectPath=${encodeURIComponent(alpha)}`);
   expect(effective.preview.included.map(n => n.id).sort()).toEqual(notes.slice(0, 3).map(n => n.id).sort());
 
+  // Coordination stays visible in the unified dock (accurate project/cluster
+  // scope), but the legacy portfolio → project delegation is not produced by
+  // scoped dock turns: it is arranged through the same documented core route
+  // the retired portfolio composer used, then asserted on the read-only
+  // Portfolio Manager history.
   await page.getByTestId("head-pm-orb").click();
   await page.getByTestId("head-pm-scope").selectOption("workspace");
-  for (const name of ["Product Cluster A", "Product Cluster B", pms[0]!.employee.name, pms[1]!.employee.name])
+  await expect(page.getByTestId("head-pm-coordination")).toBeVisible({ timeout: 20_000 });
+  // The coordination summary lists clusters and their projects (manager
+  // identities are no longer rendered there since the unified Head).
+  for (const name of ["Product Cluster A", "Product Cluster B", "Product Alpha", "Product Beta"])
     await expect(page.getByTestId("head-pm-coordination")).toContainText(name);
-  await page.getByTestId("head-pm-composer").fill("Delegate to the manager of Product Alpha — prepare the next tasks");
-  await page.getByTestId("head-pm-send").click();
+  await page.keyboard.press("Escape");
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const sent = await request.post(`${b.apiBase}/portfolio-manager/messages`, {
+    headers,
+    data: { text: "Delegate to the manager of Product Alpha — prepare the next tasks" },
+  });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}/portfolio-manager/turns/${turn.id}`, { headers });
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+  await openPortfolio(page);
+  await page.getByTestId("portfolio-tab-manager").click();
   const delegation = page.getByTestId("portfolio-delegation");
   await expect(delegation).toHaveAttribute("data-status", "proposed", { timeout: 20_000 });
   expect((await portfolio()).delegations).toHaveLength(1);

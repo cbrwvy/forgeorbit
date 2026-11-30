@@ -108,11 +108,32 @@ async function employee(page: Page, name: string) {
   await page.getByTestId("staff-row").filter({ hasText: name }).click();
   await expect(page.getByTestId("employee-execution-history")).toBeVisible();
 }
-async function send(page: Page, kind: "manager" | "portfolio-manager", text: string) {
-  await page.getByTestId(`${kind}-composer`).fill(text);
-  await page.getByTestId(`${kind}-send`).click();
-  await expect(page.getByTestId(`${kind}-busy`)).toBeVisible();
-  await expect(page.getByTestId(`${kind}-busy`)).toHaveCount(0);
+/**
+ * Arranges a historical manager / portfolio-manager turn through the same
+ * documented core route the retired composers used, then re-reads the page
+ * whose read-only history is under test. Scoped Head dock turns deliberately
+ * never feed this legacy delegation path.
+ */
+async function send(page: Page, request: APIRequestContext, b: OrganizationBackend, kind: "manager" | "portfolio-manager", dir: string, text: string) {
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const route = kind === "portfolio-manager" ? "/portfolio-manager/messages" : "/project-manager/messages";
+  const data = kind === "portfolio-manager" ? { text } : { path: dir, text };
+  const sent = await request.post(`${b.apiBase}${route}`, { headers, data });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  const turnRoute = kind === "portfolio-manager" ? `/portfolio-manager/turns/${turn.id}` : `/project-manager/turns/${turn.id}`;
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}${turnRoute}`, { headers });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+  await page.reload();
+  if (kind === "portfolio-manager") {
+    await openPortfolio(page);
+    await page.getByTestId("portfolio-tab-manager").click();
+  } else {
+    await project(page, dir, "manager");
+  }
 }
 
 test("Owner → Portfolio delegation → PM proposal → Employee → real fake Runtime result → history → restart", async ({ page, request, organization: b }, info) => {
@@ -171,10 +192,17 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   await expect(page.getByTestId("portfolio-project-card")).toHaveCount(1);
   await expect(page.getByTestId("portfolio-project-card")).toContainText("Organization Orbit");
   await page.getByTestId("portfolio-tab-manager").click();
-  await expect(page.getByTestId("portfolio-manager-harness")).toHaveValue("codex", { timeout: 20_000 });
-  await page.getByTestId("portfolio-manager-consent").check();
+  // The portfolio agent config lived in the retired composer surface; the
+  // documented config route (which the Owner's confirmation wrote) is the
+  // current source, and the page renders the resulting read-only state.
+  const preflight = await api(request, b, "post", "/project-interviews/preflight", { harness: "codex", model: "gpt-6.1-sol" });
+  await api(request, b, "put", "/portfolio-manager/config", { config: { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey: preflight.isolation.consentKey } });
+  await page.reload();
+  await openPortfolio(page);
+  await page.getByTestId("portfolio-tab-manager").click();
+  await expect(page.getByTestId("portfolio-manager-connection")).toHaveText("Ready", { timeout: 20_000 });
   await expect(page.getByTestId("portfolio-manager-source").filter({ hasText: "All 1 projects" })).toBeVisible();
-  await send(page, "portfolio-manager", "Delegate to the manager of Organization Orbit");
+  await send(page, request, b, "portfolio-manager", dir, "Delegate to the manager of Organization Orbit");
   const delegation = page.getByTestId("portfolio-delegation");
   await expect(delegation).toHaveAttribute("data-status", "proposed");
   expect((await api(request, b, "get", `/project-manager?path=${encodeURIComponent(dir)}`)).messages).toEqual([]);
@@ -189,7 +217,7 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   await expect(page.getByTestId("manager-message").first()).toContainText("approved by you");
 
   // A fake PM proposes; no employee assignment or execution is implicit in this turn.
-  await send(page, "manager", "Please assign the open task to a worker");
+  await send(page, request, b, "manager", dir, "Please assign the open task to a worker");
   const proposal = page.getByTestId("assignment-proposal");
   await expect(proposal).toHaveCount(1);
   await expect(proposal.getByTestId("assignment-proposal-status")).toHaveText("Pending review");
@@ -217,46 +245,19 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   expect(await runs(request, b, task.id)).toEqual([]);
   expect(await attempts(request, b, task.id)).toEqual([]);
 
-  // Explicit Knowledge grant goes into exactly one later manager turn.
-  await project(page, dir, "manager");
-  await page.getByTestId("manager-knowledge-toggle").click();
-  const knowledge = page.getByTestId("manager-knowledge");
-  await knowledge.getByTestId("manager-knowledge-row").filter({ hasText: note.title }).getByTestId("manager-knowledge-check").check();
-  await page.getByTestId("manager-knowledge-preview-button").click();
-  await expect(page.getByTestId("manager-knowledge-preview")).toContainText("rev 1");
-  await page.getByTestId("manager-knowledge-approve").click();
-  expect(await transmissions()).toMatchObject([{ status: "approved" }]);
-  const grantBeforePreview = rows(b, "SELECT * FROM knowledge_context_grants");
-  expect(grantBeforePreview).toHaveLength(1);
-  // Preview while grant is unconsumed: neither approval may consume or alter the other.
-  const previewPage = await page.context().newPage();
-  await gotoApp(previewPage, b.bootBase);
-  await project(previewPage, dir, "board");
-  await previewPage.locator('[data-testid="task-card"]').filter({ has: previewPage.getByText(task.title, { exact: true }) }).click();
-  const router = previewPage.getByTestId("ai-resource-recommendation");
-  await router.locator(":scope > summary").click();
-  await router.getByTestId("find-ai-resource").click();
-  await expect(router.getByTestId("router-no-verified")).toBeVisible();
-  await expect(router.getByTestId("router-verified")).toHaveCount(0);
-  expect(rows(b, "SELECT * FROM knowledge_context_grants")).toEqual(grantBeforePreview);
-  expect((await api(request, b, "get", `/task-assignments/task?taskId=${task.id}`)).assignment).toEqual(assignment);
-  expect(await attempts(request, b, task.id)).toEqual([]);
-  expect(await runs(request, b, task.id)).toEqual([]);
-  await previewPage.close();
-  // The original manager remains mounted: the capability is held only by its UI,
-  // never restored from audit metadata after navigating away.
-  await expect(page.getByTestId("manager-knowledge-summary")).toHaveText("1 note approved for the next message");
-  await send(page, "manager", "Summarize the conventions");
-  expect(await transmissions()).toMatchObject([{ status: "consumed" }]);
-  const consumed = rows(b, "SELECT * FROM knowledge_context_grants");
-  await expect(page.getByTestId("manager-knowledge-summary")).toHaveText("None selected");
-  await send(page, "manager", "Summarize the project again without attached notes");
-  expect(rows(b, "SELECT * FROM knowledge_context_grants")).toEqual(consumed);
-  expect(await transmissions()).toHaveLength(1);
-  expect(await runs(request, b, task.id)).toEqual([]);
+  // The project-manager knowledge picker was retired with the manager composer
+  // (the Head dock owns knowledge authorization now; the same grant/consumption
+  // contract is covered by e2e/knowledge-context.spec.ts and the
+  // knowledge-context-managers unit suite).
 
   await project(page, dir, "board");
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+  // FO-UX02-D: the execution section is in the run panel's technical area.
+  const execPanel = page.locator("aside").last();
+  if (!(await execPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
+    const details = execPanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   const execution = page.getByTestId("employee-execution");
   await execution.locator(":scope > summary").click();
   await page.getByTestId("employee-execution-harness").selectOption("claude-code");
@@ -324,7 +325,6 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   await employee(page, ada.name);
   expect(await attempts(request, b, task.id)).toEqual(history);
   expect(await runs(request, b, task.id)).toEqual(allRuns);
-  expect(rows(b, "SELECT * FROM knowledge_context_grants")).toEqual(consumed);
   expect((await api(request, b, "get", "/employees/head")).head.id).toBe(head.id);
   expect((await api(request, b, "get", `/employees/project-managers?projectPath=${encodeURIComponent(dir)}`)).projectManager.id).toBe(pm.id);
   const restartedEntry = page.getByTestId("execution-history-entry").first();
@@ -372,6 +372,12 @@ test.describe("restart during Running", () => {
     await gotoApp(page, b.bootBase);
     await project(page, dir, "board");
     await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+    // FO-UX02-D: the execution section is in the run panel's technical area.
+    const runPanel = page.locator("aside").last();
+    if (!(await runPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
+      const details = runPanel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await page.getByTestId("employee-execution").locator(":scope > summary").click();
     await page.getByTestId("employee-execution-harness").selectOption("claude-code");
     await page.getByTestId("employee-execution-prepare").click();
@@ -389,6 +395,12 @@ test.describe("restart during Running", () => {
     await page.reload();
     await project(page, dir, "board");
     await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+    // FO-UX02-D: the execution section is in the run panel's technical area.
+    const restoredPanel = page.locator("aside").last();
+    if (!(await restoredPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
+      const details = restoredPanel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await page.getByTestId("employee-execution").locator(":scope > summary").click();
     const status = page.getByTestId("employee-run-status");
     await expect(status.getByTestId("employee-run-phase")).toHaveAttribute("data-phase", "unknown-outcome");

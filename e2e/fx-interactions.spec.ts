@@ -281,6 +281,9 @@ async function registerDataDirProject(backend: E2EBackend, name: string): Promis
  *  tooltip, same constant e2e/identifier-inputs.spec.ts pins), filters the
  *  search box down to the one distinctively-named row, and clicks it. */
 async function selectProject(form: Locator, projectName: string): Promise<void> {
+  // With a workdir already selected the basic form hides the project picker;
+  // it is always available in "Advanced".
+  await openNewTaskAdvanced(form);
   const trigger = form.getByTitle(
     "Pick the working directory the agent runs in. Add new ones with the folder picker at the bottom of the list.",
   );

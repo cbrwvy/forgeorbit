@@ -513,6 +513,12 @@ test.describe("task from a Git issue", () => {
     // Run panel shows the durable "View issue" affordance.
     await taskCard(page, cardTitle).click();
     const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer lives
+  // behind the header "Details" toggle.
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
     await expect(panel.locator("textarea")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expect(panel.getByTestId("view-issue")).toBeVisible();
 

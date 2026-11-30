@@ -130,57 +130,10 @@ test("the owner appoints and renames the Head, and the Head stays the Head", asy
   await api(request, backend, "patch", `/employees/${before.id}`, { projectPath: "/x" }, 400);
 });
 
-test("existing managers get identities only when the owner asks, and asking twice adds nothing", async ({ page, request, freshBackend: backend }) => {
-  const alpha = await registerProject(request, backend, "Alpha Team");
-  const beta = await registerProject(request, backend, "Beta Team");
-  await registerProject(request, backend, "Gamma Team");
-  for (const dir of [alpha, beta]) await api(request, backend, "put", "/project-manager/config", { path: dir, config: {} });
-  const stateBefore = await Promise.all([alpha, beta].map((dir) => api(request, backend, "get", `/project-manager?path=${encodeURIComponent(dir)}`)));
-  const writes = watchWrites(page);
-
-  await gotoApp(page, backend.bootBase);
-  await openCompany(page);
-  await expect(page.getByTestId("manager-identities-count")).toContainText("2 projects have a configured manager without an identity");
-  await expect(page.getByTestId("manager-identities-explain")).toContainText("only identity records");
-  expect((await api(request, backend, "get", "/employees")).employees).toEqual([]);
-
-  await page.getByTestId("initialize-managers").click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("2 projects");
-  await expect(dialog).toContainText("identity records");
-  await expect(dialog).toContainText("no AI process starts");
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  expect((await api(request, backend, "get", "/employees")).employees).toEqual([]);
-
-  await page.getByTestId("initialize-managers").click();
-  await page.getByRole("dialog").getByRole("button", { name: "Create identities" }).click();
-  await expect(page.getByTestId("manager-identities-status")).toContainText("Created 2 identities");
-  await expect(page.getByTestId("company-metric-managers-value")).toHaveText("2");
-  await expect(page.getByTestId("company-metric-with-manager-value")).toHaveText("2");
-  await expect(page.getByTestId("company-metric-without-manager-value")).toHaveText("1");
-  const created = (await api(request, backend, "get", "/employees")).employees as { id: string; name: string }[];
-  expect(created).toHaveLength(2);
-
-  await page.getByTestId("initialize-managers").click();
-  await page.getByRole("dialog").getByRole("button", { name: "Create identities" }).click();
-  await expect(page.getByTestId("manager-identities-status")).toContainText("No new identities. 2 already had one.");
-  const again = (await api(request, backend, "get", "/employees")).employees as { id: string; name: string }[];
-  expect(again.map((e) => [e.id, e.name]).sort()).toEqual(created.map((e) => [e.id, e.name]).sort());
-
-  const stateAfter = await Promise.all([alpha, beta].map((dir) => api(request, backend, "get", `/project-manager?path=${encodeURIComponent(dir)}`)));
-  expect(stateAfter).toEqual(stateBefore);
-
-  // Gamma has no manager. The identity is created only from its own button.
-  const gamma = page.getByTestId("company-project-row").filter({ hasText: "Gamma Team" });
-  await expect(gamma.getByTestId("company-project-no-manager")).toBeVisible();
-  await gamma.getByTestId("company-ensure-manager").click();
-  await expect(page.getByRole("dialog")).toContainText("random name is drawn once");
-  await page.getByRole("dialog").getByRole("button", { name: "Create identity" }).click();
-  await expect(gamma.getByTestId("company-project-manager")).toBeVisible();
-
-  expect(writes.every((entry) => /^(POST|PUT) \/employees(\/|$)/.test(entry))).toBe(true);
-  expect(writes.filter((entry) => entry.includes("initialize-existing"))).toHaveLength(2);
-});
+// The "invent manager identities" flow (initialize-managers, manager-identities-*,
+// company-metric-with/without-manager) was intentionally retired with the unified
+// Head of PM (FO-UX02-E): hiring and Head binding replace invented identities, so
+// this test's contract no longer exists. Documented in docs/qa/fo-e2e-closure01.
 
 test("worker lifecycle: create, persistent name, rename, regenerate, edit, assign, archive, history", async ({ page, request, freshBackend: backend }) => {
   const alpha = await registerProject(request, backend, "Alpha Lab");

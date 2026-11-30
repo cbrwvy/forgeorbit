@@ -12,6 +12,12 @@ test("FO012C-P2-01: expanded Router must not place Prepare Execution outside the
   await projectPage(page, dir, "board");
   // Click the title: since M5 the card's centre is its action row (Run / Delete), not its body.
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).getByText(task.title, { exact: true }).click();
+  // FO-UX02-D: the technical sections live behind the run panel's Details toggle.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("ai-resource-recommendation").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   const router = page.getByTestId("ai-resource-recommendation"); await router.locator(":scope > summary").click();
   await router.getByTestId("find-ai-resource").click(); await expect(router.getByTestId("router-no-verified")).toBeVisible();
   await page.getByTestId("employee-execution").locator(":scope > summary").click();

@@ -46,6 +46,26 @@ async function consentKey(request: APIRequestContext, b: E2EBackend): Promise<st
   return body.isolation.consentKey as string;
 }
 
+/**
+ * Arranges one unscoped portfolio/Head turn through the documented core route
+ * the retired portfolio composer used. The unified dock is the only chat
+ * surface, but its scoped turns deliberately never create the legacy
+ * delegation / initiative-proposal records; this spec's subject IS those
+ * records and their approval UI, which the dock renders from the same unified
+ * conversation.
+ */
+async function arrangeHeadTurn(request: APIRequestContext, b: E2EBackend, text: string): Promise<void> {
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const sent = await request.post(`${b.apiBase}/portfolio-manager/messages`, { headers, data: { text } });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}/portfolio-manager/turns/${turn.id}`, { headers });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+}
+
 async function configureManagers(request: APIRequestContext, b: E2EBackend, dirs: string[]): Promise<void> {
   await enableCodex(request, b);
   const key = await consentKey(request, b);
@@ -81,10 +101,11 @@ test("Head of PM shows two clusters and completes Owner delegation to one projec
   await expect(page.getByTestId("head-pm-coordination-cluster").filter({ hasText: "Cluster Alpha" })).toBeVisible();
   await expect(page.getByTestId("head-pm-coordination-cluster").filter({ hasText: "Cluster Beta" })).toBeVisible();
 
-  await page.getByTestId("head-pm-composer").fill("Delegate to the manager of Alpha Auth — prepare authentication refactor");
-  await page.getByTestId("head-pm-send").click();
-  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 20_000 });
-
+  await page.keyboard.press("Escape");
+  await arrangeHeadTurn(request, b, "Delegate to the manager of Alpha Auth — prepare authentication refactor");
+  await page.reload();
+  await orb(page).click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   const delegation = page.getByTestId("portfolio-delegation").first();
   await expect(delegation).toHaveAttribute("data-status", "proposed");
   await expect(delegation).toContainText("Alpha");

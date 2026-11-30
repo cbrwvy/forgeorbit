@@ -417,8 +417,21 @@ test("a batch from an approved proposal; batches stay inside their project", asy
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await page.getByTestId("manager-consent").check();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
-  await page.getByTestId("manager-composer").fill("Break user authentication into tasks");
-  await page.getByTestId("manager-send").click();
+  // The Manager page is read-only since the Head of PM unification; the turn
+  // is arranged through the documented core route the retired composer used.
+  const sentTurn = await request.post(`${backend.apiBase}/project-manager/messages`, {
+    headers: auth(backend),
+    data: { path: dir, text: "Break user authentication into tasks" },
+  });
+  expect(sentTurn.status(), await sentTurn.text()).toBe(202);
+  const turnId = ((await sentTurn.json()) as { turn: { id: string } }).turn.id;
+  await expect.poll(async () => {
+    const res = await request.get(`${backend.apiBase}/project-manager/turns/${turnId}`, { headers: auth(backend) });
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+  await page.reload();
+  await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
+  await page.getByTestId("project-page-manager").click();
   const proposal = page.getByTestId("manager-proposal");
   await expect(proposal).toHaveAttribute("data-status", "pending", { timeout: 20_000 });
   await expect(proposal.getByTestId("manager-proposal-batch")).toHaveCount(0);

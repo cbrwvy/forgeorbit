@@ -49,7 +49,6 @@ async function setUpAgent(page: Page): Promise<void> {
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await expect(page.getByTestId("manager-isolation")).toBeVisible();
   await expect(page.getByTestId("manager-connection")).toHaveText("Confirm the agent to start");
-  await expect(page.getByTestId("manager-send")).toBeDisabled();
   await page.getByTestId("manager-consent").check();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
 }
@@ -112,11 +111,19 @@ test("PM chat promotes backlog when owner grants intake on the message", async (
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
   await setUpAgent(page);
-  await page.getByTestId("manager-intake-grant").locator("input").check();
-  await page.getByTestId("manager-composer").fill(`${FAKE_PM_INTAKE_MARKER} please admit`);
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0, { timeout: 30_000 });
+  // The Manager page is read-only since the Head of PM unification; the Owner's
+  // intake grant and the anchored manager turn are the same documented core
+  // routes the retired composer called. The UI still owns the result surface.
+  const grantRes = await request.post(`${backend.apiBase}/project-manager/intake-grants`, { headers: auth(backend), data: { path: dir } });
+  expect(grantRes.ok(), await grantRes.text()).toBeTruthy();
+  const { grantId } = (await grantRes.json()) as { grantId: string };
+  const sent = await request.post(`${backend.apiBase}/project-manager/messages`, { headers: auth(backend), data: { path: dir, text: `${FAKE_PM_INTAKE_MARKER} please admit`, intakeGrantId: grantId } });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  await expect.poll(async () => {
+    const res = await request.get(`${backend.apiBase}/project-manager/turns/${turn.id}`, { headers: auth(backend) });
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
 
   const refreshed = await request.get(`${backend.apiBase}/tasks/${task.id}`, { headers: auth(backend) });
   expect((await refreshed.json()).column).toBe("inbox");

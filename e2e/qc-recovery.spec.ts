@@ -84,6 +84,13 @@ test("Owner approves one QC-only review of the existing implementation", async (
         autoReworkOnChanges: false,
         maxLaunches: 2,
         maxReworkIterations: 0,
+        // The production default is `true` (a bounded launch must run in a
+        // task-owned staging folder, never the project folder). These fixtures
+        // exercise the workflow's evidence/authorization gates in a plain
+        // synthetic project, so they name the documented queue-policy knob
+        // instead of pretending a staging workspace exists — the default itself
+        // is pinned by queue-gates.test.ts / pm-orchestrated-batch.test.ts.
+        requireTaskWorkspace: false,
       },
       perTask: {
         [taskB.id]: { implementerEmployeeId: devB, implementerHarnessId: profileB.harnessId, implementerModel: "gpt-6.1-sol", implementerMode: "auto", implementerEffort: "low" },
@@ -94,11 +101,25 @@ test("Owner approves one QC-only review of the existing implementation", async (
   expect(approved.ok(), await approved.text()).toBeTruthy();
   const started = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}/start`, { headers: auth(b), data: { path: workdir } });
   expect(started.ok(), await started.text()).toBeTruthy();
+  // The gated queue needs one explicit Owner Developer authorization per task
+  // (queue-gates contract; pinned by queue-gates.test.ts and
+  // claude-bounded-batch.test.ts). The batch itself starting never implies a
+  // task's Developer was authorized — that is the Owner's separate grant.
+  for (const taskId of [taskA.id, taskB.id]) {
+    const granted = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}/phase-grants`, {
+      headers: auth(b),
+      data: { path: workdir, taskId, phase: "developer" },
+    });
+    expect(granted.ok(), await granted.text()).toBeTruthy();
+  }
 
+  // State contract: the implementation settled and produced a result, so the
+  // task is in Review; the workflow's next Owner action (an observed test) is
+  // reported as the batch's wait reason, not by forcing the card into Blocked.
   await expect.poll(async () => {
     const task = await request.get(`${b.apiBase}/tasks/${taskA.id}`, { headers: auth(b) });
     return (await task.json()).column as string;
-  }, { timeout: 30_000 }).toBe("blocked");
+  }, { timeout: 30_000 }).toBe("review");
   const runsBefore = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
   const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string }[];
   expect(initialRuns.filter((run) => run.status === "succeeded" && !run.qcReviewId)).toHaveLength(1);
@@ -110,6 +131,12 @@ test("Owner approves one QC-only review of the existing implementation", async (
   await expect(cardA).toBeVisible();
   await expect(async () => {
     await cardA.getByRole("button", { name: "Task A", exact: true }).click({ timeout: 3_000 });
+    // FO-UX02-D: the QC panel lives in the run panel's technical area.
+    const panel = page.locator("aside").last();
+    if (!(await panel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(page.getByTestId("task-quality-control")).toBeVisible({ timeout: 3_000 });
   }).toPass({ timeout: 20_000 });
   await expect(page.getByTestId("qc-recovery-failure")).toBeVisible();
@@ -152,8 +179,10 @@ test("Owner approves one QC-only review of the existing implementation", async (
   const taskBRuns = await request.get(`${b.apiBase}/tasks/${taskB.id}/runs`, { headers: auth(b) });
   expect(await taskBRuns.json()).toEqual([]);
   const cardB = page.getByRole("group", { name: "Task B", exact: true });
-  await expect(cardB.getByRole("button", { name: "Run", exact: true })).toBeVisible();
-  await expect(cardA.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  // FO-UX02-E: a card exposes one stage-aware primary action; Task B is
+  // Ready and has not been started (asserted against its runs above).
+  await expect(cardB.getByTestId("task-card-primary")).toBeVisible();
+  await expect(cardA.getByTestId("task-card-primary")).toBeVisible();
   const taskARow = await request.get(`${b.apiBase}/tasks/${taskA.id}`, { headers: auth(b) });
   expect((await taskARow.json()).column).toBe("review");
   const batchRow = await request.get(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}?path=${encodeURIComponent(workdir)}`, { headers: auth(b) });

@@ -39,6 +39,26 @@ async function enableCodex(request: APIRequestContext, b: E2EBackend): Promise<v
   await request.patch(`${b.apiBase}/harnesses/codex`, { headers: auth(b), data: { enabled: true } });
 }
 
+/**
+ * Arranges one unscoped portfolio/Head turn through the documented core route
+ * the retired portfolio composer used. The unified dock is the only chat
+ * surface, but its scoped turns deliberately never create the legacy
+ * delegation / initiative-proposal records; this spec's subject IS those
+ * records and their approval UI, which the dock renders from the same unified
+ * conversation.
+ */
+async function arrangeHeadTurn(request: APIRequestContext, b: E2EBackend, text: string): Promise<void> {
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const sent = await request.post(`${b.apiBase}/portfolio-manager/messages`, { headers, data: { text } });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = (await sent.json()) as { turn: { id: string } };
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}/portfolio-manager/turns/${turn.id}`, { headers });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+}
+
 async function configureManagers(request: APIRequestContext, b: E2EBackend, dirs: string[]): Promise<void> {
   await enableCodex(request, b);
   const body = await api(request, b, "POST", "/project-interviews/preflight", { harness: "codex", model: "gpt-6.1-sol" });
@@ -69,11 +89,18 @@ test("Owner creates initiative, Head prepares two delegations, Owner approves bo
   await page.getByTestId("head-pm-scope").selectOption("workspace");
   await expect(page.getByTestId("head-pm-initiatives")).toBeVisible({ timeout: 10_000 });
 
-  await page.getByTestId("head-pm-initiative-create").click();
-  await page.getByTestId("head-pm-initiative-title").fill("Coordinate authentication");
-  await page.locator(`[data-testid="head-pm-initiative-project-pick"][data-path="${alpha}"]`).check();
-  await page.locator(`[data-testid="head-pm-initiative-project-pick"][data-path="${beta}"]`).check();
-  await page.getByTestId("head-pm-initiative-submit").click();
+  // The separate "create initiative" form was retired with the unified Head;
+  // the Head proposes the initiative from the Owner's request and the Owner
+  // approves it in the dock (same path as head-pm-initiative-chat).
+  await page.keyboard.press("Escape");
+  await arrangeHeadTurn(request, b, "Coordinate authentication improvements across Project Alpha and Project Beta. Assign preparation to their project managers.");
+  await page.reload();
+  await page.getByTestId("head-pm-orb").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
+  const initiativeProposal = page.getByTestId("head-pm-initiative-proposal");
+  await expect(initiativeProposal).toHaveAttribute("data-status", "proposed");
+  await initiativeProposal.getByTestId("head-pm-initiative-proposal-approve").click();
+  await expect(initiativeProposal).toHaveAttribute("data-status", "approved");
   await expect(page.getByTestId("head-pm-initiative-detail")).toBeVisible();
   await expect(page.getByTestId("head-pm-initiative-contribution")).toHaveCount(2);
 

@@ -197,9 +197,16 @@ test("assign, move, unassign, and navigation leave the project files alone", asy
   await page.getByTestId("cluster-open-portfolio").click();
   await expect(page.getByTestId("portfolio-dashboard")).toBeVisible();
   await expect(page.getByTestId("clusters-page")).toHaveCount(0);
+  // Since FO-PROVIDERS-SIMPLIFY01 "Accounts & Resources" opens Settings on its
+  // accounts section; the standalone accounts page is gone.
   await page.getByTestId("portfolio-dashboard").getByRole("button", { name: "Accounts & Resources", exact: true }).click();
-  await expect(page.getByTestId("accounts-dashboard")).toBeVisible();
-  await page.getByTestId("accounts-dashboard").getByRole("button", { name: "Open Portfolio", exact: true }).click();
+  const settings = page.getByRole("dialog");
+  await expect(settings.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
+  // The accounts section is a subsection of the providers page.
+  await expect(settings.getByTestId("settings-sub-accounts")).toBeVisible({ timeout: 20_000 });
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(page.getByTestId("portfolio-dashboard")).toBeVisible();
   await page.getByTestId("portfolio-tab-manager").click();
   await expect(page.getByRole("tabpanel", { name: "Head settings" })).toBeVisible();
   await page.getByTestId("portfolio-tab-overview").click();

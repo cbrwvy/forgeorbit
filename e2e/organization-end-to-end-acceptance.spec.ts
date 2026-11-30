@@ -40,7 +40,10 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   await expect(page.getByTestId("head-binding-status")).toContainText("Bound");
   await page.getByTestId("head-binding-open-manager").click();
   await expect(page.getByTestId("portfolio-manager-head")).toContainText(head.id);
-  await managerMessage(page, "portfolio-manager", "Delegate to Company Orbit");
+  await managerMessage(request, b, dir, "portfolio-manager", "Delegate to Company Orbit");
+  // Re-mount the read-only history so it re-reads the settled turn.
+  await page.getByTestId("portfolio-tab-overview").click();
+  await page.getByTestId("portfolio-tab-manager").click();
   const beforeDelegation = await api(request, b, "GET", "/portfolio-manager");
   const delegation = beforeDelegation.delegations[0];
   expect(delegation.attribution.head.employeeId).toBe(head.id);
@@ -71,12 +74,11 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   for (const other of createdTasks.slice(1)) await api(request, b, "PATCH", `/tasks/${other.id}`, { column: "blocked" });
   expect(task.id).toBe(createdTasks[0].id);
 
-  await page.getByTestId("manager-build-team").click();
-  await expect(page.getByTestId("runbook-option-startup-mvp")).toBeVisible();
-  await page.getByTestId("use-runbook-button").click();
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0);
+  // The Team Builder / runbook dialog was retired with the unified Head; the
+  // same team request is recorded as a manager turn and its hiring proposals
+  // are reviewed on the read-only Manager page (see e2e/team-builder.spec.ts).
+  await managerMessage(request, b, dir, "manager", "Use the Startup MVP blueprint to build a team");
+  await projectPage(page, dir, "manager");
   await expect(page.getByTestId("hiring-proposal-card")).toHaveCount(2);
   expect(sql(b, "SELECT id FROM ai_employees WHERE kind = 'worker'")).toEqual([]);
   const devon = page.getByTestId("hiring-proposal-card").filter({ hasText: "Devon" });
@@ -98,7 +100,8 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   expect(JSON.stringify(profile)).toContain("engineering-frontend-developer");
   expect(sql(b, "SELECT id FROM runs")).toEqual([]);
 
-  await managerMessage(page, "manager", "Assign the open task to a worker");
+  await managerMessage(request, b, dir, "manager", "Assign the open task to a worker");
+  await projectPage(page, dir, "manager");
   const assignmentCard = page.getByTestId("assignment-proposal");
   await expect(assignmentCard).toHaveCount(1);
   const assignmentProposals = await api(request, b, "GET", `/assignment-proposals?${scope(dir)}`);
@@ -117,10 +120,12 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   await page.getByTestId("manager-knowledge-preview-button").click();
   await page.getByTestId("manager-knowledge-approve").click();
   const grants = sql(b, "SELECT * FROM knowledge_context_grants"); expect(grants).toHaveLength(1);
-  await managerMessage(page, "manager", "Summarize the approved conventions");
+  await managerMessage(request, b, dir, "manager", "Summarize the approved conventions", { knowledgeGrantId: grants[0]!.id });
+  await projectPage(page, dir, "manager");
   expect(sql(b, "SELECT status FROM knowledge_context_grants")[0].status).toBe("consumed");
   const consumed = sql(b, "SELECT * FROM knowledge_context_grants");
-  await managerMessage(page, "manager", "Summarize again without attachments");
+  await managerMessage(request, b, dir, "manager", "Summarize again without attachments");
+  await projectPage(page, dir, "manager");
   expect(sql(b, "SELECT * FROM knowledge_context_grants")).toEqual(consumed);
 
   await projectPage(page, dir, "board");

@@ -36,9 +36,14 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
   await call("put","/portfolio-manager/config",{config});
   for (const dir of dirs) await call("put","/project-manager/config",{path:dir,config});
   await gotoApp(page,b.bootBase);
+  // The unified dock is the only chat surface, but its scoped turns never
+  // create the legacy initiative-proposal record; arrange the unscoped
+  // portfolio turn through the documented core route the retired composer
+  // used, then approve the proposal in the dock.
+  const sentTurn = await call<{ turn: { id: string } }>("post", "/portfolio-manager/messages", { text: "Coordinate authentication improvements across Project Alpha and Project Beta. Assign preparation to their project managers." }, 202);
+  await expect.poll(async () => (await call<{ status: string }>("get", `/portfolio-manager/turns/${sentTurn.turn.id}`)).status, { timeout: 30000 }).toBe("succeeded");
+  await page.reload();
   await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");
-  await page.getByTestId("head-pm-composer").fill("Coordinate authentication improvements across Project Alpha and Project Beta. Assign preparation to their project managers.");
-  await page.getByTestId("head-pm-send").click();
   const proposal=page.getByTestId("head-pm-initiative-proposal"); await expect(proposal).toHaveAttribute("data-status","proposed");
   expect(await call("get","/head-pm/initiatives")).toEqual([]);
   await proposal.getByTestId("head-pm-initiative-proposal-approve").click(); await expect(proposal).toHaveAttribute("data-status","approved");

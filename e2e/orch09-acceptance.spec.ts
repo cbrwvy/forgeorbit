@@ -143,11 +143,19 @@ async function setUpAgent(page: Page): Promise<void> {
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
 }
 
-async function send(page: Page, text: string): Promise<void> {
-  await page.getByTestId("manager-composer").fill(text);
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0);
+/**
+ * Arranges one historical project-manager turn through the same documented
+ * core route the retired composer used. The Manager page is read-only since
+ * the Head of PM unification; the turn's proposal/queue surfaces below are
+ * the current UI under test.
+ */
+async function send(ctx: Ctx, dir: string, text: string): Promise<void> {
+  const sent = await ok(ctx, "post", "/project-manager/messages", { path: dir, text });
+  const turnId = (sent.turn as { id: string }).id;
+  await expect.poll(async () => {
+    const turn = await ok(ctx, "get", `/project-manager/turns/${turnId}`);
+    return (turn as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
 }
 
 /** Counts every request that could run an agent. */
@@ -185,7 +193,10 @@ test.describe("end-to-end workflow", () => {
     await gotoApp(page, backend.bootBase);
     await openManager(page, dir);
     await setUpAgent(page);
-    await send(page, GOAL);
+    await send(ctx, dir, GOAL);
+    // The arranged turn is external to the page; re-read the read-only history.
+    await page.reload();
+    await openManager(page, dir);
     const proposal = page.getByTestId("manager-proposal");
     await expect(proposal).toBeVisible({ timeout: 20_000 });
     expect(((await ok(ctx, "get", "/tasks")) as any[]).filter((task) => task.workdir === dir)).toHaveLength(0);
@@ -241,7 +252,9 @@ test.describe("end-to-end workflow", () => {
     // executor options and approves; the other tasks are assigned by the Owner directly.
     const ada = await call(ctx, "post", "/employees", { name: "Ada", jobTitle: "API Architect", projectPath: dir }, 201);
     const bob = await call(ctx, "post", "/employees", { name: "Bob", jobTitle: "Backend Engineer", projectPath: dir }, 201);
-    await send(page, "Assign a worker to the first task");
+    await send(ctx, dir, "Assign a worker to the first task");
+    await page.reload();
+    await openManager(page, dir);
     const proposals = (await ok(ctx, "get", `/assignment-proposals?projectPath=${encodeURIComponent(dir)}`)).proposals as any[];
     const assignmentProposal = proposals.find((item) => item.status === "pending");
     expect(assignmentProposal, "the PM must propose an assignment").toBeTruthy();
