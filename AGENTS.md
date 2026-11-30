@@ -44,6 +44,13 @@ ForgeOrbit is a personal, single-developer macOS project developed directly in
   contract.
 - Official public releases, App Store distribution, Apple Developer Program,
   Developer ID, and notarization are not required for personal daily use.
+- An **explicitly Owner-authorized experimental public preview** may be built
+  and published without Apple Developer Program membership, Developer ID
+  signing, or notarization. Use `bun run build:preview`; it builds from a
+  shallow clone of the recorded clean revision and seals the bundle ad-hoc.
+  A preview is never the personal Owner-signed app, never a stable identity,
+  and never a claim of notarization. Publish only on direct Owner instruction;
+  never automate tagging, pushing, release creation, or package publication.
 - Use `bun run build:local` for an ad-hoc sealed, production-identity
   (`app.forgeorbit`) app on the existing dev channel with bundled views and
   updates disabled.
@@ -51,6 +58,10 @@ ForgeOrbit is a personal, single-developer macOS project developed directly in
   `ForgeOrbit Local Owner` certificate and local Owner Trust (pinned outside the
   repository). Keep the separate stable signing/notarization gates intact;
   personal builds must not consume stable identities or claim notarization.
+- Public preview artifacts must exclude personal signing material, Owner Trust
+  receipts, private keys, profile data, credentials, and personal paths. Owner
+  Trust capabilities must fail closed on an ad-hoc preview rather than
+  downgrade authorization.
 
 ## Build artifact hygiene and recovery retention
 

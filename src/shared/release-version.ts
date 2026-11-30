@@ -28,6 +28,9 @@ export interface BuildMetadata {
   builtAt: string;
   /** Personal, ad-hoc packaged app on the existing dev channel. */
   localBuild?: true;
+  /** Explicitly approved, ad-hoc public preview built from clean committed
+   *  source on the dev channel. Never a stable identity. */
+  previewBuild?: true;
 }
 
 // Release SemVer subset: numeric X.Y.Z, no leading zeros/prerelease/build
@@ -63,6 +66,8 @@ export function validateBuildMetadata(value: unknown): BuildMetadata {
     || !["macos", "linux", "win"].includes(m.platform) || !["arm64", "x64"].includes(m.arch)
     || typeof m.builtAt !== "string" || !Number.isFinite(Date.parse(m.builtAt))) throw new Error("Invalid ForgeOrbit build metadata");
   if (m.localBuild !== undefined && (m.localBuild !== true || m.channel !== "dev" || m.identifier !== "app.forgeorbit")) throw new Error("Local builds require production identity on the dev channel");
+  if (m.previewBuild !== undefined && (m.previewBuild !== true || m.channel !== "dev" || m.identifier !== "app.forgeorbit"
+    || m.sourceDirty || m.localBuild !== undefined)) throw new Error("Preview builds require clean committed source, production identity on the dev channel, and no personal local marker");
   if (m.channel === "stable" && (m.sourceDirty || m.identifier !== "app.forgeorbit")) throw new Error("Stable requires clean production source and identity");
   return m;
 }

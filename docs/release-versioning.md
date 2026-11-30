@@ -8,10 +8,13 @@ The product's AI-agent Pipelines are unrelated and remain supported.
 
 ## Personal macOS installation
 
-Owner's current distribution policy is personal use only: no official release,
-Apple Developer Program, Developer ID, notarization or GitHub publication is
-required. The existing stable pipeline below remains intact as a separate,
-unused option; it is not a personal installation gate.
+Owner's distribution policy is personal-first: Apple Developer Program, Developer
+ID, notarization and GitHub publication are not required for personal daily use.
+The existing stable pipeline below remains intact as a separate, unused option;
+it is not a personal installation gate. An explicitly Owner-authorized
+experimental public preview may also be published without those credentials;
+see [Public preview](#public-preview) below. That authorization is specific to
+each approved preview and does not create a general release pipeline.
 
 ```sh
 bun run build:local
@@ -32,6 +35,50 @@ the Owner identity. After you choose to sign, use the local Owner certificate
 described in [Owner signing setup](owner-signing-setup.md). That step is
 manual. It does not run as part of `build:local`, and it does not replace the
 installed app.
+
+## Public preview
+
+An experimental public preview is a separate, explicitly authorized artifact.
+It is **not** the personal Owner-signed app and **not** a stable release:
+
+- It is built from a shallow clone of the recorded clean committed revision.
+  `bun run build:preview` refuses dirty build inputs, excludes untracked and
+  modified working-tree files, and records `sourceDirty: false`. The build
+  rejects a preview whose provenance is dirty or whose revision differs from
+  the reviewed checkout.
+- It uses the existing **dev** channel, production identity `app.forgeorbit`,
+  SDK hash `dev`, bundled views, and `previewBuild: true`. It is sealed ad-hoc
+  by `scripts/local-app.ts`; it never consumes the `ForgeOrbit Local Owner`
+  certificate, a Developer ID, or notarization.
+- It is packaged from `build/preview/ForgeOrbit.app` into an archive that
+  preserves bundle structure and permissions, with detached provenance,
+  artifact manifest, and SHA-256 checksums. Extraction and signature
+  verification happen before publication.
+- It is published manually only on direct Owner instruction. Build scripts do
+  not create tags, push commits, create releases, upload assets, or publish
+  packages.
+- Owner Trust remains unavailable on the ad-hoc preview and must fail closed.
+  No personal signing material, Owner Trust receipt/key, profile, credential,
+  or personal path may be included.
+
+Public preview identity and tag conventions are separate from stable SemVer
+allocation. A tag such as `v1.0.3-preview.1` names the source revision and the
+preview sequence; the packaged product metadata remains the canonical
+`package.json` version/build (for example `1.0.3` / `4`). A preview tag never
+establishes a stable release identity, does not reserve a stable build counter a
+second time, and must not be reused for different bytes. If additional package
+permissions or a personal access token are required for a registry publication,
+stop and obtain explicit Owner action rather than weakening credentials or
+security settings.
+
+```sh
+bun run build:preview
+bun --no-env-file scripts/verify-provenance.ts build/preview/ForgeOrbit.app build/preview
+bun scripts/package-preview.ts --app build/preview/ForgeOrbit.app --tag v1.0.3-preview.1
+```
+
+The existing stable signing/notarization gates remain mandatory for the stable
+pipeline. A preview build cannot pass them, and must not be relabeled as stable.
 
 Opt-in **QA-identity** packaging (fake drivers, non-persistent WebKit, no
 production URL schemes) uses a separate baked runtime root:
@@ -93,7 +140,8 @@ For counter `b`, let `n=b-1`. CFBundleVersion is
 Thus counters 1, 4, 100, 101, 10001 map to `1.0.0`, `1.0.3`, `1.0.99`,
 `1.1.0`, `2.0.0`. VERSION01 initializes counter **4**, above the historical
 `1.0.2` plist build. Product `1.0.3` is the first prepared version under this
-policy; it has not been published.
+policy. Its experimental public preview is tagged `v1.0.3-preview.1`; that tag
+is not a stable publication and does not establish a stable release identity.
 
 A stable release identity is `(bundle identifier, platform, architecture,
 product version)`, associated with exactly one global build counter, source

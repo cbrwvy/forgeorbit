@@ -2,32 +2,48 @@
 
 <img src="src/assets/forgeorbit-icon.png" alt="ForgeOrbit" width="96" height="96" />
 
-# ForgeOrbit — Personal AI Company Operating System for macOS
+# ForgeOrbit
 
 **Your agents. One orbit.**
 
-A local-first macOS (Apple Silicon) desktop application and CLI built with [Electrobun](https://github.com/blackboardsh/electrobun), [Bun](https://bun.sh), and React for orchestrating AI coding agents across multiple projects.
+**A local-first AI company operating system and multi-agent orchestration workspace for macOS.**
 
-[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-111?style=flat-square&logo=apple&logoColor=white)](#building-from-source)
-[![License: MIT](https://img.shields.io/github/license/cbrwvy/forgeorbit?style=flat-square&color=blue)](./LICENSE)
+[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-111?style=flat-square&logo=apple&logoColor=white)](#supported-platform)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Built with Bun](https://img.shields.io/badge/built%20with-Bun-fbf0df?style=flat-square&logo=bun&logoColor=000)](https://bun.sh)
+[![Status: Experimental](https://img.shields.io/badge/status-experimental-orange?style=flat-square)](#experimental-status)
+
+[Overview](#overview) · [Features](#features) · [Providers](#ai-provider-compatibility) · [Download](#download-and-install) · [Quick start](#quick-start-from-source) · [Architecture](#architecture) · [Feature catalog](docs/FEATURES.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 </div>
 
 ---
 
-## Why ForgeOrbit?
+> [!WARNING]
+> **Experimental public preview.** ForgeOrbit is an actively developed, single-maintainer project. The first public preview is an **ad-hoc-signed, non-notarized macOS build** published for inspection and experimentation. It is not production software. Live provider execution, the complete end-to-end suite, and several Owner-protected capabilities remain unverified or unavailable. See [Experimental status](#experimental-status) and [Current limitations](#current-limitations).
 
-Coding agents are useful individually, but coordinating tasks, context, review and permissions across multiple repositories can be difficult. ForgeOrbit brings these activities together in a local-first workspace, using existing coding-agent CLIs rather than requiring a proprietary orchestration service.
+## Overview
 
-- **Coordinate:** plan and track work across projects with a shared task board and role-based agents.
-- **Verify:** inspect changes, run tests and use independent review before accepting work.
-- **Stay in control:** keep local profiles and project state on the Mac, with explicit approval boundaries and an emergency stop.
+Coding agents are useful one at a time. Coordinating them across repositories — with real task state, isolated workspaces, review gates, resource limits, and a human owner who stays in control — is the harder problem.
 
-> [!IMPORTANT]
-> **Project status:** ForgeOrbit is actively developed for the maintainer's personal use on macOS Apple Silicon. The MIT-licensed source is available for inspection, experimentation and local builds. External adoption and broad platform compatibility have not been established. There are no official public installers, signed or notarized public releases, automatic updates or commercial support guarantees.
+ForgeOrbit is a local-first desktop application and CLI that treats a collection of AI coding agents as a small software company:
 
-[Quick start](#building-from-source) · [AI providers](#ai-providers) · [Claude Code integration](#claude-code-integration) · [Architecture](#architecture--documentation) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Development notes](CHANGELOG.md)
+- **Plan at the company level.** A Head of PM works across a workspace of clusters and projects, drafts initiatives, decomposes work, and proposes board actions for Owner approval.
+- **Execute on a real board.** Tasks move through Backlog, Inbox, Ready, Running, Blocked, Review, and Done. Each run gets its own git worktree, transcript, follow-ups, and evidence.
+- **Orchestrate, don't just chat.** Visual Agent Pipelines, execution plans, urgency-aware scheduling, recurring tasks, and dependency gates turn individual prompts into repeatable workflows.
+- **Keep the Owner in charge.** Independent quality control, explicit acceptance, Emergency Stop, scoped permissions, Owner Trust, and fail-closed authorization boundaries are part of the design — not an afterthought.
+- **Stay local.** Project state, run history, the knowledge index, credentials references, and the orchestration engine live on the Mac. ForgeOrbit does not require a hosted orchestration service.
+
+ForgeOrbit is built with [Electrobun](https://github.com/blackboardsh/electrobun), [Bun](https://bun.sh), React, SQLite, tmux, and git worktrees. It is a fork of the MIT-licensed [Agetor](https://github.com/alamops/agetor) project.
+
+### What this preview is — and is not
+
+| It is | It is not |
+| --- | --- |
+| A working local-first orchestration workspace you can build and inspect | A signed, notarized, production-ready macOS release |
+| A public preview of the AI Company OS concept | A promise of live multi-provider execution on every machine |
+| Ad-hoc signed so the bundle can be verified and run | Developer ID signed, notarized, or App Store distributed |
+| Explicitly experimental, with limitations documented | Covered by commercial support, SLAs, or automatic updates |
 
 ## Screenshots
 
@@ -39,111 +55,180 @@ Coding agents are useful individually, but coordinating tasks, context, review a
 
 ![ForgeOrbit project board with Backlog, Inbox, Ready, Running, Blocked, Review and Done columns, assigned agents, priorities and execution status](docs/screenshots/kanban.png)
 
-The dark-mode views use sample projects, tasks and agent profiles. [Agent profiles](docs/screenshots/agents.png) · [Provider settings](docs/screenshots/providers.png) · [Pipeline editor](docs/screenshots/pipelines.png) · [Execution plans](docs/screenshots/execution-plans.png)
+The dark-mode views use synthetic sample projects, tasks, and agent profiles. More surfaces: [Agent profiles](docs/screenshots/agents.png) · [Provider settings](docs/screenshots/providers.png) · [Pipeline editor](docs/screenshots/pipelines.png) · [Execution plans](docs/screenshots/execution-plans.png).
 
-## Core Capabilities
+## Features
 
-### Company & Autonomous Delivery
-- **AI company management** — organize workspaces, projects, roles, policies, and reusable agent teams inside one local-first control plane.
-- **Head of PM** — portfolio-level planning, initiative decomposition, cross-project prioritization, and escalation to the Owner.
-- **Project teams** — role-based specialists from a vendored catalog, with project scopes and task assignments.
-- **Autonomous software development** — isolated per-task `git worktree` execution, live structured transcripts, follow-ups, slash/file autocomplete, and visual Agent Pipelines.
-- **Independent code review** — separate QC / reviewer passes with diff inspection, evidence checks, and explicit Owner acceptance (`Done` remains a manual Owner action).
-- **Project verification** — record test commands and inspect their results before review handoff.
+ForgeOrbit is organized as an operating system for an AI-assisted software company, with a deliberate separation between **what is implemented**, **what is experimental**, **what is restricted**, and **what is planned**. The detailed, subsystem-by-subsystem catalog with limitations and provider restrictions is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
-### Planning, Board & Execution Control
-- **Kanban** — dedicated Backlog, Inbox, Ready, Running, Blocked, Review and Done columns with live run panels and built-in terminals.
-- **Task urgency** — five levels from Minimal to Critical, with persistent ordering within each level.
-- **Drag-and-drop ordering** — manual board ranking persisted across sessions.
-- **Smart execution queue** — dependency-aware dispatch respecting urgency, board order, and concurrency limits.
-- **UTC task scheduling** — schedule tasks for future UTC availability with local-time preview.
-- **Recurring tasks** — configurable recurrence schedules with overlap prevention, missed-occurrence policies, and manual-first submission defaults.
-- **Multi-project orchestration** — manage multiple repositories, project clusters, and environment profiles from a single app.
+| Feature group | What it does | Status |
+| --- | --- | --- |
+| **AI Company OS** | Workspace → clusters → projects → specialist employees, with roles, teams, policies, activity journal, and a vendored role catalog. | Implemented |
+| **Head of PM** | One portfolio-level AI manager for scoped conversation, initiative decomposition, cross-project prioritization, and digest-bound board proposals that require Owner approval. | Experimental |
+| **Multi-agent orchestration** | Per-task git worktrees, resumable harness sessions, live transcripts, follow-ups, background subagents, and cancellation. | Implemented |
+| **Intelligent Kanban** | Backlog/Inbox/Ready/Running/Blocked/Review/Done, five urgency levels, persistent ordering, dependency-aware smart queue, WIP and concurrency gates. | Implemented |
+| **Autonomous development** | Mission scheduling, supervised/autonomous/full-autonomy policies, assigned employees, independent QC, bounded rework, and recovery. | Restricted |
+| **Visual Agent Pipelines** | A React Flow editor with typed steps, joins, retries, checkpoints, per-step prompts, and run snapshots. | Implemented |
+| **Execution plans and scheduling** | Project execution plans, dependency stages, UTC task scheduling, recurring tasks with overlap prevention, and execution batches. | Implemented |
+| **Multi-provider integration** | Discovery of locally installed CLIs, account binding, model catalogs, CLI version floors, and provider-specific adapters. | Implemented discovery; Restricted execution |
+| **Smart Model Router** | Deterministic, explainable routing over capability, permissions, quota, cost, latency, and history evidence — advisory only, never an execution grant. | Experimental |
+| **Brain and semantic knowledge retrieval** | Local multilingual embeddings, project/company memory scopes, knowledge inheritance, lexical fallback, and source-aware retrieval. | Implemented |
+| **Evidence-based self-improvement** | Versioned instruction and skill proposals derived from recorded evidence, evaluated against frozen fixtures, activated only inside policy. **Not neural-network training.** | Experimental |
+| **AI-assisted project planning** | Project creation interview, IDEA/PRD drafting, plan proposals, task decomposition, and estimates that preserve unknowns. | Experimental |
+| **Git and GitHub integration** | GitHub/GitLab/Bitbucket detection, PR and issue inspection, worktree branches, diffs, commit/push, PR creation, conflict resolution, and multi-identity tokens. | Implemented |
+| **Computer Use** | Guarded Playwright browser automation and macOS Accessibility automation with explicit, per-turn grants and visible limits. | Restricted |
+| **Independent quality control** | A separate reviewer pass, evidence checks, QC PASS/CHANGES_REQUESTED/BLOCKED outcomes, and Owner-only Done acceptance. | Implemented |
+| **Resource analytics** | Token, run, cost, quota, forecast, and task-level views over recorded evidence; unknown values remain Unknown. | Implemented |
+| **Owner Trust** | Secure Enclave + LocalAuthentication proof architecture pinned to a local signing identity for high-trust actions. | Restricted |
+| **Emergency Stop** | Immediate stop and dispatch pause across active runs, with a recorded recovery journal. | Implemented |
+| **Backup and recovery** | Portable profile snapshot export, preview, integrity verification, restore, and project relinking. Credentials are excluded. | Implemented |
+| **Local-first architecture** | Local SQLite, loopback HTTP API, local process orchestration, and no hosted control plane. | Implemented |
+| **CLI and local API** | `forgeorbit`/`agetor` CLI, background core discovery, JSON output, and a token-gated loopback API. | Implemented |
 
-### Providers, Knowledge & Observability
-- **Multiple AI providers** — discover local CLIs, choose a harness and model, and see provider-specific account and execution status.
-- **AI service status indicators** — compact top-bar service badges for connected providers with traffic-light quota/availability status and click-to-inspect details.
-- **Brain and knowledge management** — local project knowledge indexing, memory scopes, and contextual retrieval.
-- **Analytics** — local token, run, cost, quota, and forecast views derived from recorded sessions.
-- **Computer workflows** — guarded browser (Playwright Chromium) and macOS Accessibility automation with single-turn Owner grants.
+### What “experimental” and “restricted” mean here
 
-### Safety, Governance & Recovery
-- **Owner Trust** — macOS Secure Enclave & LocalAuthentication proof architecture for high-trust local actions, pinned to a local signing identity (see [`docs/architecture/owner-trust.md`](./docs/architecture/owner-trust.md) and [`docs/owner-signing-setup.md`](./docs/owner-signing-setup.md)).
-- **Emergency Stop** — immediate stop control to halt active runs and pause dispatch.
-- **Backup and restore** — portable profile snapshot export, preview, integrity verification, and project relinking (credentials excluded).
+- **Implemented** — the subsystem exists, has automated coverage, and is exercised by the app or CLI. Provider-dependent behavior may still be restricted.
+- **Experimental** — usable for inspection and controlled testing, but the workflow, evidence model, or user experience may change; not recommended for unattended production work.
+- **Restricted** — implemented behind an authorization, platform, provider, or signing boundary that is intentionally closed in this preview. It fails closed rather than pretending to be available.
+- **Planned** — documented as a direction, not shipped. See the [roadmap](#roadmap).
 
----
+## How it fits together
 
-## AI providers
+```mermaid
+flowchart TD
+    Owner["Owner"] --> Head["Head of PM"]
+    Head --> Clusters["Clusters & Projects"]
+    Clusters --> Board["Intelligent Kanban"]
+    Board --> Queue["Urgency, dependencies & scheduling"]
+    Queue --> Worktree["Isolated git worktree"]
+    Worktree --> Harness["CLI harness adapter"]
+    Harness --> Providers["Claude Code · Codex · Gemini · Cursor · Antigravity · fx · custom"]
+    Providers --> Transcript["Live transcript & evidence"]
+    Transcript --> QC["Independent QC review"]
+    QC -->|"CHANGES_REQUESTED"| Board
+    QC -->|"PASS"| Review["Owner review"]
+    Review -->|"Owner accepts"| Done["Done"]
 
-ForgeOrbit uses locally installed tools and their existing logins. Availability, account registration, model entitlement, quota and permission to launch are separate checks.
+    Brain["Brain & knowledge retrieval"] -.-> Head
+    Brain -.-> Harness
+    Router["Smart Model Router"] -.-> Queue
+    Trust["Owner Trust & permissions"] -.-> Harness
+    Stop["Emergency Stop"] -.-> Queue
+    Stop -.-> Harness
+    Backup["Backup & recovery"] -.-> Board
+```
 
-| Tool | Implemented integration |
-| --- | --- |
-| Claude Code (`claude`) | Interactive tmux sessions, task transcripts and follow-ups. A managed launch requires the applicable account and Owner approval. |
-| OpenAI Codex (`codex`) | Structured turns with thread resume, model selection and account-directory binding. Enable the environment before first use. |
-| Google Antigravity (`agy`) | CLI discovery, local auth detection and a manual harness/model flow. |
-| Gemini CLI (`gemini`) | CLI discovery and a structured, tmux-backed turn adapter. |
-| fx (`fx`) | Agent Client Protocol adapter and Gateway model discovery. The Gateway account represents the routing service. |
-| Cursor (`cursor-agent`) | Manual task adapter with structured output. Isolated autonomous execution is blocked by the macOS sandbox conflict. |
-| DeepSeek DSH | Installed-CLI detection plus an optional custom manual harness. The installed CLI's `headless` profile needs a DeepSeek API key; autonomous provider-runtime execution remains blocked. |
-| Custom CLI | Configurable executable, arguments and prompt delivery for manual runs or captured output. |
+The browser webview and the CLI both talk to the same Bun core over a per-launch bearer-token loopback API. The core owns SQLite, provider processes, git worktrees, and server-sent run events. A successful run is **not** the same as an accepted task: review and Owner acceptance are separate states.
 
-Managed mission execution has narrower eligibility than the manual task interface. The runtime contract describes the recorded and authorized paths and their account boundaries. [Provider runtime](docs/architecture/provider-runtime.md)
+## AI provider compatibility
 
-### Claude Code integration
+ForgeOrbit uses locally installed CLIs and their existing sign-ins. It does not bundle provider credentials. **Detection, authentication, model entitlement, quota, permission to launch, and a completed inference are separate facts** — a discovered CLI is not proof that unattended execution will work.
 
-1. Install Claude Code and sign in through its official CLI. In Terminal, run `claude --version` and `claude auth status` to check the executable and current login. [Claude Code setup](https://code.claude.com/docs/en/setup)
-2. In ForgeOrbit, open **Settings → AI providers and accounts** and check the Claude Code connection and account. Use the intended registered profile when prompted. [Personal configuration](docs/personal-configuration.md)
-3. Create a task in a project, select Claude Code and an available model, and review the permission mode and any Owner approval before starting. Open the task to follow its transcript or stop the current turn.
+| Tool | Discovery and configuration | Execution in this preview |
+| --- | --- | --- |
+| **Claude Code** (`claude`) | Interactive tmux sessions, model/mode pickers, transcripts, follow-ups, subagent streams, slash/file references. | Manual tasks supported; managed mission execution remains behind Owner authorization and is **not verified live** in this preview. |
+| **OpenAI Codex** (`codex`) | Structured turns, thread resume, model selection, `CODEX_HOME` binding, CLI version floors. | Adapter implemented; live provider execution unverified. Enable the environment before first use. |
+| **Gemini CLI** (`gemini`) | Discovery, model catalog, and a structured tmux-backed turn adapter. | Adapter implemented; live provider execution unverified. |
+| **Antigravity** (`agy`) | CLI discovery, local auth detection, manual harness/model flow, onboarding-state recognition. | Manual flow only; live execution unverified. |
+| **fx** (`fx`) | Agent Client Protocol adapter, Gateway model discovery, rate-limit recovery. | Adapter implemented; live execution unverified. |
+| **Cursor** (`cursor-agent`) | Manual task adapter with structured output and mode controls. | Isolated autonomous execution is blocked by the macOS sandbox conflict. Manual tasks remain subject to Cursor's own permissions and any `--force`/sandbox-disabled mode you select. |
+| **DeepSeek DSH** | Installed-CLI detection and an optional custom manual harness. | **Detection is read-only and does not imply runnable agent execution.** Autonomous execution remains blocked; the installed CLI's headless profile needs a DeepSeek API key. |
+| **Custom CLI** | Configurable executable, arguments, prompt delivery, and captured output. | Manual runs or captured output; behavior depends on the command you configure. |
 
-Claude Code follows its own model entitlements, permission prompts and usage limits. A separate `CLAUDE_CONFIG_DIR` can select a configuration, while HOME and macOS Keychain access remain shared. Missing quota is shown as Unknown. [Owner Trust](docs/architecture/owner-trust.md)
+The runtime contract and exact provider boundaries are documented in [Provider runtime](docs/architecture/provider-runtime.md).
 
-## Known Limitations & Unverified Boundaries
+## Download and install
 
-ForgeOrbit is deliberately conservative about safety claims:
+### Public preview
 
-- **macOS Apple Silicon only.** Other platforms are not built or tested.
-- **Provider execution varies by CLI.** Detecting a provider or credential on disk does not guarantee unattended execution support. In particular, **DeepSeek detection is read-only / informational and does not imply runnable DeepSeek agent execution**.
-- **Remote deployment execution is blocked by default.** Staging deployment workflows support configurable external staging preflight/dry-run adapters and review-only manual handoff packets, while real remote deployment execution remains intentionally fail-closed (see [`docs/FO-DEPLOY04-trusted-owner-authorization.md`](./docs/FO-DEPLOY04-trusted-owner-authorization.md)).
-- **Local profile and disabled updates.** Project and run state are stored on the Mac. Configured AI tools can send prompts and task material to their services. Personal builds have automatic updates disabled.
+The first experimental public preview is published from the repository's **Releases** page:
 
----
+- **Releases:** <https://github.com/cbrwvy/forgeorbit/releases>
+- **Asset:** `ForgeOrbit-1.0.3-preview.1-macos-arm64.zip`
+- **Checksums:** `SHA256SUMS.txt`
+- **Provenance:** `BUILD-PROVENANCE.txt`, `forgeorbit-provenance.json`, and `forgeorbit-artifact-manifest.json`
 
-## Building from Source
+The release page is the authoritative location. Exact release and package links are added here only after a verified publication.
+
+### Supported platform
+
+- macOS on Apple Silicon (`arm64`).
+- The bundle's minimum deployment target is macOS 14.0. It is built and validated on the maintainer's Apple Silicon Mac running macOS 27.2.1; a minimum deployment target is **not** macOS 14 testing.
+- Other platforms are not built or tested.
+- At least one supported AI CLI is optional for exploring the UI; live execution depends on the provider.
+
+### Install
+
+1. Download `ForgeOrbit-1.0.3-preview.1-macos-arm64.zip` from the release.
+2. Verify the archive before opening it:
+
+   ```bash
+   shasum -a 256 -c SHA256SUMS.txt
+   ```
+
+3. Extract the ZIP and move `ForgeOrbit.app` to a location you control (for example, `~/Applications`).
+4. Open the app. On first launch, choose or create a local profile.
+
+### Signing, Gatekeeper, and notarization
+
+This preview is **ad-hoc signed**. It has no Apple Developer ID signature and is **not notarized**. The SHA-256 checksums and provenance let you verify the downloaded bytes, but they do not establish an Apple-verified publisher.
+
+macOS may therefore show a Gatekeeper warning such as *“ForgeOrbit cannot be opened because the developer cannot be verified.”* The supported way to open a specific app you have independently verified is:
+
+1. Try to open ForgeOrbit once.
+2. Open **System Settings → Privacy & Security**.
+3. In the Security section, click **Open Anyway** for ForgeOrbit and confirm.
+
+Do **not** disable Gatekeeper, System Integrity Protection, or TCC globally, and do not remove quarantine attributes from unrelated software. Never bypass a warning for a build whose checksum and provenance you have not verified.
+
+### Owner Trust in this preview
+
+Owner Trust requires a build signed by the Owner's pinned local certificate and a Secure Enclave–backed authentication. The public preview is ad-hoc signed, so it is classified as an **unestablished** application identity. High-trust capabilities that depend on Owner Trust **fail closed**: they do not silently downgrade to a bearer token, an `approved: true` field, or a model-generated statement. This is intentional. The app remains usable for local exploration, board management, and non-privileged workflows.
+
+## Quick start from source
 
 ### Prerequisites
-- macOS on Apple Silicon (`arm64`)
-- [Bun](https://bun.sh) ≥ 1.3.5
-- Git, Xcode Command Line Tools (`swiftc` / `clang`), and `tmux`
-- At least one supported AI CLI installed and logged in locally (optional for offline UI exploration)
 
-### Clone & Install
+- macOS on Apple Silicon (`arm64`).
+- [Bun](https://bun.sh) ≥ 1.3.5.
+- Git and Xcode Command Line Tools (`swiftc` / `clang`).
+- `tmux` (a portable copy is prepared during the build).
+- Optional: at least one supported AI CLI installed and signed in locally.
+
+### Clone and install
+
 ```bash
 git clone https://github.com/cbrwvy/forgeorbit.git
 cd forgeorbit
 bun install --frozen-lockfile
 ```
 
-### Run Locally (Development Mode)
+### Run the development webview
 
-Open the development webview in a browser using the local headless core. Use the URL printed by the script.
 ```bash
 scripts/dev-headless.sh start
+# The script prints the local URL.
 # When finished:
 scripts/dev-headless.sh stop
 ```
-Development mode uses a separate data directory (`~/.agetor-dev`) and API port (`4318`). Use synthetic projects for testing. [Local validation workflow](CONTRIBUTING.md)
 
-### Verify Types, i18n & Tests
+Development mode uses a separate data directory (`~/.agetor-dev`) and API port (`4318`). Use synthetic projects and test tasks. See [Contributing](CONTRIBUTING.md).
+
+### Verify types, copy, and tests
+
 ```bash
 bun run typecheck
 bun scripts/audit-i18n.ts
-bun test --isolate
+bun run test:smoke        # fast security/data-integrity sanity tier
+bun run test:core         # feature tier
 ```
 
-### Build a Local macOS App Bundle (Unsigned / Ad-hoc)
-On the first build, initialize the pinned Electrobun CLI, install the Playwright browser, and cache the Brain embedding model. The local builder prepares the pinned vendor helpers in an isolated build directory.
+The full suite is intentionally expensive and is not required for every change. The risk-based tiers and their measured budgets are documented in [docs/testing-tiers.md](docs/testing-tiers.md).
+
+### Build a local app bundle
+
+For a personal, ad-hoc-signed development build:
+
 ```bash
 ./node_modules/.bin/electrobun --version
 bunx playwright install chromium
@@ -151,36 +236,99 @@ bun -e 'import { pipeline } from "@xenova/transformers"; await pipeline("feature
 bun run build:local
 bun --no-env-file scripts/verify-provenance.ts build/local/ForgeOrbit.app build/local
 ```
-The output is an ad-hoc sealed `build/local/ForgeOrbit.app` with bundled views, the `app.forgeorbit` identity, disabled updates and detached manifest and provenance receipts. Personal installation uses the separate Owner signing and recovery procedure. [Build contract](docs/release-versioning.md) · [Update and rollback checklist](docs/personal-update-checklist.md)
 
----
+For an explicitly approved **clean-source public preview** build (ad-hoc signed, `sourceDirty: false`):
 
-## Architecture & Documentation
+```bash
+bun run build:preview
+bun --no-env-file scripts/verify-provenance.ts build/preview/ForgeOrbit.app build/preview
+```
 
-An Electrobun native webview hosts the React frontend in `src/mainview/`. The Bun process in `src/bun/` owns SQLite, the loopback HTTP API, provider processes and server-sent run events. The CLI in `src/cli/` talks to the same core. Shared types and contracts live in `src/shared/`.
+`build:preview` clones the committed revision into a temporary capsule, copies only gitignored build prerequisites, and refuses to build from dirty build inputs. Personal installation and Owner signing remain separate. See [Release versioning](docs/release-versioning.md).
 
-- [`CLAUDE.md`](./CLAUDE.md) — detailed architecture, process model (`src/bun/`, `src/mainview/`, `src/shared/`, `src/cli/`), SQLite migrations, and engineering invariants.
-- [`docs/architecture/`](./docs/architecture) — subsystem design specifications (Owner Trust, activity journal, quota sources, catalog integration, i18n).
-- [`docs/plans/`](./docs/plans) — feature design notes.
-- [`docs/release-versioning.md`](./docs/release-versioning.md) — local build, versioning, and provenance contract.
+## Architecture
 
----
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Electrobun native webview                                    │
+│ React + Tailwind + dnd-kit + React Flow + xterm.js           │
+└───────────────────────────────┬──────────────────────────────┘
+                                │ loopback HTTP + SSE + bearer token
+┌───────────────────────────────▼──────────────────────────────┐
+│ Bun main process                                             │
+│ SQLite · orchestrator · provider adapters · git worktrees    │
+│ pipelines · scheduler · Brain index · local API              │
+└───────────────────────────────┬──────────────────────────────┘
+                                │ child processes / tmux
+┌───────────────────────────────▼──────────────────────────────┐
+│ Claude Code · Codex · Gemini · Antigravity · Cursor · fx ·   │
+│ custom CLI harnesses                                          │
+└──────────────────────────────────────────────────────────────┘
+```
 
-## Development and feedback
+- `src/bun/` — Electrobun main process: SQLite store, orchestration, provider adapters, pipelines, scheduler, local API, security boundaries.
+- `src/mainview/` — React webview: board, run panel, pipelines, Head of PM, analytics, settings.
+- `src/shared/` — process-neutral contracts and pure logic used by both sides.
+- `src/cli/` — `forgeorbit` and backward-compatible `agetor` commands, including a headless core mode.
+- `docs/` — subsystem architecture, plans, testing tiers, release contract, and the [feature catalog](docs/FEATURES.md).
 
-This repository follows a local-only build and verification workflow. GitHub Actions are not required or configured as part of the project policy. Build and test commands above are instructions, not a claim that every environment or current commit has passed validation.
+More detail: [CLAUDE.md](./CLAUDE.md) (engineering invariants and process model), [docs/architecture/](./docs/architecture), [docs/release-versioning.md](docs/release-versioning.md).
 
-Current development priorities are provider-specific readiness and quota evidence, the project planning workflow, and repeatable personal updates with profile recovery. The [product vision](docs/PRODUCT_VISION.md) records longer-term goals.
+## Experimental status
 
-- [Contributing and local checks](CONTRIBUTING.md)
-- [Security and responsible reporting](SECURITY.md)
-- [Development notes](CHANGELOG.md)
-- [Local release and recovery contract](docs/release-versioning.md)
+This is the **first experimental public preview** of ForgeOrbit. The Owner has explicitly authorized this specific public binary distribution without Apple Developer Program membership, Developer ID signing, or notarization. That authorization applies to this preview and does not turn ForgeOrbit into a generally available product.
 
-## Acknowledgements & License
+What has been verified for this preview is recorded in the release notes and its build provenance: a clean committed source revision, ad-hoc bundle sealing, archive integrity, checksum verification, fresh synthetic-profile startup and persistence, truthful provider discovery, and fail-closed authorization boundaries. What has **not** been verified is equally important:
 
-- **Origin:** ForgeOrbit is based on the open-source [Agetor](https://github.com/alamops/agetor) project originally created by [Alamo Saravali](https://github.com/alamops) under the MIT License.
-- **Vendored Role Catalog:** `resources/agent-catalog/agency-agents/` is vendored from [msitarzewski/agency-agents](https://github.com/msitarzewski/agency-agents) under the MIT License (`Copyright (c) 2025 AgentLand Contributors`); original [`LICENSE`](./resources/agent-catalog/agency-agents/LICENSE) and [`PROVENANCE.md`](./resources/agent-catalog/agency-agents/PROVENANCE.md) are preserved verbatim.
+- The complete end-to-end suite has not passed in full. The latest full-E2E run was partial, with failures classified as test-infrastructure/load and stale-presentation issues; they are documented rather than hidden.
+- Live provider execution has not been verified end to end.
+- Notarization, Developer ID distribution, App Store distribution, and automatic updates are not part of this preview.
+- Owner Trust is unavailable and fails closed.
+
+## Current limitations
+
+- **macOS Apple Silicon only.** Other platforms are not built or tested.
+- **Ad-hoc signed and not notarized.** Gatekeeper may warn; the app has no Apple-verified publisher identity.
+- **Owner Trust is unavailable.** The public preview cannot complete Secure Enclave–backed Owner authorization. High-trust actions that require it fail closed.
+- **Live provider execution is unverified.** Provider adapters exist, but a discovered CLI does not guarantee unattended execution, entitlement, quota, or compatibility.
+- **Cursor and DeepSeek execution remain blocked** by design until their sandbox and containment blockers are resolved. DeepSeek detection is informational only.
+- **Remote deployment execution is blocked by default.** Infrastructure records, staging preflight/dry-run adapters, and review-only handoff packets exist, but real remote execution is intentionally fail-closed.
+- **Automatic updates are disabled.** This preview does not update itself.
+- **Self-improvement is not model training.** It versions instruction and skill text, evaluates it against frozen fixtures, and requires policy authorization. It does not change model weights, provider quotas, or Owner permissions.
+- **Some evidence stays Unknown.** Missing quota, cost, subscription usage, and provider identity are not converted to zero or invented.
+- **No commercial support or SLA.** ForgeOrbit is a single-maintainer experimental project.
+- **Local data is your responsibility.** Back up profiles and repositories before experimenting. Do not use the preview for irreplaceable production work.
+
+## Roadmap
+
+The roadmap is directional, not a promise of dates or delivery:
+
+1. **Preview stabilization** — finish triaging the full E2E inventory, reduce host-load flakiness, and keep the security/data-integrity tiers green.
+2. **Verifiable public distribution** — evaluate a repeatable signing and notarization path (which requires an Apple Developer Program membership), or document a durable trust model for ad-hoc previews.
+3. **Live provider acceptance** — complete end-to-end acceptance for the supported providers on a clean machine, with truthful quota and identity evidence.
+4. **Provider containment** — resolve the Cursor nested-sandbox and DeepSeek filesystem-containment blockers rather than bypassing them.
+5. **Company OS depth** — stronger initiative tracking, cross-project dependency planning, and clearer Owner decision surfaces.
+6. **Accessibility and internationalization** — continue English/Russian coverage, keyboard navigation, reduced motion, and theme quality.
+7. **Performance and scale** — large databases, many projects, and long-running sessions without blocking the UI.
+
+## Contributing
+
+ForgeOrbit is developed directly on `main` with a local-only validation workflow. GitHub Actions are not used for build, test, signing, or publication.
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for local checks, test tiers, and the contribution workflow.
+- Read [AGENTS.md](AGENTS.md) for the normative development, privacy, and release constraints.
+- Security reports: see [SECURITY.md](SECURITY.md). Please do not open a public issue for a suspected vulnerability.
+- Never commit secrets, personal paths, real provider profiles, Owner Trust receipts, private keys, SQLite databases, or private QA artifacts.
+
+## Acknowledgements and license
+
+- **Origin:** ForgeOrbit is based on the open-source [Agetor](https://github.com/alamops/agetor) project, originally created by [Alamo Saravali](https://github.com/alamops), under the MIT License. The original copyright notice is preserved in [LICENSE](./LICENSE) and [NOTICE.md](./NOTICE.md).
+- **Vendored role catalog:** `resources/agent-catalog/agency-agents/` is vendored from [msitarzewski/agency-agents](https://github.com/msitarzewski/agency-agents) under the MIT License (`Copyright (c) 2025 AgentLand Contributors`). The original `LICENSE` and `PROVENANCE.md` are preserved verbatim inside that directory.
+- **Third-party components:** Electrobun runtime, Bun, React, Tailwind CSS, dnd-kit, React Flow, xterm.js, tmux, Chromium for Testing, Playwright, and the packaged multilingual embedding model. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and [NOTICE.md](./NOTICE.md).
 - Built with [Electrobun](https://github.com/blackboardsh/electrobun), [Bun](https://bun.sh), [React](https://react.dev), [Tailwind CSS](https://tailwindcss.com), [dnd-kit](https://dndkit.com), [React Flow](https://reactflow.dev), [xterm.js](https://xtermjs.org), and [tmux](https://github.com/tmux/tmux).
 
-Licensed under the [MIT License](./LICENSE) — © 2026 ForgeOrbit contributors · Original work © 2026 Alamo Saravali.
+ForgeOrbit is licensed under the [MIT License](./LICENSE) — © 2026 ForgeOrbit contributors · Original work © 2026 Alamo Saravali.
+
+---
+
+<p align="center"><sub>Your agents. One orbit. Built locally, reviewed by a human.</sub></p>

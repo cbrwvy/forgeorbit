@@ -2,6 +2,8 @@
 
 ForgeOrbit is a personal-use, open-source project. It does not provide a commercial support commitment, security SLA or guaranteed patch schedule.
 
+The experimental public preview is **ad-hoc signed and not notarized**. It is not the Owner-signed personal app and cannot satisfy Owner Trust. Treat it as untrusted experimental software: verify the published SHA-256 checksum and provenance, do not use it for sensitive or irreplaceable work, and do not disable Gatekeeper, SIP or TCC to make it run.
+
 ## Reporting a vulnerability
 
 Use [GitHub private vulnerability reporting](https://github.com/cbrwvy/forgeorbit/security/advisories/new) if it is enabled. If unavailable, use the maintainer's public contact channels to request a private reporting route without disclosing vulnerability details publicly. Use public issues only for non-sensitive bugs.

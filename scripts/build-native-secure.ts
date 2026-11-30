@@ -6,7 +6,7 @@ import { reserveStable } from "./release-identities.ts";
 import { runtimeApp } from "./inspect-built-app.ts";
 import { assertUpdaterContract } from "./updater-sdk-contract.ts";
 import { stableBuildGates } from "./stable-build-gates.ts";
-import { sealLocalApp } from "./local-app.ts";
+import { sealLocalApp, sealPreviewApp } from "./local-app.ts";
 import { acceptNativeRpcBuild } from "./native-rpc-build-acceptance.ts";
 import { verifyNativeLifecyclePackage } from "./electrobun-lifecycle.ts";
 import { verifyBackupWorkerPackage } from "./backup-worker-package.ts";
@@ -82,6 +82,7 @@ if (process.env.FORGEORBIT_ISOLATED_NATIVE_STORAGE === "1") {
 const after = captureBuild(project, channel, config.app.identifier);
 if (json({ ...after, builtAt: metadata.builtAt }) !== json(metadata)) throw new Error("Source inputs changed during build");
 if (metadata.localBuild) inspected = sealLocalApp(packaged, metadata);
+if (metadata.previewBuild) inspected = sealPreviewApp(packaged, metadata);
 const provenance = writeProvenance(inspected, output, metadata);
 if (channel === "stable") {
   if (/skipping codesign|skipping notarization/.test(log)) throw new Error("Stable signing/notarization receipts missing");

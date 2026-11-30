@@ -2,6 +2,14 @@
 
 This file records meaningful source changes and known limitations. It is not a public release announcement, build verification receipt or promise of a release schedule.
 
+## 2026-11-30 — 1.0.3 public preview preparation
+
+- Add the first explicitly authorized experimental public preview workflow: `bun run build:preview` clones the clean committed revision, records `sourceDirty: false`, seals the bundle ad-hoc (no Owner certificate, Developer ID, or notarization), and refuses dirty lineage.
+- Add preview packaging with a structure-preserving ZIP, SHA-256 checksums, and sanitized build provenance; publication remains manual.
+- Restore canonical MIT license wording so GitHub can recognize the license; move upstream/third-party attribution into `NOTICE.md` and `THIRD_PARTY_NOTICES.md`.
+- Rewrite the README as a public project presentation, add a detailed subsystem catalog in `docs/FEATURES.md`, and document the preview's experimental and restricted capabilities honestly.
+- Preserve the installed personal app, Owner Trust, stable signing gates, disabled automatic updates, and local-only build/test policy.
+
 ## Unreleased
 
 - Fix migration `155_custom_cli_harnesses` reaping every account↔harness binding (and its profile associations) through SQLite's `ON DELETE CASCADE` during the harness-table rebuild; the bindings are now saved and restored across it.

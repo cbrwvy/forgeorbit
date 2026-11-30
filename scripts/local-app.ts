@@ -29,6 +29,22 @@ export function localPlist(xml: string): string {
 export function sealLocalApp(app: string, metadata: BuildMetadata): string {
   validateBuildMetadata(metadata);
   if (!metadata.localBuild || metadata.channel !== "dev" || metadata.identifier !== "app.forgeorbit") throw new Error("Not a personal local package");
+  return sealAdhoc(app, "personal local");
+}
+
+/**
+ * Finalize an explicitly approved public preview. It must be a clean committed
+ * build on the dev channel, and it is sealed ad-hoc — never with the Owner
+ * certificate — so Owner Trust stays unavailable and fails closed.
+ */
+export function sealPreviewApp(app: string, metadata: BuildMetadata): string {
+  validateBuildMetadata(metadata);
+  if (!metadata.previewBuild || metadata.channel !== "dev" || metadata.identifier !== "app.forgeorbit"
+    || metadata.sourceDirty || metadata.localBuild) throw new Error("Not a public preview package");
+  return sealAdhoc(app, "public preview");
+}
+
+function sealAdhoc(app: string, label: string): string {
   const final = path.join(path.dirname(app), "ForgeOrbit.app");
   if (existsSync(final)) throw new Error("Local output already exists");
   renameSync(app, final);
@@ -39,8 +55,8 @@ export function sealLocalApp(app: string, metadata: BuildMetadata): string {
   writeFileSync(version, json({ ...sdk, name: "ForgeOrbit" }));
   for (const args of [["--force", "--deep", "--sign", "-", final], ["--verify", "--deep", "--strict", final]]) {
     const result = spawnSync("/usr/bin/codesign", args, { encoding: "utf8" });
-    if (result.status !== 0) throw new Error("Local ad-hoc seal failed: " + result.stderr);
+    if (result.status !== 0) throw new Error(`Local ad-hoc seal failed: ${result.stderr}`);
   }
-  console.log("[FO-LOCAL01] ad-hoc bundle seal verified; dev channel, no notarization");
+  console.log(`[FO-ADHOC01] ${label} ad-hoc bundle seal verified; dev channel, no notarization`);
   return final;
 }

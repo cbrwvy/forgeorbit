@@ -22,6 +22,8 @@
     "verify:vendor": "bun scripts/verify-vendor-signing.ts",
     "build": "bun run vendor:tmux && bun run vendor:notifier && bun run vendor:disclaim && bun run vendor:owner-trust && bun run vendor:native-computer && bun run vendor:browser && bun run verify:vendor && vite build && bun scripts/build-native-secure.ts && bun scripts/rename-dmg.ts",
     "build:local": "bun --no-env-file scripts/build-local.ts",
+    "build:preview": "bun --no-env-file scripts/build-preview.ts",
+    "package:preview": "bun --no-env-file scripts/package-preview.ts --app build/preview/ForgeOrbit.app --tag v1.0.3-preview.1",
     "build:qa-native": "bun --no-env-file scripts/build-qa-native.ts",
     "build:stable": "bun run vendor:tmux && bun run vendor:notifier && bun run vendor:disclaim && bun run vendor:owner-trust && bun run vendor:native-computer && bun run vendor:browser && bun run verify:vendor && vite build && bun scripts/build-native-secure.ts --env=stable && bun scripts/rename-dmg.ts",
     "build:cli": "bun scripts/build-cli.ts",

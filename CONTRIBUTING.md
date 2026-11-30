@@ -17,10 +17,13 @@ Use the printed URL and synthetic repositories and tasks. Treat the URL as priva
 
 ## Validation
 
+Match validation effort to the change; do not run the full suite for every edit. The risk-based tiers are documented in [docs/testing-tiers.md](docs/testing-tiers.md).
+
 ```sh
 bun run typecheck
 bun scripts/audit-i18n.ts
-bun test --isolate
+bun run test:smoke        # documentation/small changes: static checks + smoke
+bun run test:core         # feature changes: targeted tests + core
 ```
 
 The Bun suite includes backend integration tests. Playwright uses an isolated core per worker with fake provider drivers. Install Chromium and select specs that cover the changed behavior.
@@ -30,11 +33,11 @@ bunx playwright install chromium
 bun node_modules/@playwright/test/cli.js test e2e/m3-navigation.spec.ts e2e/emergency-stop.spec.ts
 ```
 
-Record commands, exit codes, failures and unverified scenarios. For packaged-window changes, use the separate QA identity and a disposable profile. [Local build instructions](README.md#build-a-local-macos-app-bundle-unsigned--ad-hoc) · [QA packaging contract](docs/release-versioning.md#personal-macos-installation)
+Record commands, exit codes, failures and unverified scenarios. For packaged-window changes, use the separate QA identity and a disposable profile. [Local build instructions](README.md#build-a-local-app-bundle) · [Public preview build](README.md#quick-start-from-source) · [QA packaging contract](docs/release-versioning.md#personal-macos-installation)
 
 ## Changes and reports
 
-Keep changes small, preserve existing security and authorization boundaries, and update relevant documentation. The maintainer develops directly on main; no force-push or public release is part of the local development workflow. If proposing changes externally, discuss the intended scope before assuming a contribution will be accepted.
+Keep changes small, preserve existing security and authorization boundaries, and update relevant documentation. The maintainer develops directly on main; no force-push or public release is part of the local development workflow. An experimental public preview is published only by explicit Owner instruction after clean-source build and acceptance; it is not an automatic release. If proposing changes externally, discuss the intended scope before assuming a contribution will be accepted.
 
 For a non-security bug, use [GitHub Issues](https://github.com/cbrwvy/forgeorbit/issues) if available. Include the commit SHA, macOS version, Apple Silicon model, Bun version, relevant provider CLI version (if applicable), reproduction steps, expected and actual behavior, and sanitized evidence.
 

@@ -19,6 +19,14 @@ if (qaRoot && qaLiveIdentity) {
 }
 const qaIdentity = qaRoot || qaLiveIdentity;
 const localBuild = process.env.FORGEORBIT_LOCAL_BUILD === "1";
+// Explicitly approved public preview: clean committed source, ad-hoc signing,
+// development channel, no Owner identity and no notarization. It is not a
+// personal local build and it can never satisfy the stable release gates.
+const previewBuild = process.env.FORGEORBIT_PREVIEW_BUILD === "1";
+if (localBuild && previewBuild) throw new Error("A build cannot be both a personal local build and a public preview");
+if (previewBuild && (qaIdentity || process.platform !== "darwin" || process.arch !== "arm64")) {
+  throw new Error("Public preview builds require ordinary macOS arm64 production identity");
+}
 // Native acceptance of an Owner-signed, production-identity bundle needs a WebKit store that is not the owner's
 // (`~/Library/WebKit/app.forgeorbit`): a private HOME alone does not move it. This build-time option reuses the reviewed
 // non-persistent partition transform (NATIVE-005) and changes nothing else: same bundle id, same trust class, same
@@ -163,8 +171,11 @@ export default {
     mac: {
       bundleCEF: false,
       icons: "src/assets/forgeorbit.iconset",
-      codesign: !localBuild,
-      notarize: !localBuild,
+      // Personal local and public preview builds are sealed ad-hoc by
+      // scripts/local-app.ts after the SDK build. Stable keeps the existing
+      // Developer ID/notarization gates.
+      codesign: !localBuild && !previewBuild,
+      notarize: !localBuild && !previewBuild,
     },
     linux: { bundleCEF: false, icon: "src/assets/forgeorbit-icon.png" },
     win: { bundleCEF: false, icon: "src/assets/forgeorbit-icon.ico" },

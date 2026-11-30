@@ -5,6 +5,15 @@ import { validateBuildMetadata, type BuildMetadata } from "../src/shared/release
 import { stableBuildGates } from "./stable-build-gates.ts";
 
 const local: BuildMetadata = { schemaVersion: 1, productVersion: "1.0.3", buildNumber: 4, macBundleVersion: "1.0.3", sourceRevision: "a".repeat(40), sourceTreeSHA256: "b".repeat(64), sourceDirty: true, channel: "dev", identifier: "app.forgeorbit", platform: "macos", arch: "arm64", builtAt: "2026-10-29T00:00:00Z", localBuild: true };
+const preview: BuildMetadata = { ...local, sourceDirty: false, localBuild: undefined, previewBuild: true };
+test("public preview is clean, ad-hoc and separate from personal local and stable identities", () => {
+  expect(validateBuildMetadata(preview)).toBe(preview);
+  expect(() => validateBuildMetadata({ ...preview, sourceDirty: true })).toThrow("Preview builds");
+  expect(() => validateBuildMetadata({ ...preview, localBuild: true })).toThrow("Preview builds");
+  expect(() => validateBuildMetadata({ ...preview, channel: "stable" })).toThrow("Preview builds");
+  expect(() => validateBuildMetadata({ ...preview, identifier: "app.forgeorbit.qa" })).toThrow("Preview builds");
+  expect(() => stableBuildGates(preview, { codesign: false, notarize: false }, {})).toThrow();
+});
 test("personal package remains dev with production identity and cannot enter stable acceptance", () => {
   expect(validateBuildMetadata(local)).toBe(local);
   expect(() => validateBuildMetadata({ ...local, channel: "stable", sourceDirty: false })).toThrow("Local builds");

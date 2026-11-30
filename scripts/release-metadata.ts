@@ -33,12 +33,17 @@ export function captureBuild(project: string, channel: BuildChannel, identifier:
     return { path: file, mode: stat.mode & 0o777, sha256: sha256(readFileSync(full)) };
   });
   const sourceDirty = sourceRepository !== project || Boolean(git(project, ["status", "--porcelain", "--untracked-files=all", "--", ...sourcePaths]));
+  const previewBuild = process.env.FORGEORBIT_PREVIEW_BUILD === "1";
+  if (previewBuild && (channel !== "dev" || sourceDirty)) {
+    throw new Error("Public preview builds require clean committed source on the dev channel");
+  }
   return validateBuildMetadata({ schemaVersion: 1, productVersion: product.version, buildNumber: product.buildNumber,
     macBundleVersion: macBundleVersion(product.buildNumber), sourceRevision: git(sourceRepository, ["rev-parse", "HEAD"]),
     sourceTreeSHA256: sha256(json(entries)), sourceDirty, channel, identifier,
     platform: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "win" : "linux",
     arch: process.arch, builtAt: new Date().toISOString(),
-    ...(process.env.FORGEORBIT_LOCAL_BUILD === "1" ? { localBuild: true as const } : {}) });
+    ...(process.env.FORGEORBIT_LOCAL_BUILD === "1" ? { localBuild: true as const } : {}),
+    ...(previewBuild ? { previewBuild: true as const } : {}) });
 }
 export function hookMetadata(): BuildMetadata {
   const raw = process.env.FORGEORBIT_BUILD_METADATA;
@@ -49,7 +54,7 @@ export function hookMetadata(): BuildMetadata {
   const m = process.env.FORGEORBIT_DEV_WATCH === "1" && supplied.channel === "dev"
     ? captureBuild(process.cwd(), "dev", supplied.identifier) : supplied;
   const product = productIdentity(process.cwd());
-  if (Boolean(m.localBuild) !== (process.env.FORGEORBIT_LOCAL_BUILD === "1") || product.version !== m.productVersion || product.buildNumber !== m.buildNumber
+  if (Boolean(m.localBuild) !== (process.env.FORGEORBIT_LOCAL_BUILD === "1") || Boolean(m.previewBuild) !== (process.env.FORGEORBIT_PREVIEW_BUILD === "1") || product.version !== m.productVersion || product.buildNumber !== m.buildNumber
     || process.env.ELECTROBUN_APP_VERSION !== m.productVersion || process.env.ELECTROBUN_APP_IDENTIFIER !== m.identifier
     || process.env.ELECTROBUN_BUILD_ENV !== m.channel) throw new Error("Conflicting build/config/hook metadata");
   return m;
