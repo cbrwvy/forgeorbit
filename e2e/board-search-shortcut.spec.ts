@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard, openSettingsGeneral, seedHarnessUsage } from "./helpers";
+import { gotoBoard, openNewTaskAdvanced, openSettingsGeneral, seedHarnessUsage } from "./helpers";
 import type { HarnessQuota } from "../src/shared/types.ts";
 
 /**
@@ -216,6 +216,8 @@ test.describe("board search: Cmd/Ctrl+F focus", () => {
 
   test("(b) chord from the New Task prompt textarea still jumps to the board box", async ({ page, backend }) => {
     await gotoBoard(page, backend.bootBase);
+    // FO-UX02-D: the prompt composer is inside the New Task "Advanced" area.
+    await openNewTaskAdvanced(newTaskForm(page));
     const textarea = newTaskForm(page).getByTestId("prompt-textarea");
 
     await textarea.click();

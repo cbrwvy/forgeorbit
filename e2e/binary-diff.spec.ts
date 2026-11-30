@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 
 /**
  * E2E coverage for binary diff previews in the Task Details Diff modal
@@ -230,9 +230,19 @@ function taskCard(page: Page, title: string): Locator {
  *  every card, independent of column/run state — TaskCard.tsx:198) and wait
  *  for the resulting dialog to render. */
 async function openDiffDialog(page: Page, title: string): Promise<Locator> {
+  // The board cards (with the diff affordance) live in the All-tasks view;
+  // Home does not render them.
+  await openAllTasks(page);
   const card = taskCard(page, title);
   await expect(card).toBeVisible();
-  await card.getByTitle("View changes (git diff)").click();
+  // The diff affordance lives in the compact card's "Details" disclosure.
+  const cardDetails = card.locator("details").first();
+  if ((await cardDetails.getAttribute("open")) === null) {
+    await cardDetails.locator("> summary").first().click();
+  }
+  // The card also carries a cosmetic attention animation; force the click on
+  // the now-visible control rather than waiting for animation stillness.
+  await card.getByTitle("View changes (git diff)").click({ force: true });
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("Changes")).toBeVisible();

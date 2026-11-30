@@ -98,8 +98,13 @@ test("assign, reassign, unassign, and history stay inside the company card", asy
   await expect(page.getByTestId("assigned-task-history-event").first()).toContainText("Assigned to Ada Assign");
 
   await page.getByTestId("assigned-task-open").click();
-  await expect(page.locator("aside").getByText("Repair the gate")).toBeVisible();
+  await expect(page.locator("aside").getByRole("heading", { name: "Repair the gate", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close task details" }).click();
+  // Closing the task panel returns to the project board; go back to Ada's
+  // company card to continue the assignment checks.
+  await page.getByTestId("workspace-company").click();
+  await page.getByTestId("company-tab-staff").click();
+  await page.getByTestId("staff-row").filter({ hasText: "Ada Assign" }).first().click();
   await expect(page.getByTestId("assigned-tasks")).toBeVisible();
 
   await page.getByTestId("assigned-task-reassign").selectOption({ label: "Bea Assign" });

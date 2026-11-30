@@ -1427,7 +1427,7 @@ test.describe("pipelines run: step attention — run-view-only landings", () => 
     const plainRes = await fetch(`${backend.apiBase}/tasks`, {
       method: "POST",
       headers: auth(backend),
-      body: JSON.stringify({ title: plainTitle, prompt: "Just finish.", isolation: "none", workdir: tmpdir() }),
+      body: JSON.stringify({ title: plainTitle, prompt: "Just finish.", isolation: "none", workdir: tmpdir(), column: "ready" }),
     });
     if (!plainRes.ok) throw new Error(`POST /tasks -> ${plainRes.status}: ${await plainRes.text()}`);
     const plain = (await plainRes.json()) as TaskRow;
@@ -1620,6 +1620,14 @@ test.describe("pipelines run: step attention — step-named and keep-the-panel l
 
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
     await expect(page.getByTestId("run-panel-pipeline-strip")).toContainText("step Sender");
+    // The step's transcript (and its sent-files card) is behind the run
+    // panel's header "Details" toggle.
+    if (!(await page.getByTestId("sent-files-card").first().isVisible().catch(() => false))) {
+      const panel = page.locator("aside").last();
+      if (!(await panel.getByTestId("manager-task-technical-details").isVisible().catch(() => false))) {
+        await panel.getByTestId("manager-task-details").click();
+      }
+    }
     await expect(page.getByTestId("sent-files-card").first()).toBeVisible({ timeout: CONVERGE_TIMEOUT });
   });
 
@@ -1752,7 +1760,14 @@ test.describe("pipelines run: step attention — the shared look and its lifecyc
     await expect(page.getByTestId("run-panel-pipeline-strip")).toContainText("step Asker");
     await expect(stepNode(page, asker.id)).toHaveAttribute("data-attention", "answer", { timeout: CONVERGE_TIMEOUT });
 
-    // Answer it the way a user does: the card in the step's own panel.
+    // Answer it the way a user does: the card in the step's own panel, which
+    // lives in the run panel's technical details area.
+    const askPanel = page.locator("aside").last();
+    if (!(await page.getByRole("button", { name: "Dismiss (reject)" }).isVisible().catch(() => false))) {
+      if (!(await askPanel.getByTestId("manager-task-technical-details").isVisible().catch(() => false))) {
+        await askPanel.getByTestId("manager-task-details").click();
+      }
+    }
     await page.getByRole("button", { name: "Dismiss (reject)" }).click();
     await waitForPendingCount(backend, task.id, 0);
     await expect(attentionChip(page, asker.id)).not.toHaveText("Answer", { timeout: CONVERGE_TIMEOUT });

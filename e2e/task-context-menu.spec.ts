@@ -40,12 +40,12 @@ interface TaskRow {
 async function createTask(
   request: APIRequestContext,
   backend: E2EBackend,
-  data: { title: string; prompt: string; workdir?: string; isolation?: "none" | "worktree" },
+  data: { title: string; prompt: string; workdir?: string; isolation?: "none" | "worktree"; column?: "backlog" | "inbox" | "ready" },
 ): Promise<TaskRow> {
   const auth = { authorization: `Bearer ${backend.apiToken}` };
   const res = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { ...data, workdir: data.workdir ?? backend.dataDir, isolation: data.isolation ?? "none" },
+    data: { ...data, workdir: data.workdir ?? backend.dataDir, isolation: data.isolation ?? "none", column: data.column ?? "backlog" },
   });
   expect(res.ok(), `POST /tasks -> ${res.status()}: ${await res.text()}`).toBeTruthy();
   return (await res.json()) as TaskRow;
@@ -77,7 +77,7 @@ async function createAndStartFakeTodoTask(
   const prompt = `${FAKE_CLAUDE_TODOS_PROMPT_MARKER} ${title}`;
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir: backend.dataDir },
+    data: { title, prompt, isolation: "none", workdir: backend.dataDir, column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -134,6 +134,16 @@ async function waitForBranch(request: APIRequestContext, backend: E2EBackend, ta
 function runPanel(page: Page): Locator {
   return page.locator("aside").last();
 }
+/** FO-UX02-D: the run panel opens on the Manager summary; reveal the
+ *  technical details before asserting on the transcript composer. */
+async function revealPanelDetails(panel: Locator): Promise<void> {
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("send-textarea")).toBeVisible();
+}
+
 
 /** The New Task sidebar's prompt composer — the one surface case (h) needs
  *  to prove keeps the native context menu (it's editable text). */
@@ -308,7 +318,7 @@ test.describe("task context menu", () => {
 
     await menuItem(page, "open").click();
     const panel = runPanel(page);
-    await expect(panel.locator("textarea")).toBeVisible();
+    await revealPanelDetails(panel);
     await expect(panel.getByText(titleB, { exact: true }).first()).toBeVisible();
   });
 
@@ -321,7 +331,7 @@ test.describe("task context menu", () => {
     await menuItem(page, "open").click();
 
     const panel = runPanel(page);
-    await expect(panel.locator("textarea")).toBeVisible();
+    await revealPanelDetails(panel);
     await expect(panel.getByText(title, { exact: true }).first()).toBeVisible();
   });
 
@@ -380,6 +390,8 @@ test.describe("task context menu", () => {
         prompt: title,
         workdir: repoDir,
         isolation: "worktree",
+        // Started below; a Backlog draft would be refused by admission.
+        column: "ready",
       });
       taskId = task.id;
       await startTask(request, backend, task.id);

@@ -100,7 +100,9 @@ async function openNeedsYou(page: Page) {
 }
 
 async function openPermissionSettings(page: Page) {
-  await page.getByTestId("open-settings").click();
+  const button = page.getByTestId("open-settings");
+  if (await button.isVisible().catch(() => false)) await button.click();
+  else await page.getByRole("button", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByTestId("settings-nav-autonomy").click();
   await expect(dialog.getByTestId("settings-sub-project_permissions")).toBeVisible();
@@ -296,12 +298,29 @@ for (const locale of ["en", "ru"] as const) {
 // ---------------------------------------------------------------------------------------------
 
 async function openTaskPanel(page: Page, title: string) {
+  // The run panel may still be open (the task selection survives a reload) and
+  // its slide-over covers the board; close it so the card is reachable.
+  const detailsToggle = page.locator('[data-testid="manager-task-details"]:visible');
+  if ((await detailsToggle.count()) > 0) {
+    await page.keyboard.press("Escape");
+    await expect(detailsToggle).toHaveCount(0);
+  }
+  // Always start from the global All-tasks board: closing a panel can leave
+  // the app on a project-scoped board where another project's card is absent.
+  await openAllTasks(page);
   const card = page.getByRole("group", { name: title, exact: true });
   await expect(card).toBeVisible();
-  await expect(async () => {
-    await card.getByRole("button", { name: title, exact: true }).click({ timeout: 3_000 });
-    await expect(page.getByTestId("project-test-panel")).toBeVisible({ timeout: 3_000 });
-  }).toPass({ timeout: 20_000 });
+  if ((await detailsToggle.count()) === 0) {
+    await expect(async () => {
+      await card.getByRole("button", { name: title, exact: true }).click({ timeout: 3_000 });
+      await expect(detailsToggle).toHaveCount(1, { timeout: 3_000 });
+    }).toPass({ timeout: 20_000 });
+  }
+  // FO-UX02-D: the permission panel is in the run panel's technical details.
+  if (!(await page.getByTestId("project-test-panel").isVisible().catch(() => false))) {
+    await detailsToggle.last().click();
+  }
+  await expect(page.getByTestId("project-test-panel")).toBeVisible({ timeout: 10_000 });
   await page.getByTestId("project-test-panel").scrollIntoViewIfNeeded();
   return page.getByTestId("project-test-panel");
 }

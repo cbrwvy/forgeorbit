@@ -127,6 +127,8 @@ async function createAndStartFakeFxTask(
       agent: "fx",
       isolation: "none",
       workdir: tmpdir(),
+      // Ready from creation: the helper starts this task immediately.
+      column: "ready",
       ...(opts?.model !== undefined ? { model: opts.model } : {}),
       ...(opts?.effort !== undefined ? { effort: opts.effort } : {}),
       ...(opts?.mode !== undefined ? { mode: opts.mode } : {}),
@@ -164,7 +166,12 @@ function runPanel(page: Page) {
 async function openTask(page: Page, title: string) {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
-  await expect(panel.locator("textarea")).toBeVisible();
+  // FO-UX02-D: the transcript/composer is behind the header "Details" toggle.
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("send-textarea")).toBeVisible();
   return panel;
 }
 
@@ -364,6 +371,14 @@ test.describe("fx interactions", () => {
     await expect(panel.getByText("2 tasks·0 done·2 open")).toBeVisible();
 
     // --- Board: TaskCard mini badge ----------------------------------
+    // Close the run panel first: its slide-over covers the board.
+    await page.getByRole("button", { name: "Close task details" }).click();
+    // The compact card keeps its meta badges inside its Details disclosure.
+    const boardCard = page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
+    const cardDetails = boardCard.locator("details").first();
+    if ((await cardDetails.getAttribute("open")) === null) {
+      await cardDetails.locator("> summary").first().click();
+    }
     await expect(page.locator('[title="0 of 2 tasks done"]')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('[title="0 of 2 tasks done"]').getByText("0/2", { exact: true })).toBeVisible();
   });

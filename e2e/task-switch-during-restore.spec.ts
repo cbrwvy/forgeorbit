@@ -86,7 +86,8 @@ async function createAndStartFakeClaudeTask(
   const auth = authHeaders(backend);
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt: title, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt: title, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -158,7 +159,25 @@ function runPanel(page: Page): Locator {
 async function openTask(page: Page, title: string): Promise<Locator> {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
-  await expect(panel.locator("textarea")).toBeVisible();
+  // FO-UX02-D: the transcript/composer lives behind the header "Details"
+  // toggle; the panel initially shows the Manager summary.
+  if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("send-textarea")).toBeVisible();
+  return panel;
+}
+
+/** Re-open the technical details after a task switch: the run panel resets to
+ *  the Manager summary for each newly selected task (FO-UX02-D). */
+async function revealPanelDetails(page: Page): Promise<Locator> {
+  const panel = runPanel(page);
+  if (!(await panel.getByTestId("transcript-log").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await expect(panel.getByTestId("transcript-log")).toBeVisible();
   return panel;
 }
 
@@ -256,6 +275,7 @@ test.describe("task details stay responsive while another task's session restore
     // why this, not a plain card click, is the way to switch directly while
     // A's panel is still showing).
     await openTaskWhilePanelOpen(page, titleB);
+    await revealPanelDetails(page);
 
     // B's own panel content comes up while A's follow-up spawn is still
     // pending — not stuck on A's stream, not showing A's loading skeleton
@@ -381,6 +401,7 @@ test.describe("terminals section is scoped per task", () => {
     // is still open, so a plain card click on E would be intercepted by
     // the panel's backdrop.
     await openTaskWhilePanelOpen(page, titleE);
+    await revealPanelDetails(page);
     await expect(panel.getByText(`fake response to: ${titleE}`, { exact: true })).toBeVisible({ timeout: 5_000 });
     expect(
       await isTerminalsOpen(panel),
@@ -391,6 +412,7 @@ test.describe("terminals section is scoped per task", () => {
     // `openTerminalCount > 0` (still 0), so the earlier manual expand does
     // not survive the round trip either.
     await openTaskWhilePanelOpen(page, titleD);
+    await revealPanelDetails(page);
     await expect(panel.getByText(`fake response to: ${titleD}`, { exact: true })).toBeVisible({ timeout: 5_000 });
     expect(
       await isTerminalsOpen(panel),

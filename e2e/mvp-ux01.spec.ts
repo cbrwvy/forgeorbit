@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, expect, api, registerProject, projectPage } from "./organization-acceptance-fixture";
-import { gotoApp, openAllTasks } from "./helpers";
+import { gotoApp, openAllTasks, openNewTaskAdvanced, openPortfolio, openWorkspaces } from "./helpers";
 import type { Page, TestInfo } from "@playwright/test";
 import { clickProjectPage, projectPageIsMore } from "./project-nav";
 
@@ -22,16 +22,25 @@ test("UX01 inventory: first run, global pages, project pages and settings", asyn
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoApp(page, b.bootBase, { seedOnboardingDismissed: false });
-  await expect(page.getByRole("dialog")).toBeVisible();
+  // First run is the inline Getting Started card on Home (the welcome dialog
+  // was replaced by this checklist in the current shell).
+  await expect(page.getByTestId("getting-started")).toBeVisible();
   await shot(page, info, "first-run");
-  await page.keyboard.press("Escape");
   await shot(page, info, "overview-empty");
   const dir = await registerProject(request, b, "UX01 synthetic project", true);
   await gotoApp(page, b.bootBase);
-  for (const surface of ["company", "portfolio", "clusters", "knowledge", "all-tasks"]) {
-    await page.getByTestId(`workspace-${surface}`).click();
-    await shot(page, info, `global-${surface}`);
-  }
+  // The current rail is Home, Workspaces, AI Team, Knowledge and Settings;
+  // Clusters/Portfolio/All tasks live inside those destinations.
+  await page.getByTestId("workspace-company").click();
+  await shot(page, info, "global-company");
+  await openWorkspaces(page);
+  await shot(page, info, "global-clusters");
+  await openPortfolio(page);
+  await shot(page, info, "global-portfolio");
+  await page.getByTestId("workspace-knowledge").click();
+  await shot(page, info, "global-knowledge");
+  await openAllTasks(page);
+  await shot(page, info, "global-all-tasks");
   for (const surface of ["overview", "board", "estimates", "environment", "manager", "knowledge"]) {
     await projectPage(page, dir, surface);
     if (projectPageIsMore(surface)) await expect(page.getByTestId("project-more")).toHaveAttribute("data-current", "true");
@@ -41,7 +50,7 @@ test("UX01 inventory: first run, global pages, project pages and settings", asyn
   }
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog");
-  for (const section of ["General", "Harnesses", "Accounts & Resources", "Agents", "Pipelines", "Git Integration", "Saved Prompts"]) {
+  for (const section of ["General", "AI providers and accounts", "Autonomy and safety", "Execution plans", "Tools and access", "Library", "Advanced"]) {
     const button = settings.getByRole("button", { name: section, exact: true });
     await button.click();
     await shot(page, info, `settings-${section.toLowerCase().replaceAll(/[^a-z]+/g, "-")}`);
@@ -68,6 +77,7 @@ test("UX01 project picker supports arrows, Enter and restores focus on Escape", 
   const dir = await registerProject(request, b, "Picker keyboard");
   await gotoApp(page, b.bootBase); await projectPage(page, dir, "board");
   // The New task panel's Project picker (the breadcrumb and sidebar also carry the project name).
+  await openNewTaskAdvanced(page.getByTestId("new-task-panel"));
   const trigger = page.getByTestId("new-task-panel").getByRole("button", { name: path.basename(dir), exact: true });
   await trigger.click();
   const search = page.getByPlaceholder("Search projects…");
@@ -102,6 +112,7 @@ test("UX01 agent editor exposes field names and selection to assistive technolog
 
 test("UX01 agent picker restores focus when dismissed", async ({ page, companyBackend: b }, info) => {
   await gotoApp(page, b.bootBase);
+  await openNewTaskAdvanced(page.getByTestId("new-task-panel"));
   const trigger = page.getByTestId("agent-profile-picker-trigger");
   await trigger.click();
   await expect(page.getByTestId("agent-profile-picker-search")).toBeFocused();
@@ -113,6 +124,11 @@ test("UX01 agent picker restores focus when dismissed", async ({ page, companyBa
 
 test("UX01 board filter restores focus and announces multiple selection", async ({ page, companyBackend: b }, info) => {
   await gotoApp(page, b.bootBase); await openAllTasks(page);
+  // The type filter lives in the board's collapsed "Details" filter area.
+  const technicalFilters = page.getByTestId("board-technical-filters");
+  if (!(await technicalFilters.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await technicalFilters.locator("summary").click();
+  }
   const trigger = page.getByRole("button", { name: "All types", exact: true });
   await trigger.click();
   await page.keyboard.press("Escape");
@@ -129,6 +145,10 @@ test("UX01 filter popup is visible outside its toolbar", async ({ page, companyB
   await gotoApp(page, b.bootBase); await openAllTasks(page);
   for (const width of [390, 768, 1280, 1440]) {
     await page.setViewportSize({ width, height: width === 1280 ? 720 : 900 });
+    const technicalFilters = page.getByTestId("board-technical-filters");
+    if (!(await technicalFilters.evaluate((el) => (el as HTMLDetailsElement).open))) {
+      await technicalFilters.locator("summary").click();
+    }
     await page.getByRole("button", { name: "All types", exact: true }).click();
     await shot(page, info, width === 1280 ? "board-filter-popup" : `board-filter-popup-${width}`);
     const list = page.getByRole("listbox");
@@ -145,10 +165,15 @@ test("UX01 wide chat tables stay readable with local keyboard scrolling", async 
   const dir = await registerProject(request, b, "Wide table chat");
   const cells = Array.from({ length: 8 }, (_, i) => `column_${i}_long_identifier`);
   const prompt = `| ${cells.join(" | ")} |\n| ${cells.map(() => "---").join(" | ")} |\n| ${cells.map((_, i) => `value_${i}`).join(" | ")} |`;
-  const task = await api(request, b, "POST", "/tasks", { title: "Review wide results", prompt, workdir: dir, isolation: "none" });
+  const task = await api(request, b, "POST", "/tasks", { title: "Review wide results", prompt, workdir: dir, isolation: "none", column: "ready" });
   await api(request, b, "POST", `/tasks/${task.id}/start`);
   await gotoApp(page, b.bootBase); await projectPage(page, dir, "board");
   await page.getByText(task.title, { exact: true }).click();
+  // The transcript (and its markdown table) is behind the run panel Details.
+  const widePanel = page.locator("aside").last();
+  if (!(await widePanel.getByTestId("manager-task-technical-details").isVisible().catch(() => false))) {
+    await widePanel.getByTestId("manager-task-details").click();
+  }
   const table = page.locator(".agetor-md table");
   await expect(table).toBeVisible();
   await shot(page, info, "chat-wide-table");

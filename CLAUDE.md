@@ -10,6 +10,28 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Local personal builds:** Official releases, App Store, Developer ID, and notarization are not required. Personal macOS builds use `bun run build:local` and local `ForgeOrbit Local Owner` signing; personal integration overrides live outside Git (see [`docs/personal-configuration.md`](./docs/personal-configuration.md)).
 - **Build artifact hygiene:** Do not accumulate obsolete builds in `build/` — after verifying an installed update, remove temporary candidates and unnecessary `build/*.retained-*` folders while preserving signed rollback backups in `~/ForgeOrbit-Recovery/`, the installed app, working profile, `vendor/` caches, and Owner Trust data. Never publish builds, private QA evidence, personal configs, or secrets, and audit diffs before every `git push`.
 
+## Test tiers and validation policy
+
+Validation effort follows risk; the full suite is for release candidates, not
+every change. Commands (manifest `scripts/test-tiers.json`, runner
+`scripts/test-tiers.ts`, details [`docs/testing-tiers.md`](docs/testing-tiers.md)):
+
+| Change | Run |
+| --- | --- |
+| Documentation only | relevant static checks (`bun scripts/audit-i18n.ts` for copy, `git diff --check`) |
+| Small/localized | targeted tests + `bun run test:smoke` |
+| Feature | targeted tests + `bun run test:core` |
+| Major (migrations, orchestration, provider runtime, security, broad refactor) | targeted tests + `bun run test:regression` |
+| Release candidate / pre-push acceptance | `bun run test:full` once |
+| Security-sensitive | the *complete* relevant security regression coverage (Owner Trust, Emergency Stop, permissions/containment, credentials, DB migration/backup, provider bindings, execution cancellation) |
+
+Preserve every meaningful positive and negative test in the mandatory areas.
+Remove a test only when its contract was intentionally retired, and record why;
+never hide failures with skip/todo/exclusions/weakened assertions/retries. E2E
+needs a host shell for the real Seatbelt project-test approvals and
+tmux-backed runs. Reuse valid evidence for unchanged code; never loop the full
+suite.
+
 ## What this is
 
 **ForgeOrbit** (*"Your agents. One orbit."*, based on [Agetor](https://github.com/alamops/agetor)) is a local-first macOS desktop app and CLI (`forgeorbit`, with backward compatibility for `agetor`) that orchestrates CLI coding agents (Claude Code, OpenAI Codex, Cursor, Gemini CLI, fx, Antigravity) from a kanban board. Each task is a prompt + working directory + agent choice; running it spawns the agent as a child process, streams its stdout/stderr to the UI, and moves the card through columns based on exit status. Note: internal database filenames (`~/.agetor/agetor.sqlite`, `agetor-core.json`) and `AGETOR_*` env vars are intentionally preserved alongside `FORGEORBIT_*` for seamless backward compatibility with existing user data and test suites.

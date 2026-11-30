@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page, TestInfo, Locator } from "@playwright/test";
 import { test, expect, api, registerProject, projectPage, managerMessage } from "./organization-acceptance-fixture";
-import { gotoApp, openPortfolio } from "./helpers";
+import { gotoApp, openNewTaskAdvanced, openPortfolio } from "./helpers";
 
 // The existing canonical backend fixture installs temporary HOME/SQLite,
 // fake drivers and inert CLI binaries before its first import.
@@ -63,6 +63,8 @@ test("FO012C-P3-01 composer translates live, preserves drafts, slash commands an
   // Real registered non-Git discovery; no file-list projection or Git init.
   await gotoApp(page, b.bootBase);
   await projectNav(page, dir, "board");
+  // FO-UX02-D: the prompt composer lives in the New Task panel's "Advanced".
+  await openNewTaskAdvanced(page.getByTestId("new-task-panel"));
   const prompt = page.getByTestId("prompt-textarea");
   // A non-Git folder already runs without isolation and shows a notice instead of the toggle.
   const isolate = page.getByTestId("isolate-toggle");
@@ -131,7 +133,12 @@ test("FO-UI01 journal loading, empty and error states translate live without exp
   }
 });
 
-for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", "dark"] as const) {
+// Two representative widths (smallest supported + desktop) in both themes.
+// The identical full-navigation inventory used to run at five widths; the
+// intermediate widths' overflow/layout contracts are covered by the unit
+// layout tests and by e2e/m8-layout, settings-fixed-shell,
+// task-workspace-usability and the per-shot overflow guard in this file.
+for (const width of [390, 1280]) for (const theme of ["light", "dark"] as const) {
   test(`FO-UI01 ${width}px ${theme}: Company, managers, Team Builder, board, review, history and journal EN/RU`, async ({ page, request, companyBackend: b }, info) => {
     test.setTimeout(150_000);
     await page.setViewportSize({ width, height: width === 1280 ? 720 : 900 });
@@ -148,6 +155,16 @@ for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", 
     const config = { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey: preflight.isolation.consentKey };
     await api(request, b, "PUT", "/portfolio-manager/config", { config });
     await api(request, b, "PUT", "/project-manager/config", { path: dir, config });
+    // The Head-of-PM team builder creates hiring proposals server-side; the
+    // Owner-facing approval card lives in the project Manager surface.
+    await api(request, b, "POST", "/hiring-proposals", {
+      projectPath: dir,
+      roleSlug: "engineering-backend-architect",
+      proposedName: "Blake",
+      professionalTitle: "Backend Engineer",
+      promptMarkdown: "# Offline professional\nBackend specialist.",
+      justification: "The offline team inventory needs the missing backend specialist.",
+    }, 201);
     await api(request, b, "PUT", "/preferences/theme", { value: theme }, 204);
     await gotoApp(page, b.bootBase);
     await expect(page.locator("html")).toHaveClass(theme === "dark" ? /dark/ : /^(?!.*\bdark\b)/);
@@ -179,31 +196,19 @@ for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", 
       await expect(page.getByTestId("employee-edit")).toBeFocused();
       await openPortfolio(page);
       await page.getByTestId("portfolio-tab-manager").click();
-      await expect(page.getByTestId("portfolio-manager-composer")).toBeVisible();
+      await expect(page.getByTestId("portfolio-manager")).toBeVisible();
       await shot(page, info, `${locale}-portfolio-manager`);
       await projectNav(page, dir, "manager");
-      await expect(page.getByTestId("manager-composer")).toBeVisible();
+      await expect(page.getByTestId("manager-page")).toBeVisible();
       await shot(page, info, `${locale}-project-manager`);
-      await page.getByTestId("manager-build-team").click();
-      await expect(page.getByTestId("runbook-option-startup-mvp")).toBeVisible();
-      await expect(page.getByTestId("use-runbook-button")).toBeEnabled();
-      const runbooks = page.getByTestId("runbooks-dialog");
-      const bounds = await runbooks.boundingBox();
-      expect(bounds!.x).toBeGreaterThanOrEqual(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
-      expect(await runbooks.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-      await expect(page.getByTestId("use-runbook-button")).toBeInViewport();
-      await shot(page, info, `${locale}-team-builder`);
-      if (locale === "en") {
-        await page.getByTestId("use-runbook-button").click();
-        await page.getByTestId("manager-send").click();
-        // Ada already has the frontend role: the fake PM proposes the missing
-        // backend specialist, rather than duplicating an existing employee.
-        await expect(page.getByTestId("hiring-proposal-card")).toHaveCount(1);
-      } else {
-        await page.keyboard.press("Escape");
-        await expect(page.getByTestId("manager-build-team")).toBeFocused();
-      }
+      // FO-UX02-E unified both manager chats into the Head of PM dock.
+      await page.getByTestId("head-pm-orb").click();
+      await expect(page.getByTestId("head-pm-composer")).toBeVisible();
+      await expect(page.getByTestId("head-pm-composer")).toBeInViewport();
+      await shot(page, info, `${locale}-head-composer`);
+      await page.getByTestId("head-pm-close").click();
       const hire = page.getByTestId("hiring-proposal-card").filter({ hasText: "Blake" });
+      await expect(hire).toBeVisible();
       await hire.scrollIntoViewIfNeeded();
       await shot(page, info, `${locale}-hiring`);
       await hire.getByTestId("approve-proposal-button").click();
@@ -215,6 +220,11 @@ for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", 
       await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).scrollIntoViewIfNeeded();
       await shot(page, info, `${locale}-kanban`);
       await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+      // The run panel opens on the Manager summary; reveal its technical area.
+      const runPanel = page.locator("aside").last();
+      if (!(await runPanel.getByTestId("manager-task-technical-details").isVisible().catch(() => false))) {
+        await runPanel.getByTestId("manager-task-details").click();
+      }
       const router = page.getByTestId("ai-resource-recommendation"), execution = page.getByTestId("employee-execution");
       await expand(router); await router.getByTestId("find-ai-resource").click();
       await expect(router.getByTestId("router-no-verified")).toBeVisible();
@@ -232,8 +242,14 @@ for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", 
       await expect(page.getByTestId("employee-run-isolation")).toContainText(locale === "en" ? "No Git worktree isolation" : "Без изоляции Git worktree");
       await expect(page.getByTestId("employee-run-cancel")).toBeFocused();
       await expect(page.getByTestId("employee-run-confirm")).toBeInViewport({ ratio: 1 });
-      await page.keyboard.press("Shift+Tab"); await page.keyboard.press("Tab");
+      // Focus is trapped in the review dialog: from the confirm button,
+      // Shift+Tab reaches Cancel and Tab returns.
+      await page.getByTestId("employee-run-confirm").focus();
+      await page.keyboard.press("Shift+Tab");
       await expect(page.getByTestId("employee-run-cancel")).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(page.getByTestId("employee-run-confirm")).toBeFocused();
+      await page.getByTestId("employee-run-cancel").focus();
       await shot(page, info, `${locale}-execution-review`);
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("employee-run-dialog")).toHaveCount(0);
@@ -251,6 +267,10 @@ for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", 
     // Populate real fake-driver Run/Turn history through the visible Owner dialog.
     await projectNav(page, dir, "board");
     await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+    const executionPanel = page.locator("aside").last();
+    if (!(await executionPanel.getByTestId("manager-task-technical-details").isVisible().catch(() => false))) {
+      await executionPanel.getByTestId("manager-task-details").click();
+    }
     await expand(page.getByTestId("employee-execution"));
     await page.getByTestId("employee-execution-harness").selectOption("claude-code");
     await page.getByTestId("employee-execution-prepare").click();
@@ -258,7 +278,19 @@ for (const width of [390, 768, 1024, 1280, 1440]) for (const theme of ["light", 
     await page.getByTestId("employee-run-confirm").click();
     await expect(page.getByTestId("employee-run-dialog")).toHaveCount(0);
     await expect.poll(async () => (await api(request, b, "GET", `/employee-execution/attempts?taskId=${task.id}`)).attempts[0]?.finishedAt).toBeTruthy();
-    const turns = page.getByTestId("employee-run-status").getByTestId("professional-turns");
+    // The task settled in Review, which unmounts the inline execution panel;
+    // the durable attempt and its turns live in the employee's history.
+    await page.keyboard.press("Escape");
+    await page.getByTestId("workspace-company").click();
+    await page.getByTestId("company-tab-staff").click();
+    await page.getByTestId("staff-row").filter({ hasText: "Ada" }).first().click();
+    await expect(page.getByTestId("employee-execution-history")).toBeVisible();
+    const entry = page.getByTestId("execution-history-entry").first();
+    const entryDetails = entry.locator("details").first();
+    if ((await entryDetails.getAttribute("open")) === null) {
+      await entryDetails.locator("> summary").first().click();
+    }
+    const turns = page.getByTestId("execution-history-status").getByTestId("professional-turns");
     await expand(turns);
     await expect(turns.getByTestId("professional-turn")).toHaveCount(1);
     await turns.scrollIntoViewIfNeeded();

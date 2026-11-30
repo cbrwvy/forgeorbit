@@ -1,7 +1,7 @@
 {
   "name": "forgeorbit",
   "version": "1.0.3",
-  "description": "Your agents. One orbit. — Local-first AI Agent Orchestrator for macOS Apple Silicon.",
+  "description": "Your agents. One orbit. \u2014 Local-first AI Agent Orchestrator for macOS Apple Silicon.",
   "type": "module",
   "private": true,
   "bin": {
@@ -32,7 +32,11 @@
     "test": "bun test --isolate",
     "version:next": "bun scripts/version.ts",
     "version:build": "bun scripts/version.ts build",
-    "verify:provenance": "bun scripts/verify-provenance.ts"
+    "verify:provenance": "bun scripts/verify-provenance.ts",
+    "test:smoke": "bun scripts/test-tiers.ts smoke",
+    "test:core": "bun scripts/test-tiers.ts core",
+    "test:regression": "bun scripts/test-tiers.ts regression",
+    "test:full": "bun scripts/test-tiers.ts full"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

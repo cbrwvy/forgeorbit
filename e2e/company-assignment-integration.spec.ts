@@ -91,7 +91,7 @@ test("Company → Employee → Assigned Task → Project → Cluster → Infrast
 
   // Assigned task → Kanban task details → back to the same employee card.
   await row.getByTestId("assigned-task-open").click();
-  await expect(page.locator("aside").getByText("Chain task")).toBeVisible();
+  await expect(page.locator("aside").getByRole("heading", { name: "Chain task", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close task details" }).click();
   await expect(page.getByTestId("employee-card")).toHaveAttribute("data-employee-id", ada.id);
 

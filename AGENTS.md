@@ -67,3 +67,31 @@ ForgeOrbit is a personal, single-developer macOS project developed directly in
 - Never commit or publish build artifacts, private QA materials, personal
   configurations, or secrets; audit outgoing changes for private data before
   every `git push`.
+
+## Test tiers and validation policy
+
+The test inventory is split into risk-based tiers (`bun run test:smoke`,
+`test:core`, `test:regression`, `test:full`; manifest:
+`scripts/test-tiers.json`, runner: `scripts/test-tiers.ts`, details:
+[`docs/testing-tiers.md`](docs/testing-tiers.md)). Match validation effort to
+the change instead of paying for the full suite every time:
+
+- **Documentation-only changes:** relevant static checks (i18n audit for copy,
+  `git diff --check`). No test tiers required.
+- **Small changes** (localized UI copy/layout, one pure function, one spec):
+  targeted tests for the touched area + `bun run test:smoke`.
+- **Feature changes:** targeted tests + `bun run test:core`.
+- **Major changes** (migrations, orchestration, provider runtime, security
+  boundaries, broad refactors): targeted tests + `bun run test:regression`.
+- **Release candidates / pre-push acceptance:** `bun run test:full` once.
+- **Security-sensitive changes:** the relevant *complete* security regression
+  coverage — Owner Trust, Emergency Stop, permissions/containment, credentials,
+  database migrations/backup, provider bindings, execution cancellation — even
+  if that exceeds the tier's nominal budget.
+
+Do not delete or weaken a test merely because it is expensive or failing:
+remove a test only when its contract was intentionally retired, and record the
+justification. Never use skip/todo/exclusions/retries to hide a failure. Reuse
+valid evidence for unchanged code rather than re-running the same suite; do not
+start repeated full-suite loops. E2E needs a host shell for the real Seatbelt
+project-test approvals and tmux-backed runs.
