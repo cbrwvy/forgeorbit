@@ -47,7 +47,17 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
   const proposal=page.getByTestId("head-pm-initiative-proposal"); await expect(proposal).toHaveAttribute("data-status","proposed");
   expect(await call("get","/head-pm/initiatives")).toEqual([]);
   await proposal.getByTestId("head-pm-initiative-proposal-approve").click(); await expect(proposal).toHaveAttribute("data-status","approved");
-  for (const dir of dirs) await page.locator(`[data-testid="head-pm-initiative-prepare"][data-path="${dir}"]`).click();
+  // The per-contribution prepare button was retired; the documented route
+  // prepares the draft delegations and the Owner approves them in the dock.
+  const initiatives = await call<HeadPmInitiativeView[]>("get","/head-pm/initiatives");
+  const initiativeId = initiatives[initiatives.length - 1]!.id;
+  for (const dir of dirs) {
+    const prepared = await request.post(`${b.apiBase}/head-pm/initiatives/${initiativeId}/contributions/${encodeURIComponent(dir)}/prepare-delegation`, { headers: { authorization: `Bearer ${b.apiToken}` }, data: {} });
+    expect(prepared.status(), await prepared.text()).toBe(201);
+  }
+  await page.reload();
+  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");
+  await page.getByTestId("head-pm-initiative-row").last().click();
   const detail=page.getByTestId("head-pm-initiative-detail");
   for (let n=0;n<2;n++) {
     const delegation=detail.getByTestId("portfolio-delegation").nth(n);
@@ -66,9 +76,15 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     for (let j=1;j<await includes.count();j++) await includes.nth(j).uncheck();
     await plan.getByTestId("manager-proposal-approve").click(); await expect(plan).toHaveAttribute("data-status","approved");
     const task=(await call<Task[]>("get","/tasks")).find(t=>t.workdir===dir)!; taskIds.push(task.id);
-    await plan.getByTestId("manager-item-open-task").first().click(); await page.getByTestId("supervised-live-admit").click(); await closeRun();
-    await plan.getByTestId("manager-item-open-task").first().click(); await page.getByTestId("supervised-live-ready").click();
+    await plan.getByTestId("manager-item-open-task").first().click();
+    await page.getByTestId("manager-task-primary").click();
+    await expect.poll(async () => ((await call<Task>("get",`/tasks/${task.id}`)) as { column: string }).column).toBe("inbox");
+    await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "triage");
+    await page.getByTestId("manager-task-primary").click();
+    await expect.poll(async () => ((await call<Task>("get",`/tasks/${task.id}`)) as { column: string }).column).toBe("ready");
     const assignment=page.getByTestId("task-assignment-panel"); await assignment.getByTestId("task-assignment-pick").selectOption({label:devs[n]!.name}); await assignment.getByTestId("task-assignment-save").click(); await expect(assignment.getByTestId("task-assignment-current")).toContainText(devs[n]!.name); await closeRun();
+    // Opening a task from the proposal switches the board behind the panel.
+    await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click(); await page.getByTestId("project-page-manager").click();
     await page.getByTestId("manager-tab-autonomy").click();
     await page.getByTestId(`orchestrated-batch-pick-${task.id}`).check(); await page.getByTestId("orchestrated-batch-create").click();
     await expect(page.getByTestId("batch-plan-summary")).toContainText(devs[n]!.name);
@@ -134,7 +150,7 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     await page.locator(`[data-testid="project-nav-item"][data-path="${dirs[n]}"]`).click(); await page.getByTestId("project-page-board").click();
     await page.getByRole("button",{name:(await call<Task>("get",`/tasks/${id}`)).title,exact:true}).click();
     await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
-    await page.getByTestId("supervised-live-done").click(); await closeRun();
+    await page.getByTestId("manager-task-primary").click(); await closeRun();
     expect((await call<Task>("get",`/tasks/${id}`)).column).toBe("done");
   }
   await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");

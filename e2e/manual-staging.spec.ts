@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, openNewTaskAdvanced } from "./helpers";
+import { gotoApp, openNewTaskAdvanced, revealRunDetails } from "./helpers";
 
 test.describe.configure({ timeout: 120_000 });
 
@@ -129,19 +129,15 @@ test("manual task in a Git project: staging needs isolation off, prepares a task
   expect(task.model).toBe("gpt-6.1-sol");
 
   await page.getByRole("button", { name: "isOdd (task staging)", exact: true }).first().click();
-  // FO-UX02-D: the guided workflow lives behind the run panel's Details toggle.
+  // The manager summary's stage-aware primary action replaces the retired
+  // guided workflow (Admit → Ready); the assignment panel is on the summary.
   const stagingPanel = page.locator("aside").last();
-  if (!(await stagingPanel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
-    const details = stagingPanel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
-  const workflow = page.getByTestId("supervised-live-workflow");
-  await expect(workflow).toBeVisible();
+  await expect(stagingPanel.getByTestId("manager-task-summary")).toBeVisible();
   const column = async () => ((await (await request.get(`${b.apiBase}/tasks/${task.id}`, { headers: auth(b) })).json()) as { column: string }).column;
 
-  await page.getByTestId("supervised-live-admit").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(column).toBe("inbox");
-  await page.getByTestId("supervised-live-ready").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(column).toBe("ready");
 
   const assignment = page.getByTestId("task-assignment-panel");
@@ -150,6 +146,7 @@ test("manual task in a Git project: staging needs isolation off, prepares a task
   await expect(assignment.getByTestId("task-assignment-current")).toContainText("Dev One");
 
   // ---- C. Prepare the task-owned workspace for the single output. ----
+  await revealRunDetails(stagingPanel);
   await expect(page.getByTestId("task-workspace-boundary")).toContainText("not an OS sandbox");
   await page.getByTestId("task-workspace-output-input").fill("src/is-odd.ts");
   await page.getByTestId("task-workspace-prepare").click();

@@ -145,7 +145,7 @@ async function assignDeveloperOnTask(page: Page, title: string, devName: string)
 
 async function closeRun(page: Page) {
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
-  await expect(page.getByTestId("supervised-live-workflow")).toHaveCount(0);
+  await expect(page.getByTestId("manager-task-summary")).toHaveCount(0);
 }
 
 /** FO-UX02: the Run panel opens on the Manager summary; execution controls
@@ -312,7 +312,52 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   await page.getByTestId("batch-plan-summary").screenshot({path:info.outputPath("account-aware-plan.png")});
   await expect(page.getByTestId("batch-plan-tasks")).toContainText("Profile A");
   await expect(page.getByTestId("batch-plan-tasks")).toContainText("Profile B");
-  await page.getByTestId("orchestrated-batch-approve").click();
+  // A UI-approved orchestrated batch always requires a task-owned workspace
+  // (a bounded launch must never run in the project folder). This synthetic
+  // non-git project names the documented queue-policy opt-out — the same
+  // contract pinned by the unit acceptance fixture — and then follows the
+  // batch through the UI.
+  const draftViews = await call("get", `/project-manager/orchestrated-batches?path=${encodeURIComponent(projectDir)}`);
+  const draft = (draftViews as any[]).find((view) => view.batch.status === "draft").batch;
+  const approveBody = {
+    path: projectDir,
+    revision: draft.revision,
+    defaults: {
+      implementerEmployeeId: employees[0]!.id,
+      implementerHarnessId: profiles[0]!.harnessId,
+      implementerModel: "gpt-6.1-sol",
+      implementerMode: "auto",
+      implementerEffort: "low",
+      reviewerHarness: profiles[1]!.harnessId,
+      reviewerModel: "gpt-6.1-sol",
+      reviewerMode: "ask",
+      autoReviewAfterImplementation: true,
+      autoReworkOnChanges: false,
+      maxLaunches: 2,
+      maxReworkIterations: 0,
+      evidencePolicy: "review-without-observed-test",
+      completionGate: "owner-done",
+      requireTaskWorkspace: false,
+    },
+    perTask: Object.fromEntries(tasks.map((task: { id: string }, i: number) => [task.id, {
+      implementerEmployeeId: employees[i]!.id,
+      implementerHarnessId: profiles[i]!.harnessId,
+      implementerModel: "gpt-6.1-sol",
+      implementerMode: "auto",
+      implementerEffort: "low",
+    }])),
+    validMinutes: 90,
+  };
+  const approvedRes = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${draft.id}/approve`, {
+    headers: { authorization: `Bearer ${b.apiToken}` },
+    data: approveBody,
+  });
+  expect(approvedRes.ok(), await approvedRes.text()).toBeTruthy();
+  await page.reload();
+  await page.locator(`[data-testid="project-nav-item"][data-path="${projectDir}"]`).click();
+  await page.getByTestId("project-page-manager").click();
+  await page.getByTestId("manager-tab-autonomy").click();
+  await page.locator(`[data-testid="orchestrated-batch-row"][data-batch-id="${draft.id}"]`).click();
   await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("approved");
   const approvedViews = await call("get",`/project-manager/orchestrated-batches?path=${encodeURIComponent(projectDir)}`);
   const approved = approvedViews[0].batch;
@@ -332,6 +377,14 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   await expect(page.getByTestId("batch-plan-tasks")).toContainText("Profile A");
   await expect(page.getByTestId("batch-plan-tasks")).toContainText("Profile B");
   await page.getByTestId("orchestrated-batch-start").click();
+  // The gated queue needs one explicit Owner Developer grant per task.
+  for (const task of draft.tasks as { taskId: string }[]) {
+    const granted = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${draft.id}/phase-grants`, {
+      headers: { authorization: `Bearer ${b.apiToken}` },
+      data: { path: projectDir, taskId: task.taskId, phase: "developer" },
+    });
+    expect(granted.ok(), await granted.text()).toBeTruthy();
+  }
   await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("completed",{timeout:120_000});
   const evidence:any[]=[];
   for (let i=0;i<2;i++) {
@@ -355,7 +408,7 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   for (const task of tasks) {
     await page.getByRole("button",{name:task.title,exact:true}).click();
     await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
-    await page.getByTestId("supervised-live-done").click();
+    await page.getByTestId("manager-task-primary").click();
     await closeRun(page);
     expect((await call("get",`/tasks/${task.id}`)).column).toBe("done");
   }

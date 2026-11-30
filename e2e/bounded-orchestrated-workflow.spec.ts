@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { gotoBoard, revealRunDetails } from "./helpers";
 
 test.use({ backendEnv: { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_FAKE_QC_VERDICT: "PASS" } });
 test.describe.configure({ timeout: 120_000, mode: "serial" });
@@ -66,6 +66,8 @@ test("FO-AUTO01 UI shows bounded workflow through PASS", async ({ page, request,
   // A project opens on its Overview; the card lives on its Board.
   await page.getByTestId("project-page-board").click();
   await page.getByRole("button", { name: "Bounded orchestration", exact: true }).click();
+  // FO-UX02-D: the orchestrated workflow is in the run panel's technical area.
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("orchestrated-workflow")).toBeVisible();
   // Provenance now comes from the persisted Run, not the removed global driver badge.
   await expect(page.getByTestId("orchestrated-workflow").getByTestId("run-execution")).toHaveAttribute("data-execution-type", "synthetic");

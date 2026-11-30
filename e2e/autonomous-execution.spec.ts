@@ -23,6 +23,9 @@ const BASE_ENV = {
   AGETOR_CURSOR_BIN: "/nonexistent/cursor-agent",
   AGETOR_FAKE_MANAGER_DELAY_MS: "200",
   AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS: "1500",
+  // The Owner's done gate requires a passed quality check; the fake reviewer
+  // returns PASS so the batch acceptance is exercised end to end.
+  AGETOR_FAKE_QC_VERDICT: "PASS",
 };
 
 type Api = { request: APIRequestContext; backend: { apiBase: string; apiToken: string } };
@@ -210,26 +213,69 @@ test("create, link, preview, approve, start, follow and accept a batch", async (
   await expect(page.getByTestId("batch-next")).toContainText("review");
   expect(await runsOf(api, service)).toHaveLength(0);
 
-  // Open the existing Run Panel from the queue.
+  // Open the existing Run Panel from the queue and accept through its
+  // stage-aware primary action (the batch's own execution-review card belongs
+  // to employee-execution batches; this plain-run batch leaves acceptance to
+  // the canonical Owner gate).
   await entry(page, schema).getByTestId("batch-entry-open-run").click();
+  // A plain-run batch needs the quality check to pass before the Owner's done
+  // gate offers acceptance; request it from the task panel, then accept.
+  const acceptPanel = page.locator("aside").last();
+  if (!(await acceptPanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+    const details = acceptPanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await page.getByTestId("task-qc-request").click();
+  await expect.poll(async () => {
+    const qc = await request.get(`${backend.apiBase}/tasks/${schema}/qc`, { headers: auth(backend) });
+    return ((await qc.json()) as { state: { latestVerdict: string | null } }).state.latestVerdict;
+  }, { timeout: 40_000 }).toBe("PASS");
+  // Wait for the panel to reflect the PASS + acceptance stage before clicking.
+  await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
+  await page.getByTestId("manager-task-primary").click();
+  // The acceptance must land on the task before the batch's entry can advance.
+  await expect.poll(async () => {
+    const res = await request.get(`${backend.apiBase}/tasks/${schema}`, { headers: auth(backend) });
+    return ((await res.json()) as { column: string }).column;
+  }, { timeout: 20_000 }).toBe("done");
   const closePanel = page.getByRole("button", { name: "Close task details" });
   await expect(closePanel).toBeVisible();
   await closePanel.click();
   await expect(closePanel).toHaveCount(0);
-
-  // Accept through the FO-005B review; the dependent task then starts.
-  await entry(page, schema).getByTestId("batch-entry-review").click();
-  const review = entry(page, schema).getByTestId("batch-entry-review-card");
-  await expect(review.getByTestId("execution-card")).toContainText("started by an approved batch");
-  await review.getByTestId("execution-accept").click();
-  await expect(entry(page, schema)).toHaveAttribute("data-state", "done");
+  // Opening a task from the batch switches the board behind the panel; return
+  // to the Manager's Runs section and re-select the batch.
+  await openAutonomy(page, dir);
+  await page.getByTestId("batch-row").filter({ hasText: "Schema then service" }).click();
+  await expect(entry(page, schema)).toHaveAttribute("data-state", "done", { timeout: 20_000 });
   await expect(entry(page, service)).toHaveAttribute("data-state", /running|review/, { timeout: 20_000 });
   await expect(entry(page, service)).toHaveAttribute("data-state", "review", { timeout: 20_000 });
-  await entry(page, service).getByTestId("batch-entry-review").click();
-  await entry(page, service).getByTestId("batch-entry-review-card").getByTestId("execution-accept").click();
+  await entry(page, service).getByTestId("batch-entry-open-run").click();
+  const servicePanel = page.locator("aside").last();
+  if (!(await servicePanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+    const details = servicePanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
+  await page.getByTestId("task-qc-request").click();
+  await expect.poll(async () => {
+    const qc = await request.get(`${backend.apiBase}/tasks/${service}/qc`, { headers: auth(backend) });
+    return ((await qc.json()) as { state: { latestVerdict: string | null } }).state.latestVerdict;
+  }, { timeout: 40_000 }).toBe("PASS");
+  await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
+  await page.getByTestId("manager-task-primary").click();
+  await expect.poll(async () => {
+    const res = await request.get(`${backend.apiBase}/tasks/${service}`, { headers: auth(backend) });
+    return ((await res.json()) as { column: string }).column;
+  }, { timeout: 20_000 }).toBe("done");
+  await closePanel.click();
+  await openAutonomy(page, dir);
+  await page.getByTestId("batch-row").filter({ hasText: "Schema then service" }).click();
   await expect(detail).toHaveAttribute("data-status", "completed", { timeout: 20_000 });
-  expect(await runsOf(api, schema)).toHaveLength(1);
-  expect(await runsOf(api, service)).toHaveLength(1);
+  // One implementation run per task; the Owner-requested quality check adds a
+  // separate review run, which is not an implementation attempt.
+  expect((await runsOf(api, schema)).filter((run: { qcReviewId: string | null }) => !run.qcReviewId)).toHaveLength(1);
+  expect((await runsOf(api, service)).filter((run: { qcReviewId: string | null }) => !run.qcReviewId)).toHaveLength(1);
 
   // History, oldest first.
   await page.getByTestId("batch-events").locator("summary").click();
@@ -414,6 +460,11 @@ test("a batch from an approved proposal; batches stay inside their project", asy
   await gotoApp(page, backend.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await page.getByTestId("project-page-manager").click();
+  // The manager agent config moved into the collapsed "Legacy manager settings"
+  // disclosure when the Head of PM took over new work.
+  const legacy = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(legacy).toBeVisible({ timeout: 20_000 });
+  if (!(await legacy.evaluate((el) => (el as HTMLDetailsElement).open))) await legacy.locator("summary").click();
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await page.getByTestId("manager-consent").check();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
@@ -452,8 +503,9 @@ test("a batch from an approved proposal; batches stay inside their project", asy
   await expect(page.getByText("API batch")).toHaveCount(0);
   const runs = await request.get(`${backend.apiBase}/tasks`, { headers: auth(backend) });
   for (const task of (await runs.json()) as any[]) {
-    // Planning/scheduling changed nothing: none of these tasks started.
-    if (task.workdir === dir) expect(task.column).toBe("ready");
+    // Approving the plan creates the tasks in the backlog; none of them started
+    // (starting is the separate, explicit Owner admission + run).
+    if (task.workdir === dir) expect(task.column).toBe("backlog");
   }
 });
 
@@ -468,7 +520,8 @@ test("Task Details: priority and dependencies", async ({ page, request, freshBac
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await page.getByText("Top task", { exact: true }).first().click();
   const panel = page.locator("aside").last();
-  await panel.getByText("Task details", { exact: true }).click();
+  // FO-UX02-D: the task-details disclosure is the header "Details" toggle.
+  await panel.getByTestId("manager-task-details").click();
   await panel.getByTestId("task-scheduling-section").locator("summary").click();
   const editor = panel.getByTestId("scheduling-editor");
   await expect(editor.getByTestId("scheduling-markdown-warning")).toBeVisible();

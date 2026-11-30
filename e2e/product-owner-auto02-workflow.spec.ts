@@ -141,7 +141,7 @@ async function assignDeveloperOnTask(page: Page, title: string, devName: string)
 
 async function closeRun(page: Page) {
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
-  await expect(page.getByTestId("supervised-live-workflow")).toHaveCount(0);
+  await expect(page.getByTestId("manager-task-summary")).toHaveCount(0);
 }
 
 test("FO-PRODUCT03 Owner UI: assign developers, two-task FO-AUTO02 batch, restart, Mark Done", async ({ page, request, product: b }, info) => {
@@ -209,11 +209,11 @@ test("FO-PRODUCT03 Owner UI: assign developers, two-task FO-AUTO02 batch, restar
   for (const title of titles) {
     const task = (await taskRows()).find((t) => t.title === title)!;
     await page.getByRole("button", { name: title, exact: true }).click();
-    await page.getByTestId("supervised-live-admit").click();
+    await page.getByTestId("manager-task-primary").click();
     await expect.poll(async () => (await call<Task>("get", `/tasks/${task.id}`)).column).toBe("inbox");
     await closeRun(page);
     await page.getByRole("button", { name: title, exact: true }).click();
-    await page.getByTestId("supervised-live-ready").click();
+    await page.getByTestId("manager-task-primary").click();
     await expect.poll(async () => (await call<Task>("get", `/tasks/${task.id}`)).column).toBe("ready");
     await closeRun(page);
   }
@@ -336,13 +336,20 @@ test("FO-PRODUCT03 Owner UI: assign developers, two-task FO-AUTO02 batch, restar
   await page.getByTestId("workspace-overview").click(); await page.getByTestId("workspace-attention").click();
   for (const title of titles) {
     const row = page.getByTestId("attention-row").filter({ hasText: title });
+    await expect(row).toBeVisible({ timeout: 20_000 });
     await expect(row).toHaveAttribute("data-kind", "qc-owner");
     await row.getByTestId("attention-open").click();
+    // FO-UX02-D: the QC history lives in the run panel's technical area.
+    const attentionPanel = page.locator("aside").last();
+    if (!(await attentionPanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+      const details = attentionPanel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
     await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible();
     await page.getByTestId("runs-list").getByRole("button").click();
     await expect(page.getByTestId("runs-list")).toContainText("Run #2");
-    await page.getByTestId("supervised-live-done").click();
+    await page.getByTestId("manager-task-primary").click();
     await expect.poll(async () => {
       const t = (await allTasks()).find((x) => x.title === title)!;
       return t.column;

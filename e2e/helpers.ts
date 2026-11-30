@@ -337,6 +337,18 @@ export async function openNewTaskAdvanced(form: Locator): Promise<void> {
   await expect(details).toHaveJSProperty("open", true);
 }
 
+/** FO-UX02-D: reveal the run panel's technical area (transcript, employee
+ *  execution, QC, workspace, terminals) when it is collapsed. Idempotent: the
+ *  header "Details" toggle is per-task UI state, so opening a second task
+ *  needs this again. */
+export async function revealRunDetails(panel: Locator): Promise<void> {
+  const technical = panel.getByTestId("manager-task-technical-details");
+  if (await technical.isVisible().catch(() => false)) return;
+  const details = panel.getByTestId("manager-task-details");
+  if (await details.isVisible().catch(() => false)) await details.click();
+  await expect(technical).toBeVisible();
+}
+
 /**
  * FO-UX02-E: the All-tasks board defaults to the "Active only" archive filter,
  * which hides Done tasks. A spec that inspects a finished task's card must

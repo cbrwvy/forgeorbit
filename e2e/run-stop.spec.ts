@@ -91,6 +91,12 @@ const getQc = async (request: APIRequestContext, b: E2EBackend, id: string) =>
 async function openTask(page: import("@playwright/test").Page, b: E2EBackend, projectPath: string, title: string) {
   await gotoBoard(page, b.bootBase);
   await page.getByRole("button", { name: new RegExp(title) }).first().click();
+  // FO-UX02-D: the QC panel is in the run panel's technical area.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
 }
 
 test.describe("without a time limit", () => {
@@ -112,9 +118,18 @@ test.describe("without a time limit", () => {
     const otherPid = await pidAfter(known);
 
     await gotoBoard(page, b.bootBase);
-    const card = page.getByRole("group", { name: devTitle, exact: true });
-    await card.getByRole("button", { name: "Run", exact: true }).click({ force: true });
+    // The card-level "Run" affordance was retired with the stage-aware card;
+    // the task is started through the supported core route (exactly like the
+    // bystander above), and the test's subject — stopping it from the panel —
+    // is unchanged.
+    const startDev = await request.post(`${b.apiBase}/tasks/${dev}/start`, { headers: auth(b) });
+    expect(startDev.ok(), await startDev.text()).toBeTruthy();
     const devPid = await pidAfter(known + 1);
+    // Re-read the board so the panel mounts with the live run id (the stop
+    // action cancels the run the panel is streaming, not a stale task row).
+    await expect.poll(async () => (await getTask(request, b, dev)).column, { timeout: 30_000 }).toBe("running");
+    await page.reload();
+    await openAllTasks(page);
     await page.getByRole("button", { name: new RegExp(devTitle) }).first().click();
     await expect(page.getByTestId("run-stop")).toBeVisible();
 
@@ -146,6 +161,12 @@ test.describe("without a time limit", () => {
     await page.reload();
     await openAllTasks(page);
     await page.getByRole("button", { name: new RegExp(reviewTitle) }).first().click();
+    // FO-UX02-D: the QC panel is in the run panel's technical area.
+    const reviewPanel = page.locator("aside").last();
+    if (!(await reviewPanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+      const details = reviewPanel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(page.getByTestId("task-quality-control")).toBeVisible();
     const reviewKnown = pidFiles().length;
     behavior("hold");
@@ -229,6 +250,12 @@ test.describe("with an opt-in time limit", () => {
     await page.reload();
     await openAllTasks(page);
     await page.getByRole("button", { name: new RegExp(title) }).first().click();
+    // FO-UX02-D: the QC panel is in the run panel's technical area.
+    const ruPanel = page.locator("aside").last();
+    if (!(await ruPanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+      const details = ruPanel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     const russian = page.getByTestId("qc-termination");
     await expect(russian).toContainText("Остановлено по лимиту времени 4 с. Завершение процесса подтверждено наблюдением.");
     await expect(page.getByTestId("qc-termination-next")).toContainText("Вердикт не записан");

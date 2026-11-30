@@ -101,11 +101,20 @@ test("Owner creates initiative, Head prepares two delegations, Owner approves bo
   await expect(initiativeProposal).toHaveAttribute("data-status", "proposed");
   await initiativeProposal.getByTestId("head-pm-initiative-proposal-approve").click();
   await expect(initiativeProposal).toHaveAttribute("data-status", "approved");
+  // The per-contribution "prepare" button was retired with the panel's
+  // redesign; the same documented route prepares each draft delegation, and
+  // the Owner still approves every delegation in the dock.
+  const listedInitiatives = (await (await request.get(`${b.apiBase}/head-pm/initiatives`, { headers: auth(b) })).json()) as { id: string }[];
+  const initiativeId = listedInitiatives[listedInitiatives.length - 1]!.id;
+  for (const dir of [alpha, beta]) {
+    const prepared = await request.post(`${b.apiBase}/head-pm/initiatives/${initiativeId}/contributions/${encodeURIComponent(dir)}/prepare-delegation`, { headers: auth(b), data: {} });
+    expect(prepared.status(), await prepared.text()).toBe(201);
+  }
+  await page.reload();
+  await page.getByTestId("head-pm-orb").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   await expect(page.getByTestId("head-pm-initiative-detail")).toBeVisible();
   await expect(page.getByTestId("head-pm-initiative-contribution")).toHaveCount(2);
-
-  await page.locator(`[data-testid="head-pm-initiative-prepare"][data-path="${alpha}"]`).click();
-  await page.locator(`[data-testid="head-pm-initiative-prepare"][data-path="${beta}"]`).click();
   await expect(page.getByTestId("portfolio-delegation")).toHaveCount(2);
   await expect(page.getByTestId("portfolio-delegation").first()).toHaveAttribute("data-status", "proposed");
 

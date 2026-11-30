@@ -100,7 +100,7 @@ async function project(page: Page, dir: string, surface: string) {
 }
 async function closeRun(page: Page) {
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
-  await expect(page.getByTestId("supervised-live-workflow")).toHaveCount(0);
+  await expect(page.getByTestId("manager-task-summary")).toHaveCount(0);
 }
 
 // All Owner workflow transitions use UI. Registry/config/notes are fixture setup;
@@ -226,20 +226,36 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   const qc = () => call<{ state: TaskQcState; reviews: TaskQcReview[] }>("get", `/tasks/${task.id}/qc`);
   expect((await request.post(`${b.apiBase}/tasks/${task.id}/start`, { headers: { authorization: `Bearer ${b.apiToken}` } })).status()).toBe(400);
   await proposal.getByTestId("manager-item-open-task").click();
-  await page.getByTestId("supervised-live-admit").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await row()).column).toBe("inbox");
   expect(await runs()).toEqual([]);
   await closeRun(page);
+  // Opening a task from the proposal switches the board behind the panel; the
+  // Manager page's own tabs are the inbox and conversation.
+  await project(page, alpha, "manager");
   await page.getByTestId("manager-tab-inbox").click();
   await expect(page.getByTestId("manager-inbox-task-entry")).toHaveCount(1);
   await page.getByTestId("manager-inbox-task-entry").click();
-  await page.getByTestId("supervised-live-ready").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await row()).column).toBe("ready");
   expect(await runs()).toEqual([]);
   await closeRun(page);
+  // The inbox entry's panel is opened from the board; return to the Manager page.
+  await project(page, alpha, "manager");
   await page.getByTestId("manager-tab-chat").click();
-  await page.getByTestId("manager-composer").fill("Please assign the open task to a worker");
-  await page.getByTestId("manager-send").click();
+  // The Manager page is read-only since the Head of PM unification; the turn is
+  // arranged through the documented core route the retired composer used.
+  const assignTurn = await request.post(`${b.apiBase}/project-manager/messages`, {
+    headers: { authorization: `Bearer ${b.apiToken}` },
+    data: { path: alpha, text: "Please assign the open task to a worker" },
+  });
+  expect(assignTurn.status(), await assignTurn.text()).toBe(202);
+  const { turn: assignTurnRow } = (await assignTurn.json()) as { turn: { id: string } };
+  await expect.poll(async () => {
+    const res = await request.get(`${b.apiBase}/project-manager/turns/${assignTurnRow.id}`, { headers: { authorization: `Bearer ${b.apiToken}` } });
+    return ((await res.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+  await project(page, alpha, "manager");
   const assignment = page.getByTestId("assignment-proposal");
   await expect(assignment).toHaveCount(1);
   await expect(assignment.getByTestId("assignment-proposal-task")).toHaveText(task.title);
@@ -274,7 +290,9 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   const attempts = await call<{ attempts: EmployeeRunView[] }>("get", `/employee-execution/attempts?taskId=${task.id}`);
   expect(attempts.attempts).toHaveLength(1);
   expect(attempts.attempts[0]).toMatchObject({ runId: implementation.id, provenance: { approval: "owner" } });
-  await expect(page.getByTestId("supervised-live-fake-badge")).toBeVisible();
+  // The retired guided workflow's fake-driver badge is now the QC panel's
+  // run-execution badge (the panel is open above).
+  await expect(page.getByTestId("run-execution").first()).toHaveAttribute("data-execution-type", "synthetic");
   await page.getByTestId("task-qc-reviewer-harness").selectOption("claude-code");
   await page.getByTestId("task-qc-reviewer-model").fill("haiku-5.5");
   await page.getByTestId("task-qc-request").click();
@@ -320,9 +338,10 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   await expect(progress).toContainText(/review: 1/i);
   await progress.scrollIntoViewIfNeeded();
   await expect(progress).toBeVisible();
-  await page.getByTestId("supervised-live-done").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await row()).column).toBe("done");
-  await expect(page.getByTestId("supervised-live-phase")).toHaveText("Done");
+  // The retired workflow phase is the summary's stage badge now.
+  await expect(page.getByTestId("manager-task-status")).toHaveAttribute("data-stage", "accepted");
   const runList = page.getByTestId("runs-list");
   await runList.getByRole("button").click();
   await expect(runList.getByRole("listitem")).toHaveCount(1);

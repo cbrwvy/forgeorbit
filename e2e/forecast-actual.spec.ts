@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, openProjectAnalytics } from "./helpers";
+import { gotoApp, openProjectAnalytics, revealRunDetails } from "./helpers";
 
 /**
  * FO-FORECAST-ACTUAL01: one supervised task from a saved estimate to a recorded
@@ -64,14 +64,19 @@ async function openPlan(page: Page, dir: string) {
 /** The existing supervised steps: admit, ready, assign a worker, prepare and confirm the run. */
 async function superviseRun(page: Page, request: APIRequestContext, b: E2EBackend, taskId: string, worker: string) {
   const status = async () => (await call<{ column: string }>(request, b, "GET", `/tasks/${taskId}`)).column;
-  await page.getByTestId("supervised-live-admit").click();
+  // The manager summary's stage-aware primary action replaces the retired
+  // guided workflow (Admit → Ready); the assignment panel lives on the summary.
+  const panel = page.locator("aside").last();
+  await expect(panel.getByTestId("manager-task-summary")).toBeVisible();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(status).toBe("inbox");
-  await page.getByTestId("supervised-live-ready").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(status).toBe("ready");
   const assignment = page.getByTestId("task-assignment-panel");
   await assignment.getByTestId("task-assignment-pick").selectOption({ label: worker });
   await assignment.getByTestId("task-assignment-save").click();
   await expect(assignment.getByTestId("task-assignment-current")).toContainText(worker);
+  await revealRunDetails(panel);
   const execution = page.getByTestId("employee-execution");
   await execution.locator(":scope > summary").click();
   await page.getByTestId("employee-execution-harness").selectOption("claude-code");
@@ -123,13 +128,6 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
   await openPlan(page, alpha);
   const row = page.locator(`[data-testid="goal-journey-row"][data-task-id="${taskId}"]`);
   await row.getByTestId("goal-journey-open").click();
-  // FO-UX02-D: the run panel opens on the Manager summary; the guided steps
-  // live in the technical area behind the header "Details" toggle.
-  const panel = page.locator("aside").last();
-  if (!(await panel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
-    const details = panel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
   await superviseRun(page, request, b, taskId, "Ada");
 
   // 3. Independent review through the same panel, then the Owner's explicit acceptance.
@@ -137,9 +135,12 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
   await page.getByTestId("task-qc-reviewer-model").fill("haiku-5.5");
   await page.getByTestId("task-qc-request").click();
   await expect.poll(async () => (await call<any>(request, b, "GET", `/tasks/${taskId}/qc`)).state.latestVerdict, { timeout: 40_000 }).toBe("PASS");
-  await page.getByRole("button", { name: "Close task details", exact: true }).click();
-  await row.getByTestId("goal-journey-accept").click();
+  // Owner acceptance is the panel's stage-aware primary action on the summary;
+  // wait for the panel to observe the finished review first.
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await call<{ column: string }>(request, b, "GET", `/tasks/${taskId}`)).column).toBe("done");
+  await page.getByRole("button", { name: "Close task details", exact: true }).click();
 
   // The baseline is the revision frozen to the first Developer run. Assigning the worker
   // changed the plan, so Start saved a fresh revision; the Owner's earlier one stays in history.
@@ -152,6 +153,7 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
 
   // 4. The compact comparison on the completed task.
   const mark = writes.length;
+  await openPlan(page, alpha);
   await row.getByTestId("goal-journey-open").click();
   const compact = page.getByTestId("task-forecast-actual");
   await compact.scrollIntoViewIfNeeded();

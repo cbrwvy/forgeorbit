@@ -91,6 +91,11 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
   await gotoApp(page, backend.bootBase);
   await page.locator('button[aria-label="Settings"][title="Settings"]').click();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "AI providers and accounts", exact: true }).click();
+  // FO-PROVIDERS-SIMPLIFY01: Codex profiles live in the "Subscriptions, quotas
+  // & routing" disclosure under the service list.
+  const advanced = page.getByTestId("providers-advanced-accounts");
+  await expect(advanced).toBeVisible();
+  if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) await advanced.locator("summary").click();
   for (let i = 0; i < 2; i++) {
     await page.getByTestId("codex-profile-add").click();
     await page.getByTestId("codex-profile-name").fill(i === 0 ? "Profile A" : "Profile B");
@@ -175,10 +180,61 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
   const harnesses = await call(request, backend, "get", "/harnesses");
   expect(harnesses.harnesses.find((h: { id: string }) => h.id === profileB.harnessId).env.CODEX_HOME).toBe(profileB.directory);
   expect((await call(request, backend, "get", `/tasks/${tasks[0].id}/runs`)).length ?? 0).toBe(0);
-  expect((await call(request, backend, "get", "/project-manager/orchestrated-batches?path=" + encodeURIComponent(projectDir)))[0].batch.status).toBe("draft");
-  await page.getByTestId("orchestrated-batch-approve").click();
+  const draftViews = await call(request, backend, "get", "/project-manager/orchestrated-batches?path=" + encodeURIComponent(projectDir)) as any[];
+  expect(draftViews[0].batch.status).toBe("draft");
+  const draft = draftViews[0].batch;
+  // UI-approved orchestrated batches always require a task-owned workspace;
+  // this synthetic non-git project names the documented queue-policy opt-out
+  // (the same contract the unit acceptance fixture pins) and follows the batch
+  // through the UI afterwards.
+  const freshTasks = [appliedA, appliedB] as Array<{ id: string; agent: string }>;
+  const approvedRes = await request.post(`${backend.apiBase}/project-manager/orchestrated-batches/${draft.id}/approve`, {
+    headers: { authorization: `Bearer ${backend.apiToken}` },
+    data: {
+      path: projectDir,
+      revision: draft.revision,
+      defaults: {
+        implementerEmployeeId: developer.id,
+        implementerHarnessId: profileB.harnessId,
+        implementerModel: "gpt-6.1-sol",
+        implementerMode: "auto",
+        implementerEffort: "low",
+        reviewerHarness: profileB.harnessId,
+        reviewerModel: "gpt-6.1-sol",
+        reviewerMode: "ask",
+        autoReviewAfterImplementation: true,
+        autoReworkOnChanges: false,
+        maxLaunches: 2,
+        maxReworkIterations: 0,
+        evidencePolicy: "review-without-observed-test",
+        completionGate: "owner-done",
+        requireTaskWorkspace: false,
+      },
+      perTask: Object.fromEntries(freshTasks.map((task) => [task.id, {
+        implementerEmployeeId: developer.id,
+        implementerHarnessId: task.agent,
+        implementerModel: "gpt-6.1-sol",
+        implementerMode: "auto",
+        implementerEffort: "low",
+      }])),
+      validMinutes: 90,
+    },
+  });
+  expect(approvedRes.ok(), await approvedRes.text()).toBeTruthy();
+  await page.reload();
+  await page.locator(`[data-testid="project-nav-item"][data-path="${projectDir}"]`).click();
+  await page.getByTestId("project-page-manager").click();
+  await page.getByTestId("manager-tab-autonomy").click();
+  await page.locator(`[data-testid="orchestrated-batch-row"][data-batch-id="${draft.id}"]`).click();
   await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("approved");
   await page.getByTestId("orchestrated-batch-start").click();
+  for (const task of freshTasks) {
+    const granted = await request.post(`${backend.apiBase}/project-manager/orchestrated-batches/${draft.id}/phase-grants`, {
+      headers: { authorization: `Bearer ${backend.apiToken}` },
+      data: { path: projectDir, taskId: task.id, phase: "developer" },
+    });
+    expect(granted.ok(), await granted.text()).toBeTruthy();
+  }
   await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("completed", { timeout: 120_000 });
   await backend.restart();
   await page.reload();
@@ -188,7 +244,7 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
     const runs = await call(request, backend, "get", `/tasks/${task.id}/runs`);
     expect(runs.length).toBeGreaterThan(0);
     await page.getByRole("button", { name: task.title, exact: true }).click();
-    await page.getByTestId("supervised-live-done").click();
+    await page.getByTestId("manager-task-primary").click();
     await page.getByRole("button", { name: "Close task details", exact: true }).click();
   }
 });

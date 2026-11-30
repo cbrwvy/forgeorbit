@@ -107,15 +107,13 @@ test("FO-LIVE01 supervised chain: intake → employee run → QC → owner done"
   // A project opens on its Overview; the card lives on its Board.
   await page.getByTestId("project-page-board").click();
   await page.getByRole("button", { name: "Supervised live task", exact: true }).click();
-  // FO-UX02-D: the guided workflow lives in the run panel's technical area.
+  // The manager summary is the current surface for the stage/outcome; the QC
+  // panel (and its run-execution badge) is in the technical area.
   const panel = page.locator("aside").last();
-  if (!(await panel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
-    const details = panel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
-  await expect(page.getByTestId("supervised-live-workflow")).toBeVisible();
-  await expect(page.getByTestId("supervised-live-fake-badge")).toBeVisible();
+  await expect(panel.getByTestId("manager-task-summary")).toBeVisible();
+  await page.getByTestId("manager-task-details").click();
   await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible();
+  await expect(page.getByTestId("run-execution").first()).toHaveAttribute("data-execution-type", "synthetic");
 
   const qc = await request.get(`${b.apiBase}/tasks/${task.id}/qc`, { headers: auth(b) });
   expect((await qc.json()).state.awaitingOwnerApproval).toBe(true);

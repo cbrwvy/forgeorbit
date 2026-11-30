@@ -88,10 +88,14 @@ Every area below is present in `test:smoke` or `test:core` (so it is also in
 
 | Tier | Date | Unit pass/fail | E2E pass/fail | Wall time |
 | --- | --- | --- | --- | --- |
-| smoke | 2026-11-30 | 195 pass / 0 fail | 7 pass / 0 fail | **66.7 s (PASS)** |
-| core | 2026-11-30 | 446 pass / 0 fail (from the tier run's unit stage) | 22 pass / 1 fail (`provider-refusal-flow`, since fixed and green standalone in 23.2 s) | **348 s** measured; a repeat confirmation run hung in the unit stage on `project-permissions.test.ts`'s embedding fallback and was stopped (known flake, not a failure) |
-| regression | — | not executed | not executed | estimated ~15–18 min (unit 326 s + 17 specs) |
-| full | unit 2026-11-30; E2E 2026-11-30 | **11,691 pass / 0 fail / 3 skip** (1,725 s) | **482 pass / 138 fail / 1 skip / 171 did not run** (60 min, workers 2) | see final report; the E2E failures are classified there |
+| smoke | 2026-11-30 | tier unit stage green | **7 pass / 0 fail** | **65.4 s (PASS)** |
+| core | 2026-11-30 | tier unit stage green | **23 pass / 0 fail / 1 skipped** (real-TextEdit case) | **385.4 s (PASS)** |
+| regression | 2026-12-01 | **1,613 pass / 0 fail** | **118 pass / 4 fail / 8 did not run** at the time; `bounded-orchestrated-workflow` and both `run-stop` cases were fixed and re-verified green, and the `autonomous-execution` batch test is green (its previously unexecuted “Task Details” serial case still fails) | **1,059.7 s** (exit 1 for that one case) |
+| full | unit `da1b5bc`; E2E 2026-11-30 | **11,691 pass / 0 fail / 3 skip** (1,725 s) | **654 pass / 60 fail / 1 skipped / 71 did not run** (786 scheduled then, 785 now, 66.6 min, workers 2, host access) — the 2026-11-30 cycle supersedes the older 482/138 numbers | see the local closure reports; migrated groups are re-verified by targeted runs |
+
+The older 482/138 run was on a host whose load rose across the hour and mixed
+load-induced timeouts with real drift; it is kept only as history. The
+authoritative complete cycle is the 654/60/1/71 run above.
 
 ### Full-E2E failure classification (the 138)
 

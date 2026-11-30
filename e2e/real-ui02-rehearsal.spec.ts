@@ -88,14 +88,18 @@ test("the whole journey: Head creates, Head proposes staging, Developer implemen
   await call(request, b, "PATCH", `/tasks/${taskId}`, { prompt: `${original.prompt}\n${FAKE_TASK_FILES_MARKER}:${JSON.stringify({ writes: [{ path: "src/is-odd.ts", contents: isOddSource }] })}` });
 
   // --- Between calls, ordinary clicks on the task: admit, assign the Developer, make it Ready --------------------
+  // A settled proposal collapses to a summary row; expand it to reach its actions.
+  if (await card.getByTestId("head-pm-board-expand").isVisible().catch(() => false)) await card.getByTestId("head-pm-board-expand").click();
   await card.getByTestId("head-pm-board-open-task").click();
-  await expect(page.getByTestId("supervised-live-workflow")).toBeVisible();
-  await page.getByTestId("supervised-live-admit").click();
+  await expect(page.getByTestId("manager-task-summary")).toBeVisible();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await taskState(taskId)).column).toBe("inbox");
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "triage");
   await page.getByTestId("task-assignment-pick").selectOption(developer.id);
   await page.getByTestId("task-assignment-save").click();
   await expect(page.getByTestId("task-assignment-current")).toContainText("Dev One");
-  await page.getByTestId("supervised-live-ready").click();
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "triage");
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await taskState(taskId)).column).toBe("ready");
 
   // --- Call 2: Head proposes staging; the Owner grants it ------------------------------------------------------
@@ -113,6 +117,12 @@ test("the whole journey: Head creates, Head proposes staging, Developer implemen
 
   // --- Call 3: the Developer. Prepare, review, confirm ---------------------------------------------------------
   if (await page.getByTestId("head-pm-close").isVisible().catch(() => false)) await page.getByTestId("head-pm-close").click();
+  // FO-UX02-D: the employee execution block is in the run panel's technical area.
+  const runPanel = page.locator("aside").last();
+  if (!(await runPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
+    const details = runPanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(page.getByTestId("employee-execution")).toBeVisible();
   await page.getByTestId("employee-execution").locator("summary").click();
   await page.getByTestId("employee-execution-harness").selectOption("codex");
@@ -153,6 +163,6 @@ test("the whole journey: Head creates, Head proposes staging, Developer implemen
   expect(afterQc.qcState).toMatchObject({ latestVerdict: "PASS", awaitingOwnerApproval: true });
   // PASS leaves the task in Review. Only the Owner's separate Accept moves it to Done.
   expect(afterQc.column).toBe("review");
-  await page.getByTestId("supervised-live-done").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await taskState(taskId)).column).toBe("done");
 });

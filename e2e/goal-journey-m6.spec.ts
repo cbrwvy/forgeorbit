@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, putPreference } from "./helpers";
+import { gotoApp, putPreference, revealRunDetails } from "./helpers";
 import type { Task, TaskQcReview, TaskQcState } from "../src/shared/types.ts";
 
 /**
@@ -90,21 +90,20 @@ async function giveGoal(page: Page, dir: string, text = GOAL_TEXT) {
 async function admitAssignAndRun(page: Page, request: APIRequestContext, b: E2EBackend, taskId: string, workerName: string) {
   const row = page.locator(`[data-testid="goal-journey-row"][data-task-id="${taskId}"]`);
   await row.getByTestId("goal-journey-open").click();
-  // FO-UX02-D: the run panel opens on the Manager summary; the guided steps
-  // live in the technical area behind the header "Details" toggle.
+  // The run panel opens on the Manager summary, whose stage-aware primary
+  // action is the current equivalent of the retired guided workflow: Admit,
+  // then Ready, with the assignment panel on the summary itself.
   const panel = page.locator("aside").last();
-  if (!(await panel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
-    const details = panel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
-  await page.getByTestId("supervised-live-admit").click();
+  await expect(panel.getByTestId("manager-task-summary")).toBeVisible();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await call<Task>(request, b, "GET", `/tasks/${taskId}`)).column).toBe("inbox");
-  await page.getByTestId("supervised-live-ready").click();
+  await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await call<Task>(request, b, "GET", `/tasks/${taskId}`)).column).toBe("ready");
   const assignment = page.getByTestId("task-assignment-panel");
   await assignment.getByTestId("task-assignment-pick").selectOption({ label: workerName });
   await assignment.getByTestId("task-assignment-save").click();
   await expect(assignment.getByTestId("task-assignment-current")).toContainText(workerName);
+  await revealRunDetails(panel);
   const execution = page.getByTestId("employee-execution");
   await execution.locator(":scope > summary").click();
   await page.getByTestId("employee-execution-harness").selectOption("claude-code");
@@ -124,7 +123,7 @@ async function admitAssignAndRun(page: Page, request: APIRequestContext, b: E2EB
 
 async function closeTaskPanel(page: Page) {
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
-  await expect(page.getByTestId("supervised-live-workflow")).toHaveCount(0);
+  await expect(page.getByTestId("manager-task-summary")).toHaveCount(0);
 }
 
 test("goal → plan → approve → run → quality check → explicit acceptance", async ({ page, request, freshBackend: b }, info) => {
@@ -177,6 +176,8 @@ test("goal → plan → approve → run → quality check → explicit acceptanc
   // 5. Admit, assign, prepare and confirm the run through the existing task panel steps.
   await admitAssignAndRun(page, request, b, task!.id, worker.name);
   await closeTaskPanel(page);
+  // Re-read the Plan page (its rows refresh after the panel's run).
+  await openProjectPlan(page, alpha);
 
   // 6. Finished is not accepted, and no quality check has run: the page says exactly that.
   await expect(row).toHaveAttribute("data-phase", "awaiting-qc", { timeout: 20_000 });
@@ -187,12 +188,20 @@ test("goal → plan → approve → run → quality check → explicit acceptanc
 
   // 7. Request the quality check from the task, as the existing flow does.
   await row.getByTestId("goal-journey-open").click();
+  // FO-UX02-D: the QC controls are in the run panel's technical area.
+  const qcPanel = page.locator("aside").last();
+  if (!(await qcPanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+    const details = qcPanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await page.getByTestId("task-qc-reviewer-harness").selectOption("claude-code");
   await page.getByTestId("task-qc-reviewer-model").fill("haiku-5.5");
   await page.getByTestId("task-qc-request").click();
   await expect.poll(async () => (await call<{ state: TaskQcState }>(request, b, "GET", `/tasks/${task!.id}/qc`)).state.latestVerdict, { timeout: 40_000 }).toBe("PASS");
   await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
   await closeTaskPanel(page);
+  // Re-read the Plan page (the row list refreshes after the panel's QC).
+  await openProjectPlan(page, alpha);
 
   // 8. QC PASS is not acceptance: the task is still in Review and Accept is the Owner's call.
   expect((await call<Task>(request, b, "GET", `/tasks/${task!.id}`)).column).toBe("review");
