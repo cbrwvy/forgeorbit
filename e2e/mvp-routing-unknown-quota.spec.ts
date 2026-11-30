@@ -30,10 +30,23 @@ async function setup(request: APIRequestContext, backend: E2EBackend) {
   return { dir, ada, task, assigned };
 }
 
+/**
+ * The run panel opens on the Manager summary. The router preview and the
+ * Employee Execution form (like the transcript and the composer) live in the
+ * technical area behind the header "Details" toggle, so reveal it first.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openTask(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Route without a verified quota" }).click();
+  await revealTechnical(page);
 }
 
 test("unknown quota abstains automatically and still allows an explicit owner choice", async ({ page, request, freshBackend: backend }) => {

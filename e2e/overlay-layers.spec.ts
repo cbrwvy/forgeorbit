@@ -16,7 +16,9 @@ test.describe.configure({ mode: "serial" });
 const auth = (b: E2EBackend) => ({ authorization: `Bearer ${b.apiToken}` });
 
 async function expectPopoverOnTop(page: Page, label: string, viaScript = false): Promise<void> {
-  const chip = page.locator('header button[aria-haspopup="dialog"]').first();
+  // The AI-service chips also open dialogs; the usage chip is the one whose
+  // tooltip is "<harness> usage".
+  const chip = page.locator('header button[title$="usage"]').first();
   if (viaScript) await chip.evaluate((el) => (el as HTMLButtonElement).click());
   else await chip.click();
   const popover = page.getByRole("dialog", { name: /usage$/i }).first();

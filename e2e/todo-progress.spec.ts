@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { gotoBoard, openAllTasks } from "./helpers";
 
 /**
  * Mirrors `FAKE_CLAUDE_TODOS_PROMPT_MARKER` in `src/bun/agents.ts` (kept as a
@@ -63,7 +63,8 @@ async function createAndStartFakeTodoTask(
   const prompt = `${FAKE_CLAUDE_TODOS_PROMPT_MARKER} ${title}`;
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -90,6 +91,15 @@ function taskCard(page: Page, title: string): Locator {
   return page.locator('[data-testid="task-card"]').filter({ hasText: title });
 }
 
+/** FO-UX02-E: a compact card keeps its metadata badges in its own Details
+ *  disclosure; open it the way a person does. */
+async function openCardDetails(card: Locator): Promise<void> {
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
+
 function runPanel(page: Page) {
   return page.locator("aside").last();
 }
@@ -101,6 +111,12 @@ function runPanel(page: Page) {
 async function openTask(page: Page, title: string) {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -149,6 +165,10 @@ test.describe("todo progress tracker", () => {
     // fake-todo tasks on the board, each carrying the same "0 of 2" badge.
     // The board list polls every 2s (App.tsx), so give it real headroom past
     // the default assertion timeout.
+    // The run panel covers the board; close it before touching the card.
+    await page.getByRole("button", { name: "Close task details" }).click();
+    await expect(page.locator('[data-testid="send-textarea"]')).toHaveCount(0);
+    await openCardDetails(taskCard(page, title));
     const badge = taskCard(page, title).locator('[title="0 of 2 tasks done"]');
     await expect(badge).toBeVisible({ timeout: 10_000 });
     await expect(badge.getByText("0/2", { exact: true })).toBeVisible();

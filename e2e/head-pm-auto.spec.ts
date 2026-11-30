@@ -36,7 +36,7 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
   await call("put","/portfolio-manager/config",{config});
   for (const dir of dirs) await call("put","/project-manager/config",{path:dir,config});
   await gotoApp(page,b.bootBase);
-  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");
   await page.getByTestId("head-pm-composer").fill("Coordinate authentication improvements across Project Alpha and Project Beta. Assign preparation to their project managers.");
   await page.getByTestId("head-pm-send").click();
   const proposal=page.getByTestId("head-pm-initiative-proposal"); await expect(proposal).toHaveAttribute("data-status","proposed");
@@ -73,7 +73,7 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     }
     await page.getByTestId("orchestrated-batch-approve").click(); await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("approved");
   }
-  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");
   await page.getByTestId("head-auto-prepare").click();
   await expect(page.getByTestId("head-auto-plan")).toContainText("Project Alpha"); await expect(page.getByTestId("head-auto-plan")).toContainText("Project Beta");
   await page.getByTestId("head-auto-authorize").click(); await expect(page.getByTestId("head-auto-panel")).toHaveAttribute("data-status","approved");
@@ -132,7 +132,7 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     await page.getByTestId("supervised-live-done").click(); await closeRun();
     expect((await call<Task>("get",`/tasks/${id}`)).column).toBe("done");
   }
-  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");
   await expect(page.getByTestId("head-pm-initiative-detail")).toHaveAttribute("data-status","completed");
   for (const id of taskIds) expect(await call<Run[]>("get",`/tasks/${id}/runs`)).toHaveLength(2);
   await page.getByTestId("head-pm-initiative-row").scrollIntoViewIfNeeded();

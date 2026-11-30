@@ -22,7 +22,7 @@ test.use({
 
 const headers = (backend: E2EBackend) => ({ authorization: `Bearer ${backend.apiToken}` });
 
-async function api(request: APIRequestContext, backend: E2EBackend, method: "get" | "post" | "patch", route: string, data?: unknown, expected = 200) {
+async function api(request: APIRequestContext, backend: E2EBackend, method: "get" | "post" | "put" | "patch", route: string, data?: unknown, expected = 200) {
   const res = await request[method](`${backend.apiBase}${route}`, { headers: headers(backend), ...(data === undefined ? {} : { data }) });
   const text = await res.text();
   expect(res.status(), `${method} ${route}: ${text}`).toBe(expected);
@@ -79,6 +79,41 @@ const proposal = (page: Page, text?: string) => {
   return text ? rows.filter({ hasText: text }) : rows;
 };
 
+/**
+ * The Manager tab is read-only since the Head of PM unification: it renders the
+ * recorded conversation and proposals but has no composer. The Head dock's
+ * project scope is a different agent (scoped Head turns never feed the project
+ * manager), so a project-manager turn is arranged through the same core route
+ * the retired composer used. Everything asserted through the page afterwards is
+ * the current, read-only Manager UI.
+ */
+async function configureManager(request: APIRequestContext, backend: E2EBackend, dir: string): Promise<void> {
+  const pre = await api(request, backend, "post", "/project-interviews/preflight", { harness: "codex", model: "gpt-6.1-sol" });
+  await api(request, backend, "put", "/project-manager/config", {
+    path: dir,
+    config: { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey: pre.isolation.consentKey },
+  });
+}
+
+async function managerSuggestion(request: APIRequestContext, backend: E2EBackend, dir: string, text: string): Promise<void> {
+  const sent = await api(request, backend, "post", "/project-manager/messages", { path: dir, text }, 202);
+  let status = "running";
+  for (let attempt = 0; attempt < 400 && status === "running"; attempt++) {
+    const turn = await api(request, backend, "get", `/project-manager/turns/${sent.turn.id}`);
+    status = turn.status as string;
+    if (status === "running") await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(status).toBe("succeeded");
+}
+
+async function openLegacySettings(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(details).toBeVisible({ timeout: 20_000 });
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
+
 test("a manager suggestion is reviewed by the owner and only then assigns", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   await api(request, backend, "patch", "/harnesses/codex", { enabled: true });
@@ -86,22 +121,26 @@ test("a manager suggestion is reviewed by the owner and only then assigns", asyn
   const ada = await worker(request, backend, dir, "Ada Review", "Technical Writer");
   const task = await addTask(request, backend, dir, "Write the release notes");
   const forbidden = watchForbidden(page);
+  await configureManager(request, backend, dir);
 
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
   await page.getByTestId("project-page-manager").click();
   await expect(page.getByTestId("manager-page")).toBeVisible();
+  await openLegacySettings(page);
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
-  await page.getByTestId("manager-consent").check();
+  await expect(page.getByTestId("manager-consent")).toBeChecked();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
 
   await expect(page.getByTestId("assignment-proposals-empty")).toBeVisible();
   expect((await api(request, backend, "get", `/assignment-proposals?projectPath=${encodeURIComponent(dir)}`)).proposals).toEqual([]);
 
-  await page.getByTestId("manager-composer").fill("Please assign the open task to someone");
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0);
+  // The manager's suggestion lands in its recorded conversation; re-read it.
+  await managerSuggestion(request, backend, dir, "Please assign the open task to someone");
+  await page.reload();
+  await openProject(page, dir);
+  await page.getByTestId("project-page-manager").click();
+  await expect(page.getByTestId("manager-page")).toBeVisible();
 
   // Created: visible, pending, with the reason, and not an assignment.
   const row = proposal(page);
@@ -199,6 +238,7 @@ test("replacing another worker needs explicit consent, by keyboard", async ({ pa
 
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
+  await page.getByTestId("project-page-team").click();
   const row = proposal(page);
   await expect(row.getByTestId("assignment-proposal-current")).toContainText("Ada First");
   await expect(row.getByTestId("assignment-proposal-conflicts")).toContainText("explicit consent");
@@ -233,6 +273,7 @@ test("a proposal made out of date by another change is refused and shown as out 
 
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
+  await page.getByTestId("project-page-team").click();
   await expect(proposal(page)).toHaveCount(1);
 
   // Someone assigns the task directly while the owner is still reading.
@@ -267,6 +308,7 @@ test("the Portfolio summarizes pending proposals per project and links to the pr
   await expect(page.getByTestId("portfolio-proposals")).toContainText("Nothing is assigned or started until you approve");
   await page.getByTestId("portfolio-proposals-project").click();
   await expect(page.getByTestId("project-header-name")).toContainText("Portfolio One");
+  await page.getByTestId("project-page-team").click();
   await expect(proposal(page)).toHaveCount(1);
   // The Portfolio itself has no approve control.
   expect(forbidden).toEqual([]);
@@ -284,6 +326,7 @@ test("light and dark themes and four viewports keep proposals readable without o
   }, 201);
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
+  await page.getByTestId("project-page-team").click();
   await expect(proposal(page)).toHaveCount(1);
 
   for (const scheme of ["light", "dark"] as const) {

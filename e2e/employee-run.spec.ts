@@ -14,6 +14,12 @@ import { gotoApp, openAllTasks } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
+// The Employee Execution section (and its run status) is only mounted while
+// the task is Ready/Running/Blocked. Keep the fake run in flight long enough
+// to observe the live status the panel publishes, instead of racing the
+// instant settle that moves the task to Review and unmounts the section.
+test.use({ backendEnv: { AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS: "8000" } });
+
 const headers = (backend: E2EBackend) => ({ authorization: `Bearer ${backend.apiToken}` });
 
 async function api(request: APIRequestContext, backend: E2EBackend, method: "get" | "post", route: string, data?: unknown, expected = 200) {
@@ -39,10 +45,23 @@ async function setup(request: APIRequestContext, backend: E2EBackend) {
   return { dir, ada, bea, task };
 }
 
+/**
+ * The run panel opens on the Manager summary. Employee Execution (like the
+ * transcript and the composer) lives in the technical area behind the header
+ * "Details" toggle, so reveal it first — the same gesture a person uses.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openPrepared(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Repair the gate" }).click();
+  await revealTechnical(page);
   const section = page.getByTestId("employee-execution");
   await expect(section).toBeVisible();
   await section.locator("summary").click();
@@ -127,7 +146,8 @@ test("prepare, review, cancel, then confirm: one run attributed to the worker, U
   // The cancelled review stays in history; it is not a run.
   expect(attempts.filter((a) => a.status === "cancelled")).toHaveLength(1);
 
-  // The fake runtime finishes; the status follows the run, never ahead of it.
+  // The live status follows the run, never ahead of it: it only leaves
+  // "starting" once the attempt itself is running.
   await expect.poll(async () => (await attemptsFor(request, backend, task.id)).find((a) => a.id === started.id).phase, { timeout: 20_000 })
     .not.toBe("starting");
   const phase = await page.getByTestId("employee-run-phase").first().getAttribute("data-phase");

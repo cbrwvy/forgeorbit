@@ -68,18 +68,62 @@ async function openManager(page: Page, dir: string): Promise<void> {
   await expect(page.getByTestId("manager-page")).toBeVisible();
 }
 
-async function setUpAgent(page: Page): Promise<void> {
-  await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
-  await expect(page.getByTestId("manager-isolation")).toBeVisible();
-  await page.getByTestId("manager-consent").check();
-  await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
+/**
+ * The Manager tab is read-only since the Head of PM unification: it renders the
+ * recorded conversation and proposals but has no composer. The Head dock's
+ * project scope is a different agent (scoped Head turns never feed the project
+ * manager), so a project-manager turn is arranged through the same core route
+ * the retired composer used, before the page loads. Everything this spec
+ * asserts afterwards is the current, read-only Manager UI.
+ */
+async function api(
+  request: APIRequestContext,
+  core: Core,
+  method: "get" | "post" | "put" | "patch",
+  route: string,
+  data?: unknown,
+): Promise<any> {
+  const res = await request[method](`${core.apiBase}${route}`, {
+    headers: auth(core),
+    ...(data === undefined ? {} : { data }),
+  });
+  expect(res.ok(), `${method} ${route}: ${await res.text()}`).toBeTruthy();
+  return res.json();
 }
 
-async function send(page: Page, text: string): Promise<void> {
-  await page.getByTestId("manager-composer").fill(text);
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0);
+async function configureManager(request: APIRequestContext, core: Core, dir: string): Promise<void> {
+  const pre = await api(request, core, "post", "/project-interviews/preflight", { harness: "codex", model: "gpt-6.1-sol" });
+  await api(request, core, "put", "/project-manager/config", {
+    path: dir,
+    config: { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey: pre.isolation.consentKey },
+  });
+}
+
+async function send(request: APIRequestContext, core: Core, dir: string, text: string): Promise<void> {
+  await configureManager(request, core, dir);
+  const sent = await request.post(`${core.apiBase}/project-manager/messages`, { headers: auth(core), data: { path: dir, text } });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const { turn } = await sent.json() as { turn: { id: string } };
+  let status = "running";
+  for (let attempt = 0; attempt < 400 && status === "running"; attempt++) {
+    const res = await request.get(`${core.apiBase}/project-manager/turns/${turn.id}`, { headers: auth(core) });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    status = ((await res.json()) as { status: string }).status;
+    if (status === "running") await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(status).toBe("succeeded");
+}
+
+async function setUpAgent(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(details).toBeVisible({ timeout: 20_000 });
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
+  await expect(page.getByTestId("manager-isolation")).toBeVisible();
+  await expect(page.getByTestId("manager-consent")).toBeChecked();
+  await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
 }
 
 const nodeByTitle = (page: Page, title: string) =>
@@ -90,10 +134,10 @@ test("the Owner reads a pending plan, approves it, follows readiness, and reache
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Plan Orbit");
   const seen = watch(page);
+  await send(request, backend, dir, "Break user authentication into tasks");
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
   await setUpAgent(page);
-  await send(page, "Break user authentication into tasks");
 
   const proposal = page.getByTestId("manager-proposal");
   await expect(proposal).toHaveAttribute("data-status", "pending");
@@ -181,10 +225,10 @@ test("a rejected plan shows nothing runnable and creates nothing", async ({ page
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Rejected Orbit");
   const seen = watch(page);
+  await send(request, backend, dir, "Break user authentication into tasks");
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
   await setUpAgent(page);
-  await send(page, "Break user authentication into tasks");
   const proposal = page.getByTestId("manager-proposal");
   await proposal.getByTestId("task-plan-toggle").click();
   await expect(proposal.getByTestId("task-plan-node")).toHaveCount(5);

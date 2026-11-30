@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type E2EBackend } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 
 /**
  * E2E coverage for the app-level "core is busy" banner
@@ -53,7 +53,8 @@ test.describe("core busy banner", () => {
 
     const createRes = await request.post(`${backend.apiBase}/tasks`, {
       headers: auth(backend),
-      data: { title, prompt: title, isolation: "none", workdir: tmpdir() },
+      // Ready from creation: this fixture starts the task immediately.
+      data: { title, prompt: title, isolation: "none", workdir: tmpdir(), column: "ready" },
     });
     expect(createRes.ok(), `POST /tasks -> ${createRes.status()}`).toBeTruthy();
     const task = (await createRes.json()) as { id: string };
@@ -65,6 +66,9 @@ test.describe("core busy banner", () => {
     }).toPass({ timeout: 30_000 });
 
     await gotoApp(page, backend.bootBase);
+    // The task has a temp workdir (no registered project), so it lives on the
+    // All-tasks board rather than Home.
+    await openAllTasks(page);
     const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
     await expect(card).toBeVisible();
     const banner = page.getByTestId("core-busy-banner");
@@ -101,7 +105,12 @@ test.describe("core busy banner", () => {
     const clearedAfterMs = Date.now() - unblockedAt;
 
     // Nothing was aborted: the request that was pending across the stall
-    // completed, so the panel renders the task's transcript.
+    // completed, so the panel renders the task's transcript. FO-UX02-D: the
+    // transcript lives behind the header "Details" toggle.
+    if (!(await panel.getByTestId("transcript-log").isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await expect(panel.getByText(`fake response to: ${title}`, { exact: true })).toBeVisible({ timeout: 15_000 });
     console.log(`[core-busy-banner] banner appeared after ${appearedAfterMs} ms, cleared ${clearedAfterMs} ms after the block ended`);
   });

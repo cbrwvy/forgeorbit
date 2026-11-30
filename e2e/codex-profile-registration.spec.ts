@@ -61,13 +61,20 @@ const test = base.extend<{ backend: Backend }>({
   },
 });
 
-async function openAccounts(page: Page, locale: "en" | "ru") {
-  const copy = locale === "en"
-    ? { settings: "Settings", sections: "Settings sections", accounts: "AI providers and accounts" }
-    : { settings: "Настройки", sections: "Разделы настроек", accounts: "ИИ-провайдеры и аккаунты" };
-  await page.getByRole("button", { name: copy.settings, exact: true }).click();
-  await page.getByRole("navigation", { name: copy.sections }).getByRole("button", { name: copy.accounts, exact: true }).click();
-  await expect(page.getByTestId("codex-profiles")).toBeVisible();
+async function openAccounts(page: Page) {
+  // Locale-independent stable ids: the Settings opener, the Providers section
+  // and the "Subscriptions, quotas & routing" disclosure that hosts the Codex
+  // profiles (FO-PROVIDERS-SIMPLIFY01). The production labels change with the
+  // interface language, these ids do not.
+  await page.getByTestId("open-settings").click();
+  const dialog = page.getByRole("dialog").filter({ has: page.locator("#settings-dialog-title") });
+  await dialog.getByTestId("settings-nav-providers").click();
+  const advanced = dialog.getByTestId("providers-advanced-accounts");
+  await expect(advanced).toBeVisible();
+  if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await advanced.locator("summary").click();
+  }
+  await expect(dialog.getByTestId("codex-profiles")).toBeVisible();
 }
 
 async function preference(request: APIRequestContext, backend: Backend, value: string) {
@@ -87,7 +94,7 @@ test("Settings accounts registers distinct profiles and shows validation errors"
   });
   await preference(request, backend, "en");
   await gotoApp(page, backend.bootBase);
-  await openAccounts(page, "en");
+  await openAccounts(page);
   for (const [index, directory] of homes.entries()) {
     await page.getByTestId("codex-profile-add").click();
     await page.getByTestId("codex-profile-name").fill(index === 0 ? "Profile A" : "Profile B");
@@ -109,7 +116,7 @@ test("Settings accounts registers distinct profiles and shows validation errors"
 
   await preference(request, backend, "ru");
   await page.reload();
-  await openAccounts(page, "ru");
+  await openAccounts(page);
   await page.getByTestId("codex-profile-add").click();
   await page.getByTestId("codex-profile-name").fill("Отсутствует");
   await page.getByTestId("codex-profile-directory").fill(path.join(backend.ownerHome, "missing-profile-ru"));
@@ -120,7 +127,7 @@ test("Settings accounts registers distinct profiles and shows validation errors"
   await backend.restart();
   await preference(request, backend, "en");
   await page.reload();
-  await openAccounts(page, "en");
+  await openAccounts(page);
   await expect(page.getByTestId("codex-profile-card")).toHaveCount(2);
   await expect(page.getByTestId("codex-profile-card").filter({ hasText: "Profile A" })).toBeVisible();
   await expect(page.getByTestId("codex-profile-card").filter({ hasText: "Profile B" })).toBeVisible();

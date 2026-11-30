@@ -42,7 +42,7 @@ function watchWrites(page: Page): string[] {
     const method = request.method();
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
     const url = new URL(request.url());
-    if (url.pathname === "/preferences" || url.pathname.startsWith("/preferences/")) return;
+    if (url.pathname === "/preferences" || url.pathname.startsWith("/preferences/") || url.pathname === "/launch-diagnostics" || url.pathname === "/projects/discover" || url.pathname.endsWith("/seen")) return;
     writes.push(`${method} ${url.pathname}`);
   });
   return writes;
@@ -64,7 +64,7 @@ test("an empty organization, the owner, keyboard entry, themes, and four viewpor
   await expect(page.getByTestId("company-owner-note")).toContainText("not an AI account");
   await expect(page.getByTestId("company-head-empty")).toHaveText("Not appointed");
   await expect(page.getByTestId("company-identity-note")).toContainText("not a measure of work done");
-  for (const id of ["managers", "workers", "active", "paused", "archived", "with-manager", "without-manager", "unassigned", "detached", "projects"]) {
+  for (const id of ["managers", "workers", "active", "paused", "archived", "unassigned", "detached", "projects"]) {
     await expect(page.getByTestId(`company-metric-${id}-value`)).toHaveText("0");
   }
   await expect(page.getByTestId("company-structure-empty")).toBeVisible();

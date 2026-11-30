@@ -17,10 +17,23 @@ async function setup(request: APIRequestContext, backend: E2EBackend) {
   await call(request, backend, "POST", "/task-assignments", { taskId: task.id, employeeId: employee.id }, 201);
   return { employee, task };
 }
+/**
+ * The run panel opens on the Manager summary. Employee Execution (like the
+ * transcript and the composer) lives in the technical area behind the header
+ * "Details" toggle, so reveal it first — the same gesture a person uses.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openReview(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Professional runtime task" }).click();
+  await revealTechnical(page);
   await page.getByTestId("employee-execution").locator("summary").click();
   await page.getByTestId("employee-execution-harness").selectOption("claude-code");
   await page.getByTestId("employee-execution-prepare").click();
@@ -34,6 +47,13 @@ test("owner reviews exact professional prompt; employee card history retains rev
   await openReview(page, backend);
   const binding = page.getByTestId("employee-run-dialog").getByTestId("professional-attribution");
   await expect(binding).toHaveAttribute("data-revision", "1");
+  // The review dialog keeps its fact rows (professional attribution among
+  // them) inside its own "Details" disclosure.
+  // Two disclosures can carry the same test id while the panel below the
+  // dialog is mounted; the dialog is the topmost (last) one.
+  const runDetails = page.getByTestId("employee-run-details").last();
+  if (!(await runDetails.evaluate((node) => (node as HTMLDetailsElement).open))) await runDetails.locator("summary").click();
+  await expect(runDetails).toHaveJSProperty("open", true);
   await binding.locator("summary").click();
   await expect(binding).toContainText("Backend Architect");
   await expect(binding.getByTestId("professional-historical-prompt")).toContainText("HISTORICAL_PROFILE_MARKER");

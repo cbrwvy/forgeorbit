@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 
 /**
  * E2E coverage for the "files sent to the user" `SendUserFile` cards
@@ -71,7 +71,8 @@ async function createAndStartFakeSentFilesTask(
   const prompt = `${FAKE_CLAUDE_SENT_FILES_PROMPT_MARKER} ${title}`;
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir, column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -97,6 +98,15 @@ async function createAndStartFakeSentFilesTask(
 /** The run panel's slide-over `<aside>` — see quote.spec.ts's identical
  *  helper for why `.last()` is the right pick (NewTaskForm's sidebar is
  *  also an `<aside>`, mounted first in App.tsx's JSX). */
+/** FO-UX02-E: a compact card keeps its metadata badges in its own Details
+ *  disclosure; open it the way a person does. */
+async function openCardDetails(card: Locator): Promise<void> {
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
+
 function runPanel(page: Page) {
   return page.locator("aside").last();
 }
@@ -106,8 +116,16 @@ function runPanel(page: Page) {
  *  `.first()` resolves the board `CardTitle` over any later text-match
  *  inside the (not-yet-open) panel. */
 async function openTask(page: Page, title: string) {
+  // Home opens by default; REST-created tasks live on the All-tasks board.
+  await openAllTasks(page);
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -283,7 +301,11 @@ test.describe("sent files to user", () => {
     const panel = await openTask(page, title);
     await waitForScenarioComplete(panel);
 
+    // The run panel covers the board; close it before touching the card.
+    await page.getByRole("button", { name: "Close task details" }).click();
+    await expect(page.locator('[data-testid="send-textarea"]')).toHaveCount(0);
     const card = taskCard(page, title);
+    await openCardDetails(card);
     const badge = card.locator('[data-testid="sent-files-badge"]');
     await expect(badge).toBeVisible({ timeout: 10_000 });
     await expect(badge).toHaveText("2");

@@ -67,6 +67,12 @@ async function openManager(page: Page, dir: string): Promise<void> {
 
 async function setUpAgent(page: Page): Promise<void> {
   // The harness list (with its CLI probes) can take a while on a busy machine.
+  // The manager agent config moved into the collapsed "Legacy manager settings"
+  // disclosure when the Head of PM took over new work; it still governs
+  // recovering existing delegations.
+  const legacySettings = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(legacySettings).toBeVisible({ timeout: 20_000 });
+  if (!(await legacySettings.evaluate((el) => (el as HTMLDetailsElement).open))) await legacySettings.locator("summary").click();
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await expect(page.getByTestId("manager-isolation")).toBeVisible();
   await expect(page.getByTestId("manager-connection")).toHaveText("Confirm the agent to start");

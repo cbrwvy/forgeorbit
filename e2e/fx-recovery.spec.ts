@@ -12,7 +12,7 @@ import {
   type Locator,
   type Page,
 } from "./fixtures";
-import { gotoApp, getPreferences, openSettingsGeneral } from "./helpers";
+import { gotoApp, getPreferences, openSettingsGeneral, openAllTasks } from "./helpers";
 // Pure constants/types only (no bun/node runtime imports — see
 // `src/shared/types.ts`'s own "Keep it free of runtime imports" rule), same
 // established pattern as `e2e/fx-models.spec.ts`'s `AGENT_OPTIONS` import —
@@ -197,7 +197,8 @@ async function createFakeFxRecoveryTask(
   const prompt = `${FAKE_FX_RECOVERY_PROMPT_MARKER} ${title}`;
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, agent: "fx", mode: "yolo", isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, agent: "fx", mode: "yolo", isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -256,8 +257,16 @@ function runPanel(page: Page): Locator {
  *  (composer textarea visible). Mirrors `e2e/fx-interactions.spec.ts`'s
  *  identical helper. */
 async function openTask(page: Page, title: string): Promise<Locator> {
+  // Home opens by default; REST-created tasks live on the All-tasks board.
+  await openAllTasks(page);
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -274,7 +283,9 @@ async function openTask(page: Page, title: string): Promise<Locator> {
  * "element ... intercepts pointer events" until the panel is out of the way.
  */
 async function closeTaskPanel(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Close task panel" }).click({ position: { x: 10, y: 10 } });
+  // The full-window scrim is aria-hidden (it is a mouse-only backdrop), so the
+  // close affordance is the panel header's own button.
+  await page.getByRole("button", { name: "Close task details" }).click();
   // The panel slides out (`translate-x-full`) and then UNMOUNTS once its exit
   // animation ends (`if (!mountedTask) return null` in RunPanel) — its
   // backdrop button goes with it, and `runPanel()`'s `aside.last()` then
@@ -285,7 +296,7 @@ async function closeTaskPanel(page: Page): Promise<void> {
       async () => {
         const cls = (await runPanel(page).getAttribute("class")) ?? "";
         if (cls.includes("translate-x-full")) return true;
-        return (await page.getByRole("button", { name: "Close task panel" }).count()) === 0;
+        return (await page.getByRole("button", { name: "Close task details" }).count()) === 0;
       },
       { message: "expected the task panel to slide out or unmount" },
     )

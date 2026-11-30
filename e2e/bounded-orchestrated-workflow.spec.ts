@@ -63,7 +63,9 @@ test("FO-AUTO01 UI shows bounded workflow through PASS", async ({ page, request,
 
   await gotoBoard(page, b.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${projectPath}"]`).click();
-  await page.getByRole("button", { name: "Review Bounded orchestration", exact: true }).click();
+  // A project opens on its Overview; the card lives on its Board.
+  await page.getByTestId("project-page-board").click();
+  await page.getByRole("button", { name: "Bounded orchestration", exact: true }).click();
   await expect(page.getByTestId("orchestrated-workflow")).toBeVisible();
   // Provenance now comes from the persisted Run, not the removed global driver badge.
   await expect(page.getByTestId("orchestrated-workflow").getByTestId("run-execution")).toHaveAttribute("data-execution-type", "synthetic");

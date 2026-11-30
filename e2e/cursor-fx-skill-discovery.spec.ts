@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks, openNewTaskAdvanced } from "./helpers";
 
 /**
  * End-to-end coverage for Cursor and fx skill discovery plus the Agent
@@ -61,7 +61,8 @@ async function api(
 }
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  // The New Task panel's own test id — the project rail is also an `<aside>`.
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -162,6 +163,8 @@ test.describe("cursor and fx skill discovery", () => {
   test("Claude still lists its own project skill and does not list a Cursor skill", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the composer and harness controls live in "Advanced".
+    await openNewTaskAdvanced(form);
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
     await page.keyboard.type("/ini");
@@ -189,6 +192,8 @@ test.describe("cursor and fx skill discovery", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the composer and harness controls live in "Advanced".
+    await openNewTaskAdvanced(form);
     await pickHarness(form, "E2E Cursor");
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
@@ -315,6 +320,8 @@ test.describe("cursor and fx skill discovery", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the composer and harness controls live in "Advanced".
+    await openNewTaskAdvanced(form);
     await pickHarness(form, "E2E fx");
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
@@ -370,6 +377,7 @@ test.describe("cursor and fx skill discovery", () => {
     taskId = ((await created.json()) as { id: string }).id;
 
     await gotoApp(page, backend.bootBase);
+    await openAllTasks(page);
     await page.getByText("e2e cursor skill composer", { exact: true }).first().click();
     const panel = runPanel(page);
     const textarea = panel.getByTestId("send-textarea");

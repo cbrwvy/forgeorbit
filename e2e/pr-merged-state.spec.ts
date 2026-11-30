@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub";
 
 /**
@@ -213,6 +213,8 @@ function auxiliaryRoutes(): StubRoute[] {
  *  Selecting is skipped when `projectDir` is already the selected value, so
  *  this is a no-op on a dialog that already defaulted correctly. */
 async function openGitDialog(page: Page) {
+  // The Git control lives on the All-tasks header, not on a project board.
+  await openAllTasks(page);
   await page.getByRole("button", { name: "Git", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();

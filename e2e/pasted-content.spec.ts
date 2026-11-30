@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 import { AGETOR_PASTE_LEAD_IN } from "../src/shared/user-message.ts";
 
 /**
@@ -35,7 +35,8 @@ async function createAndStartTask(
   const auth = { authorization: `Bearer ${backend.apiToken}` };
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -58,8 +59,16 @@ function runPanel(page: Page) {
 }
 
 async function openTask(page: Page, title: string) {
+  // Home opens by default; REST-created tasks live on the All-tasks board.
+  await openAllTasks(page);
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }

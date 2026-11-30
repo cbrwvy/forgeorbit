@@ -123,6 +123,12 @@ function runPanel(page: Page): Locator {
 async function openTask(page: Page, title: string): Promise<Locator> {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   await expect(panel).toHaveClass(/translate-x-0/);
   return panel;
@@ -140,9 +146,9 @@ async function openTask(page: Page, title: string): Promise<Locator> {
  *  Clicking a corner instead of the center keeps the click on backdrop that
  *  is actually uncovered, matching what a real user click there would hit. */
 async function closeTaskPanel(page: Page): Promise<void> {
-  await page
-    .getByRole("button", { name: "Close task panel" })
-    .click({ position: { x: 10, y: 10 } });
+  // The full-window scrim is aria-hidden (it is a mouse-only backdrop), so the
+  // close affordance is the panel header's own button.
+  await page.getByRole("button", { name: "Close task details" }).click();
   // The panel slides out (`translate-x-full`) and then UNMOUNTS once its exit
   // animation ends (`if (!mountedTask) return null` in RunPanel) — its
   // backdrop button goes with it, and `runPanel()`'s `aside.last()` then
@@ -153,7 +159,7 @@ async function closeTaskPanel(page: Page): Promise<void> {
       async () => {
         const cls = (await runPanel(page).getAttribute("class")) ?? "";
         if (cls.includes("translate-x-full")) return true;
-        return (await page.getByRole("button", { name: "Close task panel" }).count()) === 0;
+        return (await page.getByRole("button", { name: "Close task details" }).count()) === 0;
       },
       { message: "expected the task panel to slide out or unmount" },
     )

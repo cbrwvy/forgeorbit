@@ -41,10 +41,23 @@ async function setup(request: APIRequestContext, backend: E2EBackend) {
   return { dir, ada, bea, task };
 }
 
+/**
+ * The run panel opens on the Manager summary. Employee Execution (like the
+ * transcript and the composer) lives in the technical area behind the header
+ * "Details" toggle, so reveal it first — the same gesture a person uses.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openPrepared(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Repair the gate" }).click();
+  await revealTechnical(page);
   const section = page.getByTestId("employee-execution");
   await expect(section).toBeVisible();
   await section.locator("summary").click();
@@ -84,7 +97,10 @@ test("fake Runtime run appears in employee history with provenance, then links t
   await page.getByTestId("employee-execution-run").click();
   await page.getByTestId("employee-run-confirm").click();
   await expect(page.getByTestId("employee-run-dialog")).toHaveCount(0);
-  await expect(page.getByTestId("employee-run-status").getByTestId("employee-run-phase")).toHaveAttribute("data-phase", "completed", { timeout: 20_000 });
+  // Employee Execution is only mounted while the task is Ready/Running/Blocked,
+  // so a settled run is read from the canonical attempt row; the employee
+  // history asserted below is the surface that keeps the settled record.
+  await expect.poll(async () => (await attemptsFor(request, backend, task.id))[0]?.phase, { timeout: 20_000 }).toBe("completed");
   const [attempt] = await attemptsFor(request, backend, task.id);
   await page.keyboard.press("Escape");
   await openCard(page);
@@ -97,6 +113,13 @@ test("fake Runtime run appears in employee history with provenance, then links t
   await expect(entry).toContainText("Owner approval provenance");
   await entry.getByTestId("execution-history-open-task").focus();
   await page.keyboard.press("Enter");
+  // FO-UX02-D: the run panel opens on the Manager summary; the runs list is
+  // in the technical area behind the header "Details" toggle.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("runs-list").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(page.getByTestId("runs-list")).toBeVisible();
   expect(await runsFor(request, backend, task.id)).toHaveLength(1);
   expect((await api(request, backend, "get", `/employee-execution/attempts?employeeId=${ada.id}`)).attempts).toHaveLength(1);
@@ -192,11 +215,11 @@ test("long history, rename/archive, loading/error/retry, themes, four viewports 
 });
 
 test("terminal polling and unmount cleanup do not keep requesting employee status", async ({ page, request, freshBackend: backend }) => {
-  await setup(request, backend);
+  const { task } = await setup(request, backend);
   await openPrepared(page, backend);
   await page.getByTestId("employee-execution-run").click();
   await page.getByTestId("employee-run-confirm").click();
-  await expect(page.getByTestId("employee-run-status").getByTestId("employee-run-phase")).toHaveAttribute("data-phase", "completed", { timeout: 20_000 });
+  await expect.poll(async () => (await attemptsFor(request, backend, task.id))[0]?.phase, { timeout: 20_000 }).toBe("completed");
   await page.clock.install();
   let reads = 0;
   page.on("request", (req) => { if (req.method() === "GET" && new URL(req.url()).pathname === "/employee-execution/attempts") reads++; });
@@ -211,7 +234,7 @@ test("terminal polling and unmount cleanup do not keep requesting employee statu
 test.describe("bounded pending Runtime spawn", () => {
   test.use({ backendEnv: { AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS: "3000" } });
   test("Starting continues polling until the fake Runtime confirms completion", async ({ page, request, freshBackend: backend }) => {
-    await setup(request, backend);
+    const { task } = await setup(request, backend);
     await openPrepared(page, backend);
     await page.getByTestId("employee-execution-run").click();
     const response = page.waitForResponse((r) => /\/attempts\/[^/]+\/start$/.test(new URL(r.url()).pathname));
@@ -219,6 +242,8 @@ test.describe("bounded pending Runtime spawn", () => {
     expect((await (await response).json()).attempt.phase).toBe("starting");
     const phase = page.getByTestId("employee-run-status").getByTestId("employee-run-phase");
     await expect(phase).toHaveAttribute("data-phase", "starting");
-    await expect(phase).toHaveAttribute("data-phase", "completed", { timeout: 20_000 });
+    // The panel is unmounted once the task reaches Review; the terminal phase
+    // is the canonical attempt row's.
+    await expect.poll(async () => (await attemptsFor(request, backend, task.id))[0]?.phase, { timeout: 20_000 }).toBe("completed");
   });
 });

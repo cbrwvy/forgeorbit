@@ -93,9 +93,24 @@ async function bind(page: Page) {
   await page.getByRole("dialog").getByRole("button", { name: "Confirm binding" }).click();
   await expect(page.getByTestId("head-binding-status")).toHaveText("Portfolio Manager Binding: Bound");
 }
+/** The unified Head dock owns every new message; the portfolio page is read-only history. */
+async function openHead(page: Page) {
+  if (!(await page.getByTestId("head-pm-panel").isVisible().catch(() => false))) await page.getByTestId("head-pm-orb").click();
+  await expect(page.getByTestId("head-pm-panel")).toBeVisible();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
+}
 async function send(page: Page, text: string) {
-  await page.getByTestId("portfolio-manager-composer").fill(text); await page.getByTestId("portfolio-manager-send").click();
-  await expect(page.getByTestId("portfolio-manager-busy")).toBeVisible(); await expect(page.getByTestId("portfolio-manager-busy")).toHaveCount(0);
+  await openHead(page);
+  await page.getByTestId("head-pm-composer").fill(text);
+  await page.getByTestId("head-pm-send").click();
+  await expect(page.getByTestId("head-pm-busy")).toBeVisible();
+  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 20_000 });
+  await page.getByTestId("head-pm-close").click();
+  await expect(page.getByTestId("head-pm-panel")).toHaveCount(0);
+  // The page keeps the same conversation read-only: remount it so it re-reads the turn.
+  await page.getByTestId("portfolio-tab-overview").click();
+  await page.getByTestId("portfolio-tab-manager").click();
+  await expect(page.getByTestId("portfolio-manager")).toBeVisible();
 }
 
 test("Company bind → same global runtime → delegation → change Head → archive/unbind → restart", async ({ page, request, organization: b }, info) => {

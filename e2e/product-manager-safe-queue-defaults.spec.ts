@@ -131,6 +131,11 @@ test("FO-AUTO03-SAFE-DEFAULT01 Manager: policy summary and wait for developer gr
     await gotoApp(page, b.bootBase);
     await page.locator(`[data-testid="project-nav-item"][data-path="${projectDir}"]`).click();
     await page.getByTestId("project-page-manager").click();
+    // The manager agent config moved into the collapsed "Legacy manager
+    // settings" disclosure when the Head of PM took over new work.
+    const legacySettings = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+    await expect(legacySettings).toBeVisible({ timeout: 20_000 });
+    if (!(await legacySettings.evaluate((el) => (el as HTMLDetailsElement).open))) await legacySettings.locator("summary").click();
     await page.getByTestId("manager-consent").check();
     await expect(page.getByTestId("manager-connection")).toHaveText("Ready", { timeout: 20_000 });
     await page.getByTestId("manager-tab-autonomy").click();

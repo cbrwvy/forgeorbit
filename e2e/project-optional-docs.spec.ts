@@ -2,7 +2,7 @@ import { access, mkdtemp, readFile, readdir, writeFile, mkdir } from "node:fs/pr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openNewTaskAdvanced } from "./helpers";
 import { clickProjectPage, projectPageIsMore } from "./project-nav";
 
 /**
@@ -103,6 +103,7 @@ test("management-only project: skip IDEA & PRD and the environment, then use the
   expect(turns()).toBe(0);
 
   // Overview: documents are "Not created", with create actions and no error.
+  await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-docs-card")).toBeVisible();
   await expect(page.getByTestId("project-doc-idea")).toHaveAttribute("data-state", "missing");
   await expect(page.getByTestId("project-doc-prd")).toHaveAttribute("data-state", "missing");

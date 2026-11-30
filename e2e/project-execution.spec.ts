@@ -91,26 +91,61 @@ async function openManager(page: Page, dir: string): Promise<void> {
   await expect(page.getByTestId("manager-page")).toBeVisible();
 }
 
+/**
+ * Arrange-only: configure the project manager (the fake codex driver) and ask
+ * it to suggest a run of this project's first Ready task. The suggestion is a
+ * proposal — the Execution card in the Manager log still needs the Owner's
+ * approval, and this helper never approves, starts or edits anything.
+ *
+ * The retired project-manager composer is gone from the Manager page (the
+ * surface is now the Head dock), so the recorded suggestion is created through
+ * the same canonical route the old composer used.
+ */
+async function suggestExecution(request: APIRequestContext, backend: E2EBackend, dir: string, text = "Please execute the first ready task"): Promise<void> {
+  const pre = await request.post(`${backend.apiBase}/project-interviews/preflight`, {
+    headers: auth(backend),
+    data: { harness: "codex", model: "gpt-6.1-sol" },
+  });
+  expect(pre.ok(), await pre.text()).toBeTruthy();
+  const consentKey = ((await pre.json()) as { isolation: { consentKey: string } }).isolation.consentKey;
+  const configured = await request.put(`${backend.apiBase}/project-manager/config`, {
+    headers: auth(backend),
+    data: { path: dir, config: { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey } },
+  });
+  expect(configured.ok(), await configured.text()).toBeTruthy();
+  const sent = await request.post(`${backend.apiBase}/project-manager/messages`, {
+    headers: auth(backend),
+    data: { path: dir, text },
+  });
+  expect(sent.status(), await sent.text()).toBe(202);
+  const turnId = ((await sent.json()) as { turn: { id: string } }).turn.id;
+  await expect.poll(async () => {
+    const turn = await request.get(`${backend.apiBase}/project-manager/turns/${turnId}`, { headers: auth(backend) });
+    return (await turn.json() as { status: string }).status;
+  }, { timeout: 20_000 }).not.toBe("running");
+}
+
 test("prepare, edit, approve, follow and accept a supervised run", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   await enable(request, backend, "codex");
   const dir = await registerProject(request, backend, "Exec Orbit");
   const other = await registerProject(request, backend, "Other Orbit");
-  const taskId = await createTask(request, backend, dir);
-  await createTask(request, backend, other, { title: "Someone else's task" });
+  const taskId = await createTask(request, backend, dir, { column: "ready" });
+  await createTask(request, backend, other, { title: "Someone else's task", column: "ready" });
   const starts = countStarts(page);
+  await suggestExecution(request, backend, dir);
 
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
 
-  // Only this project's Backlog/Ready tasks can be picked.
-  const picker = page.getByTestId("manager-execute-task");
-  await expect(picker.locator("option")).toHaveCount(1);
-  await expect(picker.locator("option")).toContainText("Add a health endpoint");
-
-  await page.getByTestId("manager-execute-prepare").click();
+  // Only this project's task was proposed: the other project's Ready task is
+  // never offered to this project's manager.
   const card = page.getByTestId("execution-card");
   await expect(card).toHaveAttribute("data-phase", "proposed");
+  await expect(page.getByTestId("execution-card")).toHaveCount(1);
+  await expect(card.getByTestId("execution-title")).toHaveText("Add a health endpoint");
+  await expect(card.getByTestId("execution-workspace")).toContainText(dir);
+  await expect(card).not.toContainText("Someone else's task");
   await expect(card.getByTestId("execution-phase")).toHaveText("Ready to execute");
   await expect(card.getByTestId("execution-executor")).toContainText("Codex");
   await expect(card.getByTestId("execution-model")).toContainText("GPT-6.1 Sol");
@@ -178,14 +213,18 @@ test("prepare, edit, approve, follow and accept a supervised run", async ({ page
 
 test("an unavailable harness blocks approval, and cancel starts nothing", async ({ page, request, freshBackend: backend }) => {
   await enable(request, backend, "cursor");
+  // The manager's own turn runs on the fake codex driver; the task under
+  // review points at a cursor binary that isn't installed.
+  await enable(request, backend, "codex");
   const dir = await registerProject(request, backend, "Cursor Orbit");
-  const taskId = await createTask(request, backend, dir, { agent: "cursor", model: "grok-4.7", title: "Cursor task" });
+  const taskId = await createTask(request, backend, dir, { agent: "cursor", model: "grok-4.7", title: "Cursor task", column: "ready" });
   const starts = countStarts(page);
+  await suggestExecution(request, backend, dir);
 
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
-  await page.getByTestId("manager-execute-prepare").click();
   const card = page.getByTestId("execution-card");
+  await expect(card).toHaveAttribute("data-phase", "proposed");
   const problem = card.locator('[data-testid="execution-check"][data-code="harness-unavailable"]');
   await expect(problem).toBeVisible();
   await expect(problem).toHaveAttribute("data-level", "error");
@@ -203,19 +242,15 @@ test("a run suggested in the chat waits for approval and works in a narrow windo
   test.slow();
   await enable(request, backend, "codex");
   const dir = await registerProject(request, backend, "Chat Orbit");
-  const taskId = await createTask(request, backend, dir, { title: "Write the changelog" });
+  const taskId = await createTask(request, backend, dir, { title: "Write the changelog", column: "ready" });
   const starts = countStarts(page);
   await page.setViewportSize({ width: 760, height: 900 });
+  // The suggestion is created through the same route the (now retired)
+  // project-manager composer used; it still needs the Owner's approval below.
+  await suggestExecution(request, backend, dir, "Please execute the next one __fake_pm_exec_bad__");
 
   await gotoApp(page, backend.bootBase);
   await openManager(page, dir);
-  await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
-  await page.getByTestId("manager-consent").check();
-  await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
-
-  await page.getByTestId("manager-composer").fill("Please execute the next one __fake_pm_exec_bad__");
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0, { timeout: 20_000 });
 
   const card = page.getByTestId("execution-card");
   await expect(card).toHaveAttribute("data-phase", "proposed");

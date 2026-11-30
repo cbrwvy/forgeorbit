@@ -36,6 +36,42 @@ async function openCompany(page: Page): Promise<void> {
   await expect(page.getByTestId("company-page")).toBeVisible();
 }
 
+/**
+ * The Manager tab is read-only since the Head of PM unification: it renders the
+ * recorded conversation and proposals but has no composer, and the old "Build
+ * Team" runbook dialog is no longer mounted anywhere. The Head dock's project
+ * scope is a different agent (scoped Head turns never feed the project
+ * manager), so the project-manager team request is arranged through the same
+ * core route the retired composer used. The hiring review itself is asserted
+ * on the current Manager page.
+ */
+async function configureManager(request: APIRequestContext, backend: E2EBackend, dir: string): Promise<void> {
+  const pre = await api(request, backend, "post", "/project-interviews/preflight", { harness: "codex", model: "gpt-6.1-sol" });
+  await api(request, backend, "put", "/project-manager/config", {
+    path: dir,
+    config: { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey: pre.isolation.consentKey },
+  });
+}
+
+async function seedManagerTurn(request: APIRequestContext, backend: E2EBackend, dir: string, text: string): Promise<void> {
+  const sent = await api(request, backend, "post", "/project-manager/messages", { path: dir, text }, 202);
+  let status = "running";
+  for (let attempt = 0; attempt < 400 && status === "running"; attempt++) {
+    const turn = await api<{ status: string }>(request, backend, "get", `/project-manager/turns/${sent.turn.id}`);
+    status = turn.status;
+    if (status === "running") await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(status).toBe("succeeded");
+}
+
+async function openLegacySettings(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(details).toBeVisible({ timeout: 20_000 });
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+}
+
 test("Project Manager Team Builder, Hiring Proposals, Owner Review, and Employee Creation", async ({
   page,
   request,
@@ -54,41 +90,25 @@ test("Project Manager Team Builder, Hiring Proposals, Owner Review, and Employee
   const proj = await api<{ path: string }>(request, backend, "post", "/projects", { path: dir, name: "Team Builder App" });
   expect(proj.path).toBe(dir);
 
-  // 3. Open app and go to project manager
+  // 3. Arrange the project manager's team request, then open its recorded conversation.
+  await configureManager(request, backend, dir);
+  await seedManagerTurn(request, backend, dir, "Use the Startup MVP blueprint to build a team");
   await gotoApp(page, backend.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await expect(page.getByTestId("project-header-name")).toBeVisible();
   await page.getByTestId("project-page-manager").click();
   await expect(page.getByTestId("manager-page")).toBeVisible();
 
-  // 4. Set up manager consent
+  // 4. The current Manager page keeps the agent configuration in Legacy settings.
+  await openLegacySettings(page);
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
-  await page.getByTestId("manager-consent").check();
+  await expect(page.getByTestId("manager-consent")).toBeChecked();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
 
-  // 5. Build Team button opens Runbooks Dialog
-  await expect(page.getByTestId("manager-build-team")).toBeVisible();
-  await page.getByTestId("manager-build-team").click();
-
-  await expect(page.getByTestId("runbooks-dialog")).toBeVisible();
-  await expect(page.getByTestId("runbook-option-startup-mvp")).toBeVisible();
-
-  // Select Startup MVP and click "Use Blueprint in PM"
-  await page.getByTestId("use-runbook-button").click();
-  await expect(page.getByTestId("runbooks-dialog")).toHaveCount(0);
-
-  // Composer now has team blueprint recommendation request
-  await expect(page.getByTestId("manager-composer")).toContainText("Startup MVP");
-
-  // 6. Send message to PM
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0, { timeout: 30_000 });
-
-  // 7. Manager reply contains hiring proposal banner
+  // 5. The manager's reply carries the hiring proposal banner.
   await expect(page.getByTestId("message-hiring-proposals-banner")).toBeVisible();
 
-  // 8. Hiring Proposals panel displays the pending specialists
+  // 6. Hiring Proposals panel displays the pending specialists.
   await expect(page.getByTestId("hiring-proposals-container")).toBeVisible();
   await expect(page.getByTestId("hiring-proposal-card")).toHaveCount(2);
 

@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { E2E_BASE_URL } from "../playwright.config";
 import { REPO_ROOT, isolatedCoreEnv, seedIsolatedHarnessHomes, writeFxStubBin } from "./isolated-env";
-import { gotoApp } from "./helpers";
+import { gotoApp, openNewTaskAdvanced } from "./helpers";
 import type { Task, Run, TaskQcReview, TaskQcState } from "../src/shared/types.ts";
 
 /** FO-PRODUCT03: Owner UI assignment + two-task FO-AUTO02 batch (fake drivers only). */
@@ -118,6 +118,8 @@ async function createTaskBacklog(page: Page, title: string, prompt: string) {
   await page.getByTestId("project-new-task").click();
   const panel = page.getByTestId("new-task-panel");
   await expect(panel).toBeVisible();
+  // FO-UX02-D: the worktree controls live in the New Task "Advanced" area.
+  await openNewTaskAdvanced(panel);
   await expect(panel.getByTestId("worktree-non-git-notice")).toBeVisible();
   const isolate = panel.getByTestId("isolate-toggle");
   await expect(isolate).not.toBeChecked();

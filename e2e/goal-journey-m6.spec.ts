@@ -49,8 +49,9 @@ function recordWrites(page: Page): { all: () => string[]; since: (mark: number) 
     if (["GET", "HEAD", "OPTIONS"].includes(req.method())) return;
     const url = new URL(req.url());
     // UI preferences/drafts, the unread marker an opened task panel sets and the read-only project
-    // discovery a project page asks for are not project state.
-    if (url.pathname.startsWith("/preferences/") || url.pathname === "/projects/discover" || /^\/tasks\/[^/]+\/seen$/.test(url.pathname)) return;
+    // discovery a project page asks for are not project state. `/launch-diagnostics` is a POST only
+    // because it carries a payload — it answers a question and changes nothing.
+    if (url.pathname.startsWith("/preferences/") || url.pathname === "/projects/discover" || url.pathname === "/launch-diagnostics" || /^\/tasks\/[^/]+\/seen$/.test(url.pathname)) return;
     writes.push(`${req.method()} ${url.pathname}`);
   });
   return { all: () => writes, since: (mark) => writes.slice(mark), mark: () => writes.length };
@@ -89,6 +90,13 @@ async function giveGoal(page: Page, dir: string, text = GOAL_TEXT) {
 async function admitAssignAndRun(page: Page, request: APIRequestContext, b: E2EBackend, taskId: string, workerName: string) {
   const row = page.locator(`[data-testid="goal-journey-row"][data-task-id="${taskId}"]`);
   await row.getByTestId("goal-journey-open").click();
+  // FO-UX02-D: the run panel opens on the Manager summary; the guided steps
+  // live in the technical area behind the header "Details" toggle.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await page.getByTestId("supervised-live-admit").click();
   await expect.poll(async () => (await call<Task>(request, b, "GET", `/tasks/${taskId}`)).column).toBe("inbox");
   await page.getByTestId("supervised-live-ready").click();

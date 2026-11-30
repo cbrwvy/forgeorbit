@@ -75,8 +75,8 @@ test("empty portfolio, project cards, metrics, and navigation", async ({ page, r
   await openPortfolio(page);
   await page.getByTestId("portfolio-project-card").filter({ hasText: "Alpha Portfolio" }).getByTestId("portfolio-open-board").click();
   await expect(page.getByTestId("project-page-board")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: alphaTitle })).toBeVisible();
-  await expect(page.getByRole("button", { name: betaTitle })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: alphaTitle, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: betaTitle, exact: true })).toHaveCount(0);
 
   await openPortfolio(page);
   await page.getByTestId("portfolio-project-card").filter({ hasText: "Alpha Portfolio" }).getByTestId("portfolio-open-manager").click();
@@ -89,8 +89,8 @@ test("empty portfolio, project cards, metrics, and navigation", async ({ page, r
   await expect(page.getByTestId("environment-page")).toBeVisible();
 
   await openAllTasks(page);
-  await expect(page.getByRole("button", { name: alphaTitle })).toBeVisible();
-  await expect(page.getByRole("button", { name: betaTitle })).toBeVisible();
+  await expect(page.getByRole("button", { name: alphaTitle, exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: betaTitle, exact: true })).toBeVisible();
   await page.getByTestId("workspace-overview").click();
   await expect(page.getByTestId("portfolio-dashboard")).toHaveCount(0);
 });

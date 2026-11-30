@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { gotoBoard, openNewTaskAdvanced } from "./helpers";
 import { AGENT_OPTIONS } from "../src/shared/types.ts";
 
 /**
@@ -169,6 +169,8 @@ async function openTask(page: Page, title: string): Promise<Locator> {
  *  that the harness is actually enabled and the (fresh-per-navigation)
  *  harness list fetch has already picked that up. */
 async function selectHarness(page: Page, label: string): Promise<void> {
+  // FO-UX02-D: the harness picker lives in the New Task "Advanced" area.
+  await openNewTaskAdvanced(newTaskFormPanel(page));
   const button = newTaskFormPanel(page).getByRole("button", { name: label, exact: true });
   await expect(button).toBeVisible({ timeout: 20_000 });
   await button.click();

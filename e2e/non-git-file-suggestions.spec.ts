@@ -2,7 +2,7 @@ import type { Locator } from "@playwright/test";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, expect, api, registerProject, projectPage } from "./organization-acceptance-fixture";
-import { gotoApp } from "./helpers";
+import { gotoApp, openNewTaskAdvanced } from "./helpers";
 
 async function query(prompt: Locator, value: string) {
   await prompt.fill(value);
@@ -32,6 +32,8 @@ test("FO-FILES01 real non-Git PromptComposer preserves EN/RU drafts and supports
     if (new URL(response.url()).pathname === "/files/index") observed.push({ status: response.status(), url: response.url(), body: await response.json() });
   });
   await gotoApp(page, b.bootBase); await projectPage(page, dir, "board");
+  // FO-UX02-D: the worktree toggle and composer live in "Advanced".
+  await openNewTaskAdvanced(page.getByTestId("new-task-panel"));
   await page.getByTestId("isolate-toggle").uncheck();
   const prompt = page.getByTestId("prompt-textarea");
   const title = page.getByPlaceholder(/^(Short description|Краткое описание)$/);
@@ -79,6 +81,8 @@ test("FO-FILES01 missing registered root shows real translated backend error and
   const dir = await registerProject(request, b, "Missing folder");
   await rm(dir, { recursive: true });
   await gotoApp(page, b.bootBase); await projectPage(page, dir, "board");
+  // FO-UX02-D: the worktree toggle and composer live in "Advanced".
+  await openNewTaskAdvanced(page.getByTestId("new-task-panel"));
   await page.getByTestId("isolate-toggle").uncheck();
   const prompt = page.getByTestId("prompt-textarea");
   for (const locale of ["en", "ru"]) {

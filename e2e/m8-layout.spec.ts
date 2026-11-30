@@ -81,6 +81,9 @@ test("the Head of PM panel keeps the composer and Send in view after a reply, an
   const panel = page.getByTestId("head-pm-panel");
   await expect(panel).toBeVisible();
 
+  // The long Owner-authorization note lives in the dock's guide, one click away.
+  await page.getByTestId("head-pm-guide-toggle").click();
+  await expect(page.getByTestId("head-pm-guide-panel")).toBeVisible();
   const channel = page.getByTestId("head-pm-owner-channel");
   await expect(channel).toBeHidden();
   await page.getByTestId("head-pm-owner-channel-details").locator("summary").click();

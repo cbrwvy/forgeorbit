@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { test, expect, type E2EBackend } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openPipelines } from "./helpers";
 
 /**
  * FO-UX02-F: final complex-screen polish. Pipeline editor toolbar keeps Save
@@ -26,7 +26,7 @@ async function seed(request: import("@playwright/test").APIRequestContext, b: E2
   await writeFile(path.join(dir, "README.md"), "# Orbit\n");
   await post("/projects", { path: dir, name: "Orbit Notes" });
   const task = async (title: string) =>
-    (await post("/tasks", { title, prompt: `${title}.\n\n## Acceptance criteria\n- It works`, workdir: dir, agent: "codex", model: "gpt-6.1-sol", isolation: "none", column: "backlog" })).id as string;
+    (await post("/tasks", { title, prompt: `${title}.\n\n## Acceptance criteria\n- It works`, workdir: dir, agent: "codex", model: "gpt-6.1-sol", isolation: "none", column: "ready" })).id as string;
   const t1 = await task("Write the schema");
   const t2 = await task("Build the service");
   const batch = await post("/project-manager/batches", { path: dir, taskIds: [t1, t2], title: "Release batch", policy: { noOverageHarnessIds: ["codex"] } });
@@ -41,7 +41,7 @@ test("pipeline editor: Save stays on the first toolbar row; narrow width shows a
   await seed(request, b);
   await page.setViewportSize({ width: 1280, height: 800 });
   await gotoApp(page, b.bootBase, { newTaskPinned: false });
-  await page.getByTestId("pipelines-button").click();
+  await openPipelines(page);
   await page.getByTestId("pipelines-edit").first().click();
   await expect(page.getByTestId("pipeline-editor")).toBeVisible();
 

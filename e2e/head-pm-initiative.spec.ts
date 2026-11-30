@@ -66,7 +66,7 @@ test("Owner creates initiative, Head prepares two delegations, Owner approves bo
   await configureManagers(request, b, [alpha, beta]);
 
   await page.getByTestId("head-pm-orb").click();
-  await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   await expect(page.getByTestId("head-pm-initiatives")).toBeVisible({ timeout: 10_000 });
 
   await page.getByTestId("head-pm-initiative-create").click();

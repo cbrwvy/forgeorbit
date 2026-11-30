@@ -122,5 +122,8 @@ test("Owner approves one Head proposal that amends two remaining Developer stage
   await call("PUT", "/preferences/locale", { value: "ru" }, 204);
   await page.reload();
   await page.getByTestId("head-pm-orb").click();
+  // A settled proposal collapses to a one-line summary; its full text is one
+  // click away ("Show details").
+  await page.getByTestId("head-pm-board-expand").click();
   await expect(page.getByTestId("head-pm-board-proposal")).toContainText("Одно одобрение применяет все этапы ниже");
 });

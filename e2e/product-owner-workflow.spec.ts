@@ -168,7 +168,7 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   expect(effective.preview.included.map(n => n.id).sort()).toEqual(notes.slice(0, 3).map(n => n.id).sort());
 
   await page.getByTestId("head-pm-orb").click();
-  await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   for (const name of ["Product Cluster A", "Product Cluster B", pms[0]!.employee.name, pms[1]!.employee.name])
     await expect(page.getByTestId("head-pm-coordination")).toContainText(name);
   await page.getByTestId("head-pm-composer").fill("Delegate to the manager of Product Alpha — prepare the next tasks");
@@ -295,7 +295,7 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   const headPage = await page.context().newPage();
   await headPage.goto(b.bootBase);
   await headPage.getByTestId("head-pm-orb").click();
-  await headPage.getByTestId("head-pm-context-all").click();
+  await headPage.getByTestId("head-pm-scope").selectOption("workspace");
   const progress = headPage.locator(`[data-testid="head-pm-project-progress"][data-path="${alpha}"]`);
   await expect(progress).toContainText(/review: 1/i);
   await progress.scrollIntoViewIfNeeded();

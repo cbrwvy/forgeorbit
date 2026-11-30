@@ -63,6 +63,14 @@ async function setup(request: APIRequestContext, b: E2EBackend, title: string) {
   expect(project.ok(), await project.text()).toBeTruthy();
   const enable = await request.patch(`${b.apiBase}/harnesses/codex`, { headers: auth(b), data: { enabled: true } });
   expect(enable.ok(), await enable.text()).toBeTruthy();
+  // The isolated profile has no codex login, and this spec deliberately runs
+  // the real tmux driver rather than the fake one, so the auth pre-flight
+  // would refuse every start. A synthetic presence-only auth.json satisfies
+  // that check; the stub binary above is what actually runs and nothing
+  // leaves the host.
+  const codexAuth = path.join(b.dataDir, "test-accounts", "codex", ".codex");
+  mkdirSync(codexAuth, { recursive: true });
+  writeFileSync(path.join(codexAuth, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "e2e-synthetic-codex-key" }));
   return (await project.json()).path as string;
 }
 async function makeTask(request: APIRequestContext, b: E2EBackend, projectPath: string, title: string): Promise<string> {

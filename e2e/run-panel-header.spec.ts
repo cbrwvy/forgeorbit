@@ -37,7 +37,8 @@ async function createAndStartFakeClaudeTask(
   const auth = { authorization: `Bearer ${backend.apiToken}` };
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title: prompt, prompt, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title: prompt, prompt, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -66,6 +67,12 @@ function runPanel(page: Page) {
 async function openTask(page: Page, title: string) {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -100,7 +107,9 @@ test.describe("task details header", () => {
     const viewDiffButton = header.getByRole("button", { name: "View diff" });
     const openFolderButton = header.getByRole("button", { name: "Open working folder" });
     const searchButton = header.getByRole("button", { name: "Search messages" });
-    const closeButton = header.getByRole("button", { name: "Close task details" });
+    // The close control sits in the panel's own toolbar row above the
+    // summary header (the other header buttons are inside `<header>`).
+    const closeButton = panel.getByRole("button", { name: "Close task details" });
 
     await expect(viewDiffButton).toBeVisible();
     await expect(openFolderButton).toBeVisible();
@@ -110,8 +119,10 @@ test.describe("task details header", () => {
     // The distinct backdrop "Close task panel" button also exists while the
     // panel is open, but only outside the header — confirms the two labels
     // really are two different elements, not a scoping fluke.
-    await expect(page.getByRole("button", { name: "Close task panel" })).toBeVisible();
-    await expect(header.getByRole("button", { name: "Close task panel" })).toHaveCount(0);
+    // The backdrop scrim is aria-hidden (mouse-only), so it is matched by its
+    // label attribute rather than by an accessible role.
+    await expect(page.locator('button[aria-label="Close task panel"]')).toHaveCount(1);
+    await expect(header.locator('button[aria-label="Close task panel"]')).toHaveCount(0);
 
     // --- (2) icon-only: no visible text on the icon buttons ---------------
     await expect(async () => {

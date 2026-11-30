@@ -79,21 +79,52 @@ async function openPortfolioManager(page: Page): Promise<void> {
   await expect(page.getByTestId("portfolio-manager")).toBeVisible();
 }
 
+/** The unified Head dock owns every new message; the portfolio page is read-only history. */
+async function openHead(page: Page): Promise<void> {
+  if (!(await page.getByTestId("head-pm-panel").isVisible().catch(() => false))) await page.getByTestId("head-pm-orb").click();
+  await expect(page.getByTestId("head-pm-panel")).toBeVisible();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
+}
+
+async function closeHead(page: Page): Promise<void> {
+  if (await page.getByTestId("head-pm-panel").isVisible().catch(() => false)) await page.getByTestId("head-pm-close").click();
+  await expect(page.getByTestId("head-pm-panel")).toHaveCount(0);
+}
+
 async function setUpAgent(page: Page): Promise<void> {
   await expect(page.getByTestId("portfolio-manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await expect(page.getByTestId("portfolio-manager-isolation")).toBeVisible();
   await expect(page.getByTestId("portfolio-manager-isolation")).toContainText("not a guaranteed sandbox");
   await expect(page.getByTestId("portfolio-manager-connection")).toHaveText("Confirm the agent to start");
-  await expect(page.getByTestId("portfolio-manager-send")).toBeDisabled();
+  // The consent gate is now the Head's Send: a typed message still cannot be sent.
+  await openHead(page);
+  await page.getByTestId("head-pm-composer").fill("Not sent before consent");
+  await expect(page.getByTestId("head-pm-send")).toBeDisabled();
+  await expect(page.getByTestId("head-pm-consent")).toBeVisible();
+  await page.getByTestId("head-pm-composer").fill("");
+  await closeHead(page);
   await page.getByTestId("portfolio-manager-consent").check();
   await expect(page.getByTestId("portfolio-manager-connection")).toHaveText("Ready");
+  // Re-opening re-reads the config the Owner just consented to; only then is Send enabled.
+  await openHead(page);
+  await page.getByTestId("head-pm-composer").fill("Ready to send");
+  await expect(page.getByTestId("head-pm-send")).toBeEnabled();
+  await page.getByTestId("head-pm-composer").fill("");
+  await closeHead(page);
 }
 
 async function send(page: Page, text: string): Promise<void> {
-  await page.getByTestId("portfolio-manager-composer").fill(text);
-  await page.getByTestId("portfolio-manager-send").click();
-  await expect(page.getByTestId("portfolio-manager-busy")).toBeVisible();
-  await expect(page.getByTestId("portfolio-manager-busy")).toHaveCount(0);
+  await openHead(page);
+  await page.getByTestId("head-pm-composer").fill(text);
+  await expect(page.getByTestId("head-pm-send")).toBeEnabled();
+  await page.getByTestId("head-pm-send").click();
+  await expect(page.getByTestId("head-pm-busy")).toBeVisible();
+  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 20_000 });
+  await closeHead(page);
+  // The page keeps the same conversation read-only: remount it so it re-reads the turn.
+  await page.getByTestId("portfolio-tab-overview").click();
+  await page.getByTestId("portfolio-tab-manager").click();
+  await expect(page.getByTestId("portfolio-manager")).toBeVisible();
 }
 
 test("global chat, a plan, and one approved request to a project manager", async ({ page, request, freshBackend: backend }) => {
@@ -226,15 +257,24 @@ test("failures, invalid output, retry and reject", async ({ page, request, fresh
   await openPortfolioManager(page);
   await setUpAgent(page);
 
-  await send(page, "status __fake_portfolio_fail__");
-  await expect(page.getByTestId("portfolio-manager-turn-error")).toBeVisible();
-  await expect(page.getByTestId("portfolio-manager-retry")).toBeEnabled();
-
-  await send(page, "plan __fake_portfolio_badplan__");
-  await expect(page.getByTestId("portfolio-manager-protocol-error")).toContainText("not in the portfolio");
+  // A failed turn is reported by the Head dock (the page is read-only history).
+  await openHead(page);
+  const turn = async (text: string) => {
+    await page.getByTestId("head-pm-composer").fill(text);
+    await expect(page.getByTestId("head-pm-send")).toBeEnabled();
+    await page.getByTestId("head-pm-send").click();
+    await expect(page.getByTestId("head-pm-busy")).toBeVisible();
+    await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 20_000 });
+  };
+  await turn("status __fake_portfolio_fail__");
+  await expect(page.getByTestId("head-pm-turn-error")).toBeVisible();
+  await expect(page.getByTestId("head-pm-retry")).toBeEnabled();
+  const panel = page.getByTestId("head-pm-panel");
+  await turn("plan __fake_portfolio_badplan__");
+  await expect(panel.getByText(/not in the portfolio/)).toBeVisible();
   await expect(page.getByTestId("portfolio-plan")).toHaveCount(0);
 
-  await send(page, "delegate to the manager of Solo");
+  await turn("delegate to the manager of Solo");
   const card = page.getByTestId("portfolio-delegation");
   // The project's manager has no agent yet: approval is blocked and says why.
   await expect(card.getByTestId("portfolio-delegation-problem")).toContainText("no agent");

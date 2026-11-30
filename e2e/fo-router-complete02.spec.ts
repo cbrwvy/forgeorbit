@@ -1,16 +1,35 @@
-import { expect, test } from "./fixtures";
-import { gotoApp, openSettingsGeneral, openExecutionPlans } from "./helpers";
+import { expect, test, type Locator, type Page } from "./fixtures";
+import { gotoApp, openExecutionPlans } from "./helpers";
+
+async function openSettings(page: Page): Promise<Locator> {
+  await page.getByTestId("open-settings").click();
+  const dialog = page.getByRole("dialog").filter({ has: page.locator("#settings-dialog-title") });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Providers + the "Subscriptions, quotas & routing" disclosure that hosts
+ *  the Router 2.0 dashboard (FO-PROVIDERS-SIMPLIFY01). */
+async function openRouter(page: Page, dialog: Locator): Promise<void> {
+  await dialog.getByTestId("settings-nav-providers").click();
+  const advanced = dialog.getByTestId("providers-advanced-accounts");
+  await expect(advanced).toBeVisible();
+  if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await advanced.locator("summary").click();
+  }
+  await expect(dialog.getByTestId("ai-router-v2-dashboard")).toBeVisible();
+}
 
 test("Owner inspects Router policy and fallback boundary without starting a run", async ({ page, backend, request }) => {
   await gotoApp(page, backend.bootBase);
-  const dialog = await openSettingsGeneral(page);
+  const dialog = await openSettings(page);
   await dialog.locator("#interface-language").selectOption("ru");
-  await dialog.getByTestId("settings-nav-providers").click();
+  await openRouter(page, dialog);
   await expect(dialog.getByTestId("router-recommendation-boundary")).toContainText("не разрешает исполнение");
   await expect(dialog.getByTestId("router-fallback-boundary")).toContainText("не дает права на исполнение");
   await dialog.getByTestId("settings-nav-general").click();
   await dialog.locator("#interface-language").selectOption("en");
-  await dialog.getByTestId("settings-nav-providers").click();
+  await openRouter(page, dialog);
   await expect(dialog.getByTestId("router-recommendation-boundary")).toContainText("does not authorize execution");
   await expect(dialog.getByTestId("router-fallback-boundary")).toContainText("not execution authority");
   await dialog.getByTestId("policy-preset-fastest").click();

@@ -34,9 +34,22 @@ async function boardColumn(page: Page, title: string): Promise<string> {
   return (await card.locator("xpath=ancestor::div[contains(@class,'glass-column')][1]").locator("h2").innerText()).trim().toLowerCase();
 }
 
+/**
+ * The run panel opens on the Manager summary. The AI Resource Recommendation
+ * and the Employee Execution form (like the transcript and the composer) live
+ * in the technical area behind the header "Details" toggle.
+ */
+async function revealTechnical(page: Page) {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openTask(page: Page, dir: string, title: string) {
   await projectPage(page, dir, "board");
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) }).click();
+  await revealTechnical(page);
 }
 
 function seedVerifiedExhaustion(dataDir: string) {
@@ -122,6 +135,12 @@ test("PM task, explicit Owner model, one Run, Turn, journal, kanban and restart"
   await projectPage(page, dir, "manager");
   const assignmentCard = page.getByTestId("assignment-proposal");
   await expect(assignmentCard).toBeVisible();
+  // A project-manager proposal cannot assign on its own: the Owner inspects the
+  // read-only routing recommendation and confirms it before Approve unlocks.
+  await expect(assignmentCard.getByTestId("assignment-proposal-approve")).toBeDisabled();
+  await assignmentCard.getByTestId("pm-executor-load").click();
+  await expect(assignmentCard.getByTestId("pm-executor-options")).toBeVisible();
+  await assignmentCard.getByTestId("pm-executor-consent").check();
   await assignmentCard.getByTestId("assignment-proposal-approve").click();
   await expect(page.getByTestId("assignment-proposals-status")).toContainText("Nothing was started");
   const { assignment } = await api(request, b, "GET", `/task-assignments/task?taskId=${task.id}`);
@@ -161,6 +180,17 @@ test("PM task, explicit Owner model, one Run, Turn, journal, kanban and restart"
   await projectPage(page, dir, "board");
   expect(await boardColumn(page, task.title)).toBe("backlog");
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+  // A task a proposal created is a Backlog draft. The Owner admits it to the
+  // project inbox, then moves it to Ready; the router preview and the
+  // supervised execution form are offered for a Ready task only.
+  const primary = page.getByTestId("manager-task-primary");
+  await expect(primary).toBeVisible();
+  await primary.click();
+  await expect.poll(async () => (await api(request, b, "GET", `/tasks/${task.id}`)).column).toBe("inbox");
+  await expect(primary).toBeEnabled();
+  await primary.click();
+  await expect.poll(async () => (await api(request, b, "GET", `/tasks/${task.id}`)).column).toBe("ready");
+  await revealTechnical(page);
   const router = page.getByTestId("ai-resource-recommendation");
   await router.locator(":scope > summary").click();
   await router.getByTestId("find-ai-resource").click();

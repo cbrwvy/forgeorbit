@@ -31,6 +31,8 @@ async function registerProject(request: APIRequestContext, backend: E2EBackend, 
 async function openProject(page: Page, projectPath: string): Promise<void> {
   await page.locator(`[data-testid="project-nav-item"][data-path="${projectPath}"]`).click();
   await expect(page.getByTestId("project-header-name")).toBeVisible();
+  // The environment card lives on the project Overview.
+  await page.getByTestId("project-page-overview").click();
 }
 
 test("environment page configures a profile without starting it", async ({ page, request, freshBackend: backend }) => {

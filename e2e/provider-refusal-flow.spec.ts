@@ -80,16 +80,17 @@ async function api<T = any>(request: APIRequestContext, b: Backend, method: "get
 }
 
 async function openAccounts(page: Page) {
-  await page.locator('button[aria-label="Settings"][title="Settings"]').click();
-  await page.getByTestId("settings-nav-providers").click();
+  await page.getByTestId("open-settings").click();
+  const dialog = page.getByRole("dialog").filter({ has: page.locator("#settings-dialog-title") });
+  await dialog.getByTestId("settings-nav-providers").click();
   // FO-PROVIDERS-SIMPLIFY01: Codex profiles and the account dashboard live in
   // the "Advanced accounts" disclosure under the CLI provider list.
-  const advanced = page.getByTestId("providers-advanced-accounts");
+  const advanced = dialog.getByTestId("providers-advanced-accounts");
   await expect(advanced).toBeVisible();
   if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) {
     await advanced.locator("summary").click();
   }
-  await expect(page.getByTestId("codex-profiles")).toBeVisible();
+  await expect(dialog.getByTestId("codex-profiles")).toBeVisible();
 }
 
 /** The notice fits the viewport and none of its own content spills out of it. */

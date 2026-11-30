@@ -3,7 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, putPreference } from "./helpers";
 
 /**
  * E2E coverage for the dirty-leave guard on the Settings → Harnesses editor
@@ -34,6 +34,13 @@ import { gotoApp } from "./helpers";
  */
 
 test.describe.configure({ mode: "serial" });
+
+// The worker-scoped backend is shared with every other spec on this worker,
+// and its `locale` preference persists. Everything asserted here is English
+// copy, so pin the locale before each test mounts the app.
+test.beforeEach(async ({ request, backend }) => {
+  await putPreference(request, backend, "locale", "en");
+});
 
 const CONVERGE_TIMEOUT = 20_000;
 
@@ -66,10 +73,10 @@ async function clickBackdrop(modal: Locator): Promise<void> {
 
 /** Opens Settings and switches to the Harnesses section. */
 async function openSettingsHarnesses(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByTestId("open-settings").click();
   const modal = settingsModal(page);
   await expect(modal.getByRole("heading", { name: "Settings" })).toBeVisible();
-  await modal.getByRole("button", { name: "AI providers and accounts", exact: true }).click();
+  await modal.getByTestId("settings-nav-providers").click();
   await expectHarnessesList(modal);
   return modal;
 }
@@ -77,37 +84,66 @@ async function openSettingsHarnesses(page: Page): Promise<Locator> {
 /** Asserts the modal is on the plain Harnesses list (section view). */
 async function expectHarnessesList(modal: Locator): Promise<void> {
   await expect(modal.getByRole("heading", { name: "Settings" })).toBeVisible();
-  await expect(modal.getByRole("button", { name: "AI providers and accounts", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(modal.getByRole("button", { name: "Add harness", exact: true })).toBeVisible({
-    timeout: CONVERGE_TIMEOUT,
-  });
+  await expect(modal.getByTestId("settings-nav-providers")).toHaveAttribute("aria-current", "page");
+  // FO-PROVIDERS-SIMPLIFY01: the harness editor is reached through "Add CLI"
+  // (freeform custom CLI or "Known services" templates), not the retired
+  // "Add harness" template list.
+  const addButton = modal.getByTestId("add-cli-button");
+  await expect(addButton).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+  await expect(addButton).toBeEnabled({ timeout: CONVERGE_TIMEOUT });
   await expect(modal.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
 }
 
-/** Harnesses → Add harness → first template → the (untouched) editor page. */
+/** Harnesses → Add CLI → "Known services" → first template → the (untouched)
+ *  editor page. */
 async function openAddHarnessEditor(page: Page): Promise<{ modal: Locator; labelInput: Locator }> {
   const modal = await openSettingsHarnesses(page);
-  const addButton = modal.getByRole("button", { name: "Add harness", exact: true });
-  await expect(addButton).toBeEnabled({ timeout: CONVERGE_TIMEOUT });
-  await addButton.click();
-  // The template button's accessible name includes its description, so match
-  // on the label text (same approach as `e2e/identifier-inputs.spec.ts`).
-  const templateButton = modal.getByRole("button").filter({ hasText: "Additional Claude Code" });
-  await expect(templateButton).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-  await templateButton.click();
-  const labelInput = modal.getByPlaceholder("Claude (work)");
-  await expect(labelInput).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-  await expect(modal.getByRole("heading", { name: "Add harness" })).toBeVisible();
+  const labelInput = await pickTemplateInEditor(modal);
   return { modal, labelInput };
 }
 
-/** The harness row's "Edit" button, found via the row's label text (rows have
- *  no test id) — the nearest bordered `rounded-md` ancestor is the row. */
-function harnessRowEdit(modal: Locator, label: string): Locator {
-  return modal
-    .getByText(label, { exact: true })
-    .locator("xpath=ancestor::div[contains(@class,'rounded-md') and contains(@class,'border')][1]")
-    .getByRole("button", { name: "Edit", exact: true });
+/** Opens the Add-CLI picker on its template list (no draft yet). */
+async function openTemplatePicker(modal: Locator): Promise<void> {
+  const addButton = modal.getByTestId("add-cli-button");
+  await expect(addButton).toBeEnabled({ timeout: CONVERGE_TIMEOUT });
+  await addButton.click();
+  const addView = modal.getByTestId("add-cli-view");
+  await expect(addView).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+  await addView.getByTestId("add-cli-tab-known").click();
+  await expect(templateButton(modal)).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+}
+
+function templateButton(modal: Locator): Locator {
+  // The template button's accessible name includes its description, so match
+  // on the label text (same approach as `e2e/identifier-inputs.spec.ts`).
+  return modal.getByRole("button").filter({ hasText: "Additional Claude Code" });
+}
+
+/** Picks the first template and returns its editor's Label input. */
+async function pickTemplateInEditor(modal: Locator): Promise<Locator> {
+  await openTemplatePicker(modal);
+  await templateButton(modal).click();
+  const labelInput = modal.getByPlaceholder("Claude (work)");
+  await expect(labelInput).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+  await expect(modal.getByRole("heading", { name: "Add harness" })).toBeVisible();
+  return labelInput;
+}
+
+/** Expands one service card in the unified provider list. */
+async function openServiceCard(modal: Locator, serviceId: string): Promise<void> {
+  const toggle = modal.getByTestId(`provider-card-toggle-${serviceId}`);
+  await expect(toggle).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(modal.getByTestId(`provider-card-body-${serviceId}`)).toBeVisible();
+}
+
+/** Opens a non-builtin harness's Edit subpage from its service card. */
+async function openHarnessEditor(modal: Locator, harnessId: string): Promise<void> {
+  await openServiceCard(modal, "claude-code");
+  const edit = modal.getByTestId(`provider-edit-${harnessId}`);
+  await expect(edit).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+  await edit.click();
+  await expect(modal.getByRole("heading", { name: "Edit harness" })).toBeVisible();
 }
 
 test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
@@ -124,9 +160,9 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
     await expect(discardConfirm(page)).toHaveCount(0);
     await expect(modal).toBeHidden();
 
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByTestId("open-settings").click();
     await expect(modal.getByRole("heading", { name: "Settings" })).toBeVisible();
-    await expect(modal.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(modal.getByTestId("settings-nav-general")).toHaveAttribute("aria-current", "page");
     await expect(modal.getByRole("heading", { name: "Add harness" })).toHaveCount(0);
     await expect(modal.getByPlaceholder("Claude (work)")).toHaveCount(0);
     await expect(modal.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
@@ -140,10 +176,7 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
     const { modal } = await openAddHarnessEditor(page);
     // Sanity: on the editor subpage — Back shown, list hidden.
     await expect(modal.getByRole("button", { name: "Back", exact: true })).toBeVisible();
-    await expect(modal.getByRole("button", { name: "AI providers and accounts", exact: true })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(modal.getByTestId("settings-nav-providers")).toHaveAttribute("aria-current", "page");
 
     // Back.
     await modal.getByRole("button", { name: "Back", exact: true }).click();
@@ -151,18 +184,14 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
     await expect(discardConfirm(page)).toHaveCount(0);
 
     // Escape pops (not closes) — no confirm.
-    await modal.getByRole("button", { name: "Add harness", exact: true }).click();
-    await modal.getByRole("button").filter({ hasText: "Additional Claude Code" }).click();
-    await expect(modal.getByPlaceholder("Claude (work)")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await pickTemplateInEditor(modal);
     await page.keyboard.press("Escape");
     await expectHarnessesList(modal);
     await expect(discardConfirm(page)).toHaveCount(0);
     await expect(modal).toBeVisible();
 
     // Backdrop click pops — no confirm.
-    await modal.getByRole("button", { name: "Add harness", exact: true }).click();
-    await modal.getByRole("button").filter({ hasText: "Additional Claude Code" }).click();
-    await expect(modal.getByPlaceholder("Claude (work)")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await pickTemplateInEditor(modal);
     await clickBackdrop(modal);
     await expectHarnessesList(modal);
     await expect(discardConfirm(page)).toHaveCount(0);
@@ -170,20 +199,15 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
 
     // The template picker (step 1) holds no draft: Back, Escape and a sidebar
     // click all leave it without asking.
-    await modal.getByRole("button", { name: "Add harness", exact: true }).click();
-    await expect(modal.getByRole("button").filter({ hasText: "Additional Claude Code" })).toBeVisible({
-      timeout: CONVERGE_TIMEOUT,
-    });
+    await openTemplatePicker(modal);
     await modal.getByRole("button", { name: "Back", exact: true }).click();
     await expectHarnessesList(modal);
-    await modal.getByRole("button", { name: "Add harness", exact: true }).click();
-    await expect(modal.getByRole("button").filter({ hasText: "Additional Claude Code" })).toBeVisible();
+    await openTemplatePicker(modal);
     await page.keyboard.press("Escape");
     await expectHarnessesList(modal);
-    await modal.getByRole("button", { name: "Add harness", exact: true }).click();
-    await expect(modal.getByRole("button").filter({ hasText: "Additional Claude Code" })).toBeVisible();
-    await modal.getByRole("button", { name: "General", exact: true }).click();
-    await expect(modal.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+    await openTemplatePicker(modal);
+    await modal.getByTestId("settings-nav-general").click();
+    await expect(modal.getByTestId("settings-nav-general")).toHaveAttribute("aria-current", "page");
     await expect(discardConfirm(page)).toHaveCount(0);
   });
 
@@ -265,24 +289,21 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
     const typed = `Guard Sidebar ${randomUUID().slice(0, 8)}`;
     await labelInput.fill(typed);
 
-    await modal.getByRole("button", { name: "General", exact: true }).click();
+    await modal.getByTestId("settings-nav-general").click();
     const confirm = discardConfirm(page);
     await expect(confirm).toBeVisible();
     await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(confirm).toBeHidden();
     await expect(modal.getByRole("heading", { name: "Add harness" })).toBeVisible();
     await expect(labelInput).toHaveValue(typed);
-    await expect(modal.getByRole("button", { name: "AI providers and accounts", exact: true })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(modal.getByTestId("settings-nav-providers")).toHaveAttribute("aria-current", "page");
 
-    await modal.getByRole("button", { name: "General", exact: true }).click();
+    await modal.getByTestId("settings-nav-general").click();
     await expect(confirm).toBeVisible();
     await confirm.getByRole("button", { name: "Discard", exact: true }).click();
     await expect(confirm).toBeHidden();
     await expect(modal.getByRole("heading", { name: "Settings" })).toBeVisible();
-    await expect(modal.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(modal.getByTestId("settings-nav-general")).toHaveAttribute("aria-current", "page");
     await expect(modal.getByPlaceholder("Claude (work)")).toHaveCount(0);
   });
 
@@ -341,8 +362,7 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
     const modal = await openSettingsHarnesses(page);
 
     // Clean Edit → Back: no confirm.
-    await harnessRowEdit(modal, editHarnessLabel).click();
-    await expect(modal.getByRole("heading", { name: "Edit harness" })).toBeVisible();
+    await openHarnessEditor(modal, editHarnessId);
     const labelInput = modal.getByPlaceholder("Claude (work)");
     await expect(labelInput).toHaveValue(editHarnessLabel);
     await modal.getByRole("button", { name: "Back", exact: true }).click();
@@ -350,8 +370,7 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
     await expect(discardConfirm(page)).toHaveCount(0);
 
     // Dirty Edit → Back: decline keeps the typed value, accept leaves.
-    await harnessRowEdit(modal, editHarnessLabel).click();
-    await expect(modal.getByRole("heading", { name: "Edit harness" })).toBeVisible();
+    await openHarnessEditor(modal, editHarnessId);
     const typed = `${editHarnessLabel} renamed`;
     await labelInput.fill(typed);
     await modal.getByRole("button", { name: "Back", exact: true }).click();
@@ -370,6 +389,7 @@ test.describe("Settings → Harnesses editor — dirty-leave guard", () => {
 
     // Nothing was saved: the row still carries the original label, and the
     // server agrees.
+    await openServiceCard(modal, "claude-code");
     await expect(modal.getByText(editHarnessLabel, { exact: true })).toBeVisible();
     const listRes = await request.get(`${backend.apiBase}/harnesses`, { headers: auth(backend) });
     expect(listRes.ok(), `GET /harnesses -> ${listRes.status()}`).toBeTruthy();

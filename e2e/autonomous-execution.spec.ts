@@ -54,7 +54,9 @@ async function createTask({ request, backend }: Api, dir: string, title: string,
       agent: "codex",
       model: "gpt-6.1-sol",
       isolation: "none",
-      column: "backlog",
+      // Ready from creation: batch approval refuses work that was never
+      // admitted from Backlog, and every task here is about to be scheduled.
+      column: "ready",
       ...fields,
     },
   });
@@ -437,7 +439,8 @@ test("a batch from an approved proposal; batches stay inside their project", asy
   await expect(page.getByText("API batch")).toHaveCount(0);
   const runs = await request.get(`${backend.apiBase}/tasks`, { headers: auth(backend) });
   for (const task of (await runs.json()) as any[]) {
-    if (task.workdir === dir) expect(task.column).toBe("backlog");
+    // Planning/scheduling changed nothing: none of these tasks started.
+    if (task.workdir === dir) expect(task.column).toBe("ready");
   }
 });
 

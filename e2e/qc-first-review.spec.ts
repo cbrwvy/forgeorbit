@@ -81,7 +81,9 @@ test("Owner authorizes one first-review test without a prior QC review", async (
   await gotoBoard(page, backend.bootBase);
   const card = page.getByRole("group", { name: "First review clamp", exact: true });
   await expect(card).toBeVisible();
-  await expect(card.getByTestId("task-mark-done")).toBeVisible();
+  // FO-UX02-E replaced the card's separate "Mark done" button with the single
+  // stage-aware primary action (Review, for a PASS awaiting Owner acceptance).
+  await expect(card.getByTestId("task-card-primary")).toBeVisible();
   await expect(async () => {
     await card.getByRole("button", { name: "First review clamp", exact: true }).click({ timeout: 3_000 });
     await expect(page.getByTestId("task-quality-control")).toBeVisible({ timeout: 3_000 });

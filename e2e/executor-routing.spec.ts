@@ -28,10 +28,23 @@ async function setup(request: APIRequestContext, backend: E2EBackend, agent = "c
   await api(request, backend, "post", "/task-assignments", { taskId: task.id, employeeId: ada.id }, 201);
   return { dir, task };
 }
+/**
+ * The run panel opens on the Manager summary. Employee Execution (like the
+ * transcript and the composer) lives in the technical area behind the header
+ * "Details" toggle, so reveal it first — the same gesture a person uses.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openSection(page: Page, backend: E2EBackend) {
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Route this" }).click();
+  await revealTechnical(page);
   const section = page.getByTestId("employee-execution");
   await expect(section).toBeVisible();
   await section.locator("summary").click();
@@ -104,6 +117,11 @@ test("Owner Review states separate sandbox, approval and sandbox network policie
   await page.getByTestId("employee-execution-run").click();
   const dialog = page.getByTestId("employee-run-dialog");
   await expect(dialog).toBeVisible();
+  // The review dialog keeps its fact rows (including the permission
+  // disclosure) inside its own "Details" disclosure.
+  const runDetails = dialog.getByTestId("employee-run-details");
+  if (!(await runDetails.evaluate((node) => (node as HTMLDetailsElement).open))) await runDetails.locator("summary").click();
+  await expect(runDetails).toHaveJSProperty("open", true);
   const permissions = page.getByTestId("employee-run-permissions");
   const disclosure = permissions.getByTestId("permission-disclosure");
   await expect(disclosure).toBeVisible();

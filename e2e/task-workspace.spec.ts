@@ -67,6 +67,13 @@ test("Owner reviews a task-owned change set and publishes only the approved file
 
   await gotoBoard(page, backend.bootBase);
   await page.getByRole("button", { name: task.title, exact: true }).click();
+  // FO-UX02-D: the workspace panel lives in the run panel's technical area,
+  // behind the header "Details" toggle.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("task-workspace-panel").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await page.getByTestId("task-workspace-output-input").fill("src/clamp.ts");
   await page.getByTestId("task-workspace-prepare").click();
   await expect(page.getByTestId("task-workspace-baseline")).toBeVisible();

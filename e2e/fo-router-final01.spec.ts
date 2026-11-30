@@ -1,8 +1,19 @@
 import { mkdtemp } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "./fixtures";
+import { expect, test, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 
+/** FO-UX02-E: the "Estimate" action lives in the compact card's Details
+ *  disclosure. Open the backlog card's own details, then click its button. */
+async function openEstimate(page: Page): Promise<void> {
+  const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByTestId("task-estimate") }).first();
+  await expect(card).toBeVisible();
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  await card.getByTestId("task-estimate").click();
+}
 test("Owner estimates a Backlog task, compares a resource, and approves no execution", async ({ page, request, freshBackend: backend }) => {
   test.setTimeout(120_000);
   const workdir = await mkdtemp(path.join(backend.dataDir, "router-backlog-"));
@@ -23,7 +34,7 @@ test("Owner estimates a Backlog task, compares a resource, and approves no execu
   await gotoApp(page, backend.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${workdir}"]`).click();
   await page.getByTestId("project-page-board").click();
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   const dialog = page.getByTestId("usage-task-dialog");
   const estimate = dialog.getByTestId("usage-task-estimate").filter({ visible: true });
   await expect(estimate).toContainText("Confidence");

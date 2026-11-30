@@ -5,6 +5,17 @@ import path from "node:path";
 import { expect, test, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 
+/** FO-UX02-E: the "Estimate" action lives in the compact card's Details
+ *  disclosure. Open the backlog card's own details, then click its button. */
+async function openEstimate(page: Page): Promise<void> {
+  const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByTestId("task-estimate") }).first();
+  await expect(card).toBeVisible();
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  await card.getByTestId("task-estimate").click();
+}
 async function openProjectAnalytics(page: Page, workdir: string) {
   await page.locator(`[data-testid="project-nav-item"][data-path="${workdir}"]`).click();
   await page.getByTestId("project-page-analytics").click();
@@ -34,7 +45,7 @@ test("Owner estimates a Backlog task and inspects recorded actuals without runni
   await gotoApp(page, backend.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${workdir}"]`).click();
   await page.getByTestId("project-page-board").click();
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   const dialog = page.getByTestId("usage-task-dialog");
   await expect(dialog).toBeVisible();
   const estimate = dialog.getByTestId("usage-task-estimate").filter({ visible: true });

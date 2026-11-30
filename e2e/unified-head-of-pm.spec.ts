@@ -91,6 +91,8 @@ test("one Head switches projects and delegates an Inbox task through separate Ow
   expect((await call("GET", `/task-assignments/task?taskId=${created.id}`)).assignment.employeeId).toBe(worker.id);
   expect((await call("GET", `/employee-execution/attempts?taskId=${created.id}`)).attempts).toEqual([]);
 
+  // A settled proposal collapses to a one-line summary; its actions stay one click away.
+  await latestCard.getByTestId("head-pm-board-expand").click();
   await latestCard.getByTestId("head-pm-board-open-task").click();
   await page.getByTestId("manager-task-primary").getByText("Ready for work", { exact: true }).click();
   await expect.poll(async () => (await call("GET", `/tasks/${created.id}`)).column).toBe("ready");

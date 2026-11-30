@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 
 /**
  * E2E coverage for markdown image rendering in agent transcripts
@@ -86,7 +86,8 @@ async function createAndStartMdImageTask(
   const prompt = `${FAKE_CLAUDE_MD_IMAGE_PROMPT_MARKER} ${title}`;
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir, column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -130,7 +131,8 @@ async function createAndStartUserImageTask(
   const prompt = `![u1](file://${imagePath})\n\n![u2](${imagePath})`;
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title, prompt, isolation: "none", workdir },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir, column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -157,8 +159,16 @@ function runPanel(page: Page) {
  *  (composer textarea visible) — same idiom as sent-files.spec.ts's
  *  `openTask`. */
 async function openTask(page: Page, title: string) {
+  // Home opens by default; REST-created tasks live on the All-tasks board.
+  await openAllTasks(page);
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }

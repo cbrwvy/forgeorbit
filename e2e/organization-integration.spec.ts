@@ -23,18 +23,46 @@ test.use({
 
 const auth = (backend: E2EBackend) => ({ authorization: `Bearer ${backend.apiToken}` });
 
-async function call(request: APIRequestContext, backend: E2EBackend, method: "get" | "post" | "patch", route: string, data?: unknown, expected = 200) {
+async function call(request: APIRequestContext, backend: E2EBackend, method: "get" | "post" | "put" | "patch", route: string, data?: unknown, expected = 200) {
   const res = await request[method](`${backend.apiBase}${route}`, { headers: auth(backend), ...(data === undefined ? {} : { data }) });
   const text = await res.text();
   expect(res.status(), `${method} ${route}: ${text}`).toBe(expected);
   return text ? JSON.parse(text) : null;
 }
 
-async function sendToManager(page: Page, text: string): Promise<void> {
-  await page.getByTestId("manager-composer").fill(text);
-  await page.getByTestId("manager-send").click();
-  await expect(page.getByTestId("manager-busy")).toBeVisible();
-  await expect(page.getByTestId("manager-busy")).toHaveCount(0);
+/**
+ * The Manager tab is read-only since the Head of PM unification: it renders the
+ * recorded conversation and proposals but has no composer. The Head dock's
+ * project scope is a different agent (scoped Head turns never feed the project
+ * manager), so project-manager turns are arranged through the same core route
+ * the retired composer used. Everything asserted through the page afterwards is
+ * the current, read-only Manager UI.
+ */
+async function configureManager(request: APIRequestContext, backend: E2EBackend, dir: string): Promise<void> {
+  const pre = await call(request, backend, "post", "/project-interviews/preflight", { harness: "codex", model: "gpt-6.1-sol" });
+  await call(request, backend, "put", "/project-manager/config", {
+    path: dir,
+    config: { harness: "codex", model: "gpt-6.1-sol", effort: "low", consentKey: pre.isolation.consentKey },
+  });
+}
+
+async function sendToManager(request: APIRequestContext, backend: E2EBackend, dir: string, text: string): Promise<void> {
+  const sent = await call(request, backend, "post", "/project-manager/messages", { path: dir, text }, 202);
+  let status = "running";
+  for (let attempt = 0; attempt < 400 && status === "running"; attempt++) {
+    const turn = await call(request, backend, "get", `/project-manager/turns/${sent.turn.id}`);
+    status = turn.status as string;
+    if (status === "running") await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(status).toBe("succeeded");
+}
+
+async function openLegacySettings(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(details).toBeVisible({ timeout: 20_000 });
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
 }
 
 test("proposal → approve → explicit reassign → router preview → codex source: nothing runs", async ({ page, request, freshBackend: backend }) => {
@@ -66,14 +94,16 @@ test("proposal → approve → explicit reassign → router preview → codex so
   const employeeBefore = await call(request, backend, "get", `/employees/${ada.id}`);
 
   // 3-4. Project manager (fake driver) suggests a worker.
+  await configureManager(request, backend, dir);
+  await sendToManager(request, backend, dir, "Please assign the open task");
   await gotoApp(page, backend.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await page.getByTestId("project-page-manager").click();
   await expect(page.getByTestId("manager-page")).toBeVisible();
+  await openLegacySettings(page);
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
-  await page.getByTestId("manager-consent").check();
+  await expect(page.getByTestId("manager-consent")).toBeChecked();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");
-  await sendToManager(page, "Please assign the open task");
 
   // 5. Pending in the project and in the Company; the manager did not assign anything itself.
   await expect(page.getByTestId("assignment-proposal")).toHaveCount(1);
@@ -91,6 +121,8 @@ test("proposal → approve → explicit reassign → router preview → codex so
   await expect(page.getByTestId("assignment-proposal")).toHaveCount(1);
   await page.getByTestId("assignment-proposal-project").click();
   await expect(page.getByTestId("project-header-name")).toContainText("Org Integration");
+  // Assignment proposals live on the project's Team page.
+  await page.getByTestId("project-page-team").click();
 
   // 6-7. The owner approves; FO-010C creates the assignment.
   await expect(page.getByTestId("assignment-proposal")).toHaveCount(1);
@@ -101,7 +133,11 @@ test("proposal → approve → explicit reassign → router preview → codex so
   // 8-9. The manager suggests the other worker; replacing needs explicit consent.
   await page.getByTestId("project-page-manager").click();
   await expect(page.getByTestId("manager-page")).toBeVisible();
-  await sendToManager(page, "Please assign differently __fake_pm_assign_reassign__");
+  await sendToManager(request, backend, dir, "Please assign differently __fake_pm_assign_reassign__");
+  await page.reload();
+  await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
+  await page.getByTestId("project-page-manager").click();
+  await expect(page.getByTestId("manager-page")).toBeVisible();
   const row = page.getByTestId("assignment-proposal");
   await expect(row).toHaveCount(1);
   const approve = row.getByTestId("assignment-proposal-approve");

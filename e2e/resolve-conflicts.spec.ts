@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub";
 
 /**
@@ -208,6 +208,8 @@ function routes(): StubRoute[] {
  *  worker-scoped backend is shared with other spec files, so the dialog's
  *  no-prefill default project isn't reliable. */
 async function openGitDialog(page: Page): Promise<Locator> {
+  // The Git control lives on the All-tasks header, not on a project board.
+  await openAllTasks(page);
   await page.getByRole("button", { name: "Git", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();

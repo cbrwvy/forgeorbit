@@ -3,7 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp, queryBackendScalar } from "./helpers";
+import { gotoApp, openAllTasks, queryBackendScalar } from "./helpers";
 
 /**
  * E2E coverage for `docs/plans/non-blocking-session-restore.md` (TT8 / §8 A6):
@@ -162,6 +162,8 @@ test.describe("non-blocking session restore", () => {
       prompt: `restore stress ${WATCHER_MARKER}:${SUBAGENT_FILES}x${SUBAGENT_KB}`,
       isolation: "none",
       workdir: workdirA,
+      // Ready from creation: this fixture starts the task immediately.
+      column: "ready",
     });
     await startTask(request, backend, taskA.id);
     // Turn 1 writes ~30 MB and awaits the watcher's first full pass.
@@ -208,6 +210,8 @@ test.describe("non-blocking session restore", () => {
       isolation: "none",
       workdir: tmpdir(),
       pipelineId,
+      // Ready from creation: this fixture starts the task immediately.
+      column: "ready",
     });
     await startTask(request, backend, taskP.id);
     await expect(async () => {
@@ -220,6 +224,8 @@ test.describe("non-blocking session restore", () => {
       prompt: titleB,
       isolation: "none",
       workdir: tmpdir(),
+      // Ready from creation: this fixture starts the task immediately.
+      column: "ready",
     });
     await startTask(request, backend, taskB.id);
     await waitForColumn(request, backend, taskB.id, "review", 30_000);
@@ -231,6 +237,7 @@ test.describe("non-blocking session restore", () => {
     expect(eventsBefore, "first pass persisted subagent events").toBeGreaterThan(0);
 
     await gotoApp(page, backend.bootBase);
+    await openAllTasks(page);
     await expect(boardCard(page, titleA)).toBeVisible();
     await expect(boardCard(page, titleB)).toBeVisible();
     await expect(boardCard(page, titleP)).toBeVisible();

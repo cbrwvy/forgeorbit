@@ -19,6 +19,18 @@ async function setup(request: APIRequestContext, backend: E2EBackend, agent = "c
   await call(request, backend, "POST", "/task-assignments", { taskId: task.id, employeeId: employee.id }, 201);
   return { employee, task };
 }
+/**
+ * The run panel opens on the Manager summary. Employee Execution and the
+ * Professional Turns panel (like the transcript and the composer) live in the
+ * technical area behind the header "Details" toggle, so reveal it first.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function expand(details: Locator) {
   if (await details.getAttribute("open") === null) await details.locator("summary").first().click();
 }
@@ -26,6 +38,7 @@ async function openReview(page: Page, backend: E2EBackend, agent = "claude-code"
   await gotoApp(page, backend.bootBase);
   await openAllTasks(page);
   await page.getByRole("button", { name: "Professional runtime task" }).click();
+  await revealTechnical(page);
   await expand(page.getByTestId("employee-execution"));
   await page.getByTestId("employee-execution-harness").selectOption(agent);
   await page.getByTestId("employee-execution-prepare").click();
@@ -100,6 +113,7 @@ test("sub-2s follow-up settles automatically with stale parent status and discon
   await page.reload();
   await openAllTasks(page);
   await page.getByRole("button", { name: "Professional runtime task" }).click();
+  await revealTechnical(page);
   await expand(page.getByTestId("employee-execution"));
   let panel = page.getByTestId("employee-run-status").getByTestId("professional-turns");
   await expand(panel);
@@ -145,6 +159,7 @@ test("sub-2s follow-up settles automatically with stale parent status and discon
   offline = true;
   const offlineStartReads = reads;
   await page.getByRole("button", { name: "Professional runtime task" }).click();
+  await revealTechnical(page);
   await expand(page.getByTestId("employee-execution"));
   panel = page.getByTestId("employee-run-status").getByTestId("professional-turns");
   await expand(panel);
@@ -160,6 +175,7 @@ test("sub-2s follow-up settles automatically with stale parent status and discon
   await expect(panel).toHaveCount(0);
   offline = false;
   await page.getByRole("button", { name: "Professional runtime task" }).click();
+  await revealTechnical(page);
   await expand(page.getByTestId("employee-execution"));
   panel = page.getByTestId("employee-run-status").getByTestId("professional-turns");
   await expand(panel);

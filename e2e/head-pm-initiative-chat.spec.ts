@@ -64,7 +64,7 @@ test("Head chat proposes initiative, Owner approves, prepares delegations (fake 
   await configureManagers(request, b, [alpha, beta]);
 
   await page.getByTestId("head-pm-orb").click();
-  await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   await page.getByTestId("head-pm-composer").fill(
     "Coordinate authentication improvements across Project Alpha and Project Beta. Assign preparation to their project managers.",
   );

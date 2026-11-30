@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openNewTaskAdvanced } from "./helpers";
 
 /**
  * E2E coverage for branch-scoped skills/commands discovery (docs/plans/
@@ -136,6 +136,8 @@ test.describe("branch-scoped skills/commands discovery", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the composer lives in the New Task "Advanced" area.
+    await openNewTaskAdvanced(form);
     const textarea = promptTextarea(form);
     await textarea.click();
 
@@ -179,6 +181,8 @@ test.describe("branch-scoped skills/commands discovery", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the composer lives in the New Task "Advanced" area.
+    await openNewTaskAdvanced(form);
     const textarea = promptTextarea(form);
 
     const worktreeOptions = form.getByTestId("worktree-options");
@@ -233,6 +237,8 @@ test.describe("branch-scoped skills/commands discovery", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the composer lives in the New Task "Advanced" area.
+    await openNewTaskAdvanced(form);
     const textarea = promptTextarea(form);
 
     const worktreeOptions = form.getByTestId("worktree-options");

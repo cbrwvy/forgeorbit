@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks } from "./helpers";
 
 /**
  * E2E coverage for TT4 of `docs/plans/claude-code-monitors-hold-running.md`:
@@ -61,7 +61,8 @@ async function createAndStartTask(
 ): Promise<TaskRow> {
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth(backend),
-    data: { title, prompt, isolation: "none", workdir: tmpdir() },
+    // Ready from creation: this fixture starts the task immediately.
+    data: { title, prompt, isolation: "none", workdir: tmpdir(), column: "ready" },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -142,8 +143,16 @@ function runPanel(page: Page) {
  *  (composer textarea visible) — same idiom as `e2e/todo-progress.spec.ts`'s
  *  `openTask`. */
 async function openTask(page: Page, title: string) {
+  // Home opens by default; REST-created tasks live on the All-tasks board.
+  await openAllTasks(page);
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the run panel opens on the Manager summary; the composer and
+  // transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -164,7 +173,7 @@ function taskCard(page: Page, title: string) {
  *  uses `w-72` alone, never paired with `shrink-0`), so this can't
  *  accidentally match a different container. */
 function boardColumn(page: Page, label: string) {
-  return page.locator("div.w-72.shrink-0").filter({
+  return page.locator("div.glass-column").filter({
     has: page.getByRole("heading", { name: label, exact: true }),
   });
 }
@@ -201,6 +210,7 @@ test.describe("claude code monitor hold", () => {
       expect(held.runningSubagents).toBe(1);
 
       await gotoApp(page, backend.bootBase);
+      await openAllTasks(page);
 
       // Board: card is in Running, with the background-task badge.
       await expect(taskInColumn(page, "Running", title)).toBeVisible({ timeout: 10_000 });

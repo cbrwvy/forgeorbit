@@ -103,6 +103,10 @@ test("Ask Head of PM opens with this project selected; other projects keep their
   await openProject(page, a);
   await page.getByTestId("project-open-head-pm").click();
   await expect(page.getByTestId("head-pm-scope")).toHaveValue(`project:${a}`);
+  // The open floating panel sits over the page's own Ask Head button, so close
+  // it (the same close the Owner uses) before navigating to the other project.
+  await page.getByTestId("head-pm-close").click();
+  await expect(page.getByTestId("head-pm-panel")).toHaveCount(0);
   await openProject(page, b);
   await page.getByTestId("project-open-head-pm").click();
   await expect(page.getByTestId("head-pm-scope")).toHaveValue(`project:${b}`);

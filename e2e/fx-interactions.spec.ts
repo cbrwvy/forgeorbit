@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { gotoBoard, openNewTaskAdvanced } from "./helpers";
 
 /**
  * Mirrors three prompt-embedded fake-driver markers exported from
@@ -187,6 +187,8 @@ function newTaskFormPanel(page: Page): Locator {
  *  that the harness is actually enabled. Mirrors e2e/fx-models.spec.ts's
  *  identical helper. */
 async function selectHarness(page: Page, label: string): Promise<void> {
+  // FO-UX02-D: the harness picker lives in the New Task "Advanced" area.
+  await openNewTaskAdvanced(newTaskFormPanel(page));
   const button = newTaskFormPanel(page).getByRole("button", { name: label, exact: true });
   await expect(button).toBeVisible({ timeout: 20_000 });
   await button.click();

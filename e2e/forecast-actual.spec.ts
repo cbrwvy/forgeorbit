@@ -21,6 +21,17 @@ test.use({
 
 const auth = (b: E2EBackend) => ({ authorization: `Bearer ${b.apiToken}` });
 
+/** FO-UX02-E: the "Estimate" action lives in the compact card's Details
+ *  disclosure. Open the backlog card's own details, then click its button. */
+async function openEstimate(page: Page): Promise<void> {
+  const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByTestId("task-estimate") }).first();
+  await expect(card).toBeVisible();
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  await card.getByTestId("task-estimate").click();
+}
 async function call<T>(request: APIRequestContext, b: E2EBackend, method: string, route: string, data?: unknown): Promise<T> {
   const response = await request.fetch(b.apiBase + route, { method, data, headers: auth(b) });
   const body = await response.text();
@@ -94,7 +105,7 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
   await gotoApp(page, b.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${alpha}"]`).click();
   await page.getByTestId("project-page-board").click();
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   const dialog = page.getByTestId("usage-task-dialog");
   const estimate = dialog.getByTestId("usage-task-estimate").filter({ visible: true });
   await expect(estimate).toContainText("Revision #");
@@ -112,6 +123,13 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
   await openPlan(page, alpha);
   const row = page.locator(`[data-testid="goal-journey-row"][data-task-id="${taskId}"]`);
   await row.getByTestId("goal-journey-open").click();
+  // FO-UX02-D: the run panel opens on the Manager summary; the guided steps
+  // live in the technical area behind the header "Details" toggle.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("supervised-live-workflow").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await superviseRun(page, request, b, taskId, "Ada");
 
   // 3. Independent review through the same panel, then the Owner's explicit acceptance.
@@ -203,7 +221,7 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
   await call(request, b, "PATCH", `/tasks/${taskId}`, { column: "backlog" });
   await page.locator(`[data-testid="project-nav-item"][data-path="${alpha}"]`).click();
   await page.getByTestId("project-page-board").click();
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   await dialog.getByTestId("usage-task-scope").fill("Refactor authentication, concurrency and migrations. Add tests.");
   await dialog.getByTestId("usage-regenerate").click();
   await expect.poll(async () => revisionOf(estimate)).not.toBe(baselineId);

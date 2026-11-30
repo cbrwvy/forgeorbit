@@ -9,7 +9,9 @@ test("native recovery: card open is a separate button from execution actions", a
   const card = page.getByRole("group", { name: task.title, exact: true });
   const open = card.getByRole("button", { name: task.title, exact: true });
   await expect(open.locator("button")).toHaveCount(0);
-  await expect(card.getByRole("button", { name: "Run", exact: true })).toBeVisible();
+  // The card's one stage action (here "Set up") is its own button, separate
+  // from the title button that opens the panel.
+  await expect(card.getByTestId("task-card-primary")).toBeVisible();
   for (const key of ["Enter", "Space"]) {
     await open.focus();
     await page.keyboard.press(key);

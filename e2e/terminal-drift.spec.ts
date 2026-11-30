@@ -91,7 +91,8 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
 
     const createRes = await request.post(`${backend.apiBase}/tasks`, {
       headers: auth,
-      data: { title, prompt: title, isolation: "worktree", workdir: repo },
+      // Ready from creation: this fixture starts the task immediately.
+      data: { title, prompt: title, isolation: "worktree", workdir: repo, column: "ready" },
     });
     expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
     const { id: taskId } = (await createRes.json()) as { id: string };
@@ -124,6 +125,12 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
     await expect(panel.locator("textarea")).toBeVisible();
 
     // ── Terminal opens in place ──────────────────────────────────────────
+    // FO-UX02-D: terminals live in the run panel's technical details area,
+    // behind the header "Details" toggle.
+    if (!(await panel.locator('[data-testid="terminals-section"]').isVisible().catch(() => false))) {
+      const details = panel.getByTestId("manager-task-details");
+      if (await details.isVisible().catch(() => false)) await details.click();
+    }
     await panel.locator('[data-testid="terminals-section"] > summary').click();
     await panel.locator('[data-testid="terminal-open"]').first().click();
     const pane = await waitForTerminalReady(panel);

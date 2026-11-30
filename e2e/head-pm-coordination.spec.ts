@@ -76,7 +76,7 @@ test("Head of PM shows two clusters and completes Owner delegation to one projec
 
   await orb(page).click();
   await expect(panel(page)).toBeVisible();
-  await page.getByTestId("head-pm-context-all").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   await expect(page.getByTestId("head-pm-coordination")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId("head-pm-coordination-cluster").filter({ hasText: "Cluster Alpha" })).toBeVisible();
   await expect(page.getByTestId("head-pm-coordination-cluster").filter({ hasText: "Cluster Beta" })).toBeVisible();

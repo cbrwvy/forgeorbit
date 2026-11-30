@@ -100,9 +100,19 @@ export async function projectPage(page: Page, dir: string, surface: string) {
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await clickProjectPage(page, surface);
 }
+/** Sends one Owner message through the unified Head of PM dock — the only
+ *  chat surface since FO-UX02-E merged the manager/portfolio composers into
+ *  it. `manager` means the dock's project scope (the project the page is
+ *  showing); `portfolio-manager` means the workspace-wide scope. The
+ *  read-only history on the Manager / Portfolio Manager pages renders the
+ *  same unified conversation. */
 export async function managerMessage(page: Page, kind: "manager" | "portfolio-manager", text: string) {
-  await page.getByTestId(`${kind}-composer`).fill(text);
-  await page.getByTestId(`${kind}-send`).click();
-  await expect(page.getByTestId(`${kind}-busy`)).toBeVisible();
-  await expect(page.getByTestId(`${kind}-busy`)).toHaveCount(0);
+  await page.getByTestId("head-pm-orb").click();
+  await expect(page.getByTestId("head-pm-panel")).toBeVisible();
+  if (kind === "portfolio-manager") await page.getByTestId("head-pm-scope").selectOption("workspace");
+  await page.getByTestId("head-pm-composer").fill(text);
+  await page.getByTestId("head-pm-send").click();
+  await expect(page.getByTestId("head-pm-busy")).toBeVisible();
+  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0);
+  await page.getByTestId("head-pm-close").click();
 }

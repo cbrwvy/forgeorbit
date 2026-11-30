@@ -124,7 +124,7 @@ test("the orb is on every main section; opening, closing and Escape keep focus a
   await expect(panel(page)).toBeVisible();
   await expect(orb(page)).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByTestId("head-pm-composer")).toBeFocused();
-  await expect(page.getByTestId("head-pm-context-name")).toContainText("Orbit One");
+  await expect(page.getByTestId("head-pm-scope").locator("option:checked")).toContainText("Orbit One");
   await page.keyboard.press("Escape");
   await expect(panel(page)).toHaveCount(0);
   await expect(orb(page)).toBeFocused();
@@ -153,7 +153,7 @@ test("Current project shares the Manager tab's conversation and never mixes proj
   await gotoApp(page, backend.bootBase);
   await openProject(page, alpha);
   await orb(page).click();
-  await expect(page.getByTestId("head-pm-context-project")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("head-pm-scope")).toHaveValue(`project:${alpha}`);
   await expect(page.getByTestId("head-pm-empty")).toBeVisible();
 
   await ask(page, "What is this project?");
@@ -178,7 +178,7 @@ test("Current project shares the Manager tab's conversation and never mixes proj
   // Switching the project switches the conversation: Beta starts empty.
   await openProject(page, beta);
   await orb(page).click();
-  await expect(page.getByTestId("head-pm-context-name")).toContainText("Beta Orbit");
+  await expect(page.getByTestId("head-pm-scope").locator("option:checked")).toContainText("Beta Orbit");
   await expect(page.getByTestId("head-pm-empty")).toBeVisible();
   await expect(page.getByTestId("head-pm-message")).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -203,9 +203,9 @@ test("All projects uses the portfolio manager; a pinned context survives a proje
   await gotoApp(page, backend.bootBase);
   await openProject(page, alpha);
   await orb(page).click();
-  await page.getByTestId("head-pm-context-all").click();
-  await expect(page.getByTestId("head-pm-context-all")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("head-pm-context-name")).toContainText("All projects");
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
+  await expect(page.getByTestId("head-pm-scope")).toHaveValue("workspace");
+  await expect(page.getByTestId("head-pm-scope").locator("option:checked")).toHaveText("Workspace overview");
   await ask(page, "What is happening in all my projects?");
   expect(posts.portfolioSend).toBe(1);
   expect(posts.pmSend).toBe(0);
@@ -219,11 +219,11 @@ test("All projects uses the portfolio manager; a pinned context survives a proje
   await page.keyboard.press("Escape");
   await openProject(page, beta);
   await orb(page).click();
-  await expect(page.getByTestId("head-pm-context-all")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("head-pm-scope")).toHaveValue("workspace");
   await expect(page.getByTestId("head-pm-message")).toHaveCount(2);
   // Choosing Current project switches to Beta's own (empty) conversation.
-  await page.getByTestId("head-pm-context-project").click();
-  await expect(page.getByTestId("head-pm-context-name")).toContainText("Beta Global");
+  await page.getByTestId("head-pm-scope").selectOption(`project:${beta}`);
+  await expect(page.getByTestId("head-pm-scope").locator("option:checked")).toContainText("Beta Global");
   await expect(page.getByTestId("head-pm-message")).toHaveCount(0);
 });
 
@@ -238,9 +238,10 @@ test("a proposal appears as the real approval card; nothing is created or starte
   await openProject(page, dir);
   await orb(page).click();
   await ask(page, "Break user authentication into tasks");
-  const proposal = panel(page).getByTestId("manager-proposal");
-  await expect(proposal).toHaveAttribute("data-status", "pending");
-  await expect(proposal.getByTestId("manager-proposal-item")).toHaveCount(5);
+  // The Head rolls the pending plan up and links to the Manager page where the
+  // real approval card lives (the dock itself never approves anything).
+  const waiting = panel(page).getByTestId("plans-waiting");
+  await expect(waiting).toContainText("Proposal Orbit");
   await expect(page.getByTestId("head-pm-pending")).toContainText("1");
   // Needs-you is shown on the orb once the panel is closed.
   await page.keyboard.press("Escape");
@@ -254,8 +255,15 @@ test("a proposal appears as the real approval card; nothing is created or starte
 
   // Only the Owner's own click on the card approves, and it still creates backlog tasks, never runs.
   await orb(page).click();
-  await panel(page).getByTestId("manager-proposal-approve").click();
-  await expect(panel(page).getByTestId("manager-proposal")).toHaveAttribute("data-status", /approved|partial/, { timeout: 15_000 });
+  await panel(page).getByTestId("plans-waiting-review").click();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(page.getByTestId("project-header-name")).toHaveText("Proposal Orbit");
+  await page.getByTestId("manager-tab-chat").click();
+  const proposal = page.getByTestId("manager-proposal");
+  await expect(proposal).toHaveAttribute("data-status", "pending");
+  await expect(proposal.getByTestId("manager-proposal-item")).toHaveCount(5);
+  await proposal.getByTestId("manager-proposal-approve").click();
+  await expect(proposal).toHaveAttribute("data-status", /approved|partial/, { timeout: 15_000 });
   expect(posts.approve).toBe(1);
   expect(posts.taskStart).toBe(0);
   const after = await (await request.get(`${backend.apiBase}/tasks`, { headers: auth(backend) })).json() as any[];

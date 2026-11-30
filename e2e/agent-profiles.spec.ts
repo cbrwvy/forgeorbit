@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, openAllTasks, openNewTaskAdvanced } from "./helpers";
 
 /**
  * E2E coverage for docs/plans/agent-profiles.md — reusable "Agents" launch
@@ -113,7 +113,9 @@ function auth(backend: E2EBackend): { authorization: string } {
 // ---- Locator helpers (mirror e2e/at-file-autocomplete.spec.ts / e2e/tagged-user-messages.spec.ts) ----
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  // The New Task panel's own test id — the project rail is also an `<aside>`
+  // and now mounts first, so a positional locator is no longer stable.
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -127,6 +129,11 @@ function boardCard(page: Page, title: string): Locator {
 async function openTask(page: Page, title: string): Promise<Locator> {
   await page.getByText(title, { exact: true }).first().click();
   const panel = runPanel(page);
+  // FO-UX02-D: the composer/transcript live behind the header "Details" toggle.
+  if (!(await panel.locator("textarea").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(panel.locator("textarea")).toBeVisible();
   return panel;
 }
@@ -248,7 +255,8 @@ async function createTaskWithProfile(
 ): Promise<TaskRow> {
   const res = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth(backend),
-    data: { title, prompt: "Do the thing", isolation: "none", workdir: tmpdir(), agentProfileId },
+    // Ready from creation: the start helper below starts it immediately.
+    data: { title, prompt: "Do the thing", isolation: "none", workdir: tmpdir(), agentProfileId, column: "ready" },
   });
   expect(res.ok(), `POST /tasks -> ${res.status()}: ${await res.text()}`).toBeTruthy();
   const task = (await res.json()) as TaskRow;
@@ -385,6 +393,8 @@ test.describe("agent profiles", () => {
 
     await gotoApp(page, backend.bootBase);
     const form = newTaskForm(page);
+    // FO-UX02-D: the agent-profile picker lives in the New Task "Advanced" area.
+    await openNewTaskAdvanced(form);
 
     const title = `agent-profile-launch ${randomUUID()}`;
     await form.getByPlaceholder("Short description").fill(title);
@@ -426,6 +436,7 @@ test.describe("agent profiles", () => {
     await waitForColumn(request, backend, task.id, "review", CONVERGE_TIMEOUT);
 
     // Board badge shows the profile name.
+    await openAllTasks(page);
     const card = boardCard(page, title);
     await expect(card).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expect(card.getByTestId("task-card-agent-profile")).toContainText(PROFILE_NAME);

@@ -154,6 +154,12 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
 
   // The real project manager config is set in its UI, independently of its Employee UUID.
   await project(page, dir, "manager");
+  // The manager agent config moved into the collapsed "Legacy manager settings"
+  // disclosure when the Head of PM took over new work; it still governs
+  // recovering existing delegations.
+  const legacySettings = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(legacySettings).toBeVisible({ timeout: 20_000 });
+  if (!(await legacySettings.evaluate((el) => (el as HTMLDetailsElement).open))) await legacySettings.locator("summary").click();
   await expect(page.getByTestId("manager-harness")).toHaveValue("codex", { timeout: 20_000 });
   await page.getByTestId("manager-consent").check();
   await expect(page.getByTestId("manager-connection")).toHaveText("Ready");

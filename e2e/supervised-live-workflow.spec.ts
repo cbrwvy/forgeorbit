@@ -104,7 +104,9 @@ test("FO-LIVE01 supervised chain: intake → employee run → QC → owner done"
 
   await gotoBoard(page, b.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${projectPath}"]`).click();
-  await page.getByRole("button", { name: "Review Supervised live task", exact: true }).click();
+  // A project opens on its Overview; the card lives on its Board.
+  await page.getByTestId("project-page-board").click();
+  await page.getByRole("button", { name: "Supervised live task", exact: true }).click();
   await expect(page.getByTestId("supervised-live-workflow")).toBeVisible();
   await expect(page.getByTestId("supervised-live-fake-badge")).toBeVisible();
   await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible();

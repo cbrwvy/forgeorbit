@@ -1,13 +1,36 @@
-import { expect, test } from "./fixtures";
-import { gotoApp, openSettingsGeneral } from "./helpers";
+import { expect, test, type Locator, type Page } from "./fixtures";
+import { gotoApp, putPreference } from "./helpers";
 
-test("Owner inspects provider runtime readiness without starting a run", async ({ page, backend, request }) => {
-  await gotoApp(page, backend.bootBase);
-  const dialog = await openSettingsGeneral(page);
+async function openSettings(page: Page): Promise<Locator> {
+  await page.getByTestId("open-settings").click();
+  const dialog = page.getByRole("dialog").filter({ has: page.locator("#settings-dialog-title") });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Providers + the collapsed "System diagnostics" disclosure holding the
+ *  runtime matrix (FO-PROVIDERS-SIMPLIFY01). The section remounts when the
+ *  Owner leaves General, so the disclosure is reopened on every visit. */
+async function openSystemDiagnostics(page: Page, dialog: Locator): Promise<Locator> {
   await dialog.getByTestId("settings-nav-providers").click();
-  await dialog.getByTestId("providers-system-diagnostics").locator("summary").first().click();
+  await expect(dialog.getByTestId("providers-section")).toBeVisible();
+  const details = dialog.getByTestId("providers-system-diagnostics");
+  await expect(details).toBeVisible();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").first().click();
+  }
   const matrix = dialog.getByTestId("provider-runtime-matrix");
   await expect(matrix).toBeVisible();
+  return matrix;
+}
+
+test("Owner inspects provider runtime readiness without starting a run", async ({ page, backend, request }) => {
+  // The worker-scoped backend shares its `locale` preference with every spec
+  // on this worker; pin English before mounting the app.
+  await putPreference(request, backend, "locale", "en");
+  await gotoApp(page, backend.bootBase);
+  const dialog = await openSettings(page);
+  let matrix = await openSystemDiagnostics(page, dialog);
   await expect(matrix.getByTestId("provider-runtime-codex")).toContainText("Not authorized");
   await expect(matrix.getByTestId("provider-runtime-cursor")).toContainText("Blocked");
   await expect(matrix.getByTestId("provider-runtime-deepseek-dsh")).toContainText("Blocked");
@@ -15,7 +38,7 @@ test("Owner inspects provider runtime readiness without starting a run", async (
   await expect(matrix).not.toContainText("Connected");
   await dialog.getByTestId("settings-nav-general").click();
   await dialog.locator("#interface-language").selectOption("ru");
-  await dialog.getByTestId("settings-nav-providers").click();
+  matrix = await openSystemDiagnostics(page, dialog);
   await expect(matrix.getByTestId("provider-runtime-codex")).toContainText("Не разрешено");
   await expect(matrix.getByTestId("provider-runtime-cursor")).toContainText("Заблокировано");
   const tasks = await request.get(`${backend.apiBase}/tasks`, { headers: { authorization: `Bearer ${backend.apiToken}` } });

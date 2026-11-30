@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test, expect, type APIRequestContext, type E2EBackend } from "./fixtures";
+import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 
 /**
@@ -13,6 +13,17 @@ import { gotoApp } from "./helpers";
 test.describe.configure({ mode: "serial", timeout: 120_000 });
 
 const auth = (b: E2EBackend) => ({ authorization: `Bearer ${b.apiToken}` });
+/** FO-UX02-E: the "Estimate" action lives in the compact card's Details
+ *  disclosure. Open the backlog card's own details, then click its button. */
+async function openEstimate(page: Page): Promise<void> {
+  const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByTestId("task-estimate") }).first();
+  await expect(card).toBeVisible();
+  const details = card.locator("details").first();
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  await card.getByTestId("task-estimate").click();
+}
 async function call<T>(request: APIRequestContext, b: E2EBackend, method: string, route: string, data?: unknown): Promise<T> {
   const response = await request.fetch(b.apiBase + route, { method, data, headers: auth(b) });
   const body = await response.text();
@@ -40,7 +51,7 @@ test("a cold-start estimate names its basis; a changed input adds a revision and
   await gotoApp(page, b.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await page.getByTestId("project-page-board").click();
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   const dialog = page.getByTestId("usage-task-dialog");
   const estimate = dialog.getByTestId("usage-task-estimate").filter({ visible: true });
   await expect(estimate).toContainText("Revision #");
@@ -87,7 +98,7 @@ test("a cold-start estimate names its basis; a changed input adds a revision and
   await call(request, b, "POST", "/task-assignments", { taskId, employeeId: worker.id });
   const afterAssign = await call<any>(request, b, "GET", `/api/usage-analytics/task?taskId=${taskId}`);
   expect(afterAssign.revisions[0]).toMatchObject({ id: second, stale: true });
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   await expect.poll(async () => revisionOf(estimate)).toBeGreaterThan(second);
   await expect(basis.getByTestId("estimate-basis-inputs")).toContainText("assigned worker");
   const ids = (await call<any>(request, b, "GET", `/api/usage-analytics/task?taskId=${taskId}`)).revisions.map((r: any) => [r.id, r.stale]);
@@ -104,7 +115,7 @@ test("a cold-start estimate names its basis; a changed input adds a revision and
   await page.reload();
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await page.getByTestId("project-page-board").click();
-  await page.getByTestId("task-estimate").click();
+  await openEstimate(page);
   await expect(estimate.getByTestId("estimate-basis")).toContainText("На чём основана оценка");
   await expect(estimate.getByTestId("estimate-basis")).toContainText("не из измеренной истории");
   await expect(estimate.getByTestId("estimate-basis")).toContainText("сложностью «средняя»");

@@ -148,6 +148,26 @@ async function closeRun(page: Page) {
   await expect(page.getByTestId("supervised-live-workflow")).toHaveCount(0);
 }
 
+/** FO-UX02: the Run panel opens on the Manager summary; execution controls
+ *  live in the "Manager task details" technical disclosure. */
+async function openManagerDetails(page: Page) {
+  const toggle = page.getByTestId("manager-task-details");
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(page.getByTestId("manager-task-technical-details")).toBeVisible();
+}
+
+/** The project Manager page keeps the explicit agent/consent controls in the
+ *  "Legacy manager settings" disclosure (the unified Head-of-PM composer owns
+ *  new work, but recovering existing delegations still uses this panel). */
+async function openLegacyManagerSettings(page: Page) {
+  const summary = page.getByText("Legacy manager settings", { exact: true });
+  await expect(summary).toBeVisible();
+  const details = summary.locator("xpath=ancestor::details[1]");
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) await summary.click();
+  await expect(page.getByTestId("manager-resource-comparison-project-manager")).toBeVisible();
+}
+
 
 test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, restart, QC and Owner Done", async ({ page, request, product: b }, info) => {
   test.setTimeout(240_000);
@@ -158,9 +178,19 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   dirs.forEach((dir,i) => writeSyntheticCodexProfile(dir,`independent-subject-${i}`));
   await gotoApp(page,b.bootBase);
   const openAccounts = async () => {
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "AI providers and accounts", exact: true }).click();
-    await expect(page.getByTestId("codex-profiles")).toBeVisible();
+    // FO-PROVIDERS-SIMPLIFY01: Settings → Providers shows one card per
+    // service; Codex profiles live in the "Subscriptions, quotas & routing"
+    // disclosure under that list. Collapse this to the stable test ids so a
+    // leaked locale preference can't change the accessible names.
+    await page.getByTestId("open-settings").click();
+    const dialog = page.getByRole("dialog").filter({ has: page.locator("#settings-dialog-title") });
+    await dialog.getByTestId("settings-nav-providers").click();
+    const advanced = dialog.getByTestId("providers-advanced-accounts");
+    await expect(advanced).toBeVisible();
+    if (!(await advanced.evaluate((el) => (el as HTMLDetailsElement).open))) {
+      await advanced.locator("summary").click();
+    }
+    await expect(dialog.getByTestId("codex-profiles")).toBeVisible();
   };
   await openAccounts();
   for (let i=0;i<2;i++) {
@@ -206,6 +236,7 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   for (let i=0;i<2;i++) {
     await assignDeveloperOnTask(page,tasks[i].title,employees[i].name);
     await page.getByRole("button",{name:tasks[i].title,exact:true}).click();
+    await openManagerDetails(page);
     await page.getByTestId("employee-execution").locator("summary").click();
     await page.getByTestId("employee-execution-harness").selectOption(profiles[i].harnessId);
     await page.getByTestId("employee-execution-model").fill("gpt-6.1-sol");
@@ -247,6 +278,7 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   }
   await page.getByRole("button",{name:"Close",exact:true}).click();
   await page.getByTestId("project-page-manager").click();
+  await openLegacyManagerSettings(page);
   const pmComparison = page.getByTestId("manager-resource-comparison-project-manager");
   await pmComparison.getByTestId("resource-comparison-toggle").click();
   const pmCard = pmComparison.locator(`[data-testid="executor-option"][data-harness="${profiles[1].harnessId}"][data-model="gpt-6.1-sol"]`);

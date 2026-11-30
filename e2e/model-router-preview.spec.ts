@@ -58,9 +58,22 @@ function fakePreview(body: TaskPreviewRequest, patch: Partial<RoutingPreview> = 
   };
 }
 
+/**
+ * The run panel opens on the Manager summary. The AI Resource Recommendation
+ * (like the transcript and the composer) lives in the technical area behind
+ * the header "Details" toggle, so reveal it first.
+ */
+async function revealTechnical(page: Page): Promise<void> {
+  const details = page.getByTestId("manager-task-details");
+  if (!(await details.isVisible().catch(() => false))) return;
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openTask(page: Page, title: string): Promise<void> {
   await openAllTasks(page);
   await page.getByRole("button", { name: title }).click();
+  await revealTechnical(page);
   await expect(page.getByTestId("ai-resource-recommendation")).toBeVisible();
 }
 

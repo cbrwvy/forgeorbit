@@ -177,8 +177,10 @@ test("sidebar lists projects and a project workspace filters the board", async (
   await expect(taskCard(page, alphaTitle)).toBeVisible();
   await expect(taskCard(page, betaTitle)).toBeVisible();
 
+  // `taskCard()` itself resolves the card's title button (the card centre is
+  // its action row since M5).
   await taskCard(page, betaTitle).click();
-  await expect(page.getByRole("button", { name: "Close task panel" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close task details" })).toBeVisible();
 });
 
 test("the open project and a collapsed sidebar survive a reload", async ({ page, request, freshBackend: backend }) => {
@@ -216,7 +218,8 @@ test("a removed project returns to the overview instead of a blank workspace", a
 test("a started task is not cancelled when the workspace changes", async ({ page, request, freshBackend: backend }) => {
   const dir = await registerProject(request, backend, "Live Orbit");
   const title = `live-task-${randomUUID().slice(0, 8)}`;
-  const created = await createTask(request, backend, title, dir);
+  // Ready from creation: this test starts the task immediately.
+  const created = await createTask(request, backend, title, dir, { column: "ready" });
   const started = await request.post(`${backend.apiBase}/tasks/${created.id}/start`, { headers: auth(backend) });
   expect(started.ok(), await started.text()).toBeTruthy();
 

@@ -52,7 +52,15 @@ test("supervised QC review surfaces in run panel", async ({ page, request, fresh
 
   await gotoBoard(page, b.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${projectPath}"]`).click();
-  await page.getByRole("button", { name: "Review QC e2e task", exact: true }).click();
+  // A project opens on its Overview; the card lives on its Board.
+  await page.getByTestId("project-page-board").click();
+  await page.getByRole("button", { name: "QC e2e task", exact: true }).click();
+  // FO-UX02-D: the QC panel lives in the run panel's technical area.
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(page.getByTestId("task-quality-control")).toBeVisible();
   await page.getByTestId("task-qc-request").click();
   while (Date.now() < deadline) {
