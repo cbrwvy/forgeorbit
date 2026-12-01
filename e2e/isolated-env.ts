@@ -171,6 +171,9 @@ export function isolatedCoreEnv(opts: IsolatedCoreOptions): Record<string, strin
     // `githubToken()` resolves this literal token from env and never shells
     // out to `gh auth token` on the developer's machine.
     GITHUB_TOKEN: "e2e-github-token",
+    // Never let `git fetch` / `git clone` against synthetic remotes block on an
+    // interactive TTY credential prompt in isolated E2E backends.
+    GIT_TERMINAL_PROMPT: "0",
     // FO-DEPLOY01/02: synthetic staging adapter for isolated backends only.
     FORGEORBIT_DEPLOYMENT_DRY_RUN_ADAPTER: "1",
     FORGEORBIT_DEPLOYMENT_STAGING_ADAPTER: "fake",

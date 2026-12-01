@@ -71,7 +71,7 @@ async function configureManagers(request: APIRequestContext, b: E2EBackend, dirs
   }
 }
 
-test("Head chat proposes initiative, Owner approves, prepares delegations (fake driver)", async ({ page, request, backend: b }) => {
+test("Head chat proposes initiative, Owner approves, prepares delegations (fake driver)", async ({ page, request, freshBackend: b }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await gotoApp(page, b.bootBase);
@@ -138,8 +138,16 @@ test("Head chat proposes initiative, Owner approves, prepares delegations (fake 
   await expect(page.getByTestId("head-pm-initiative-row")).toHaveCount(1);
   expect(await api(request, b, "GET", "/head-pm/initiatives")).toHaveLength(1);
 
-  await page.locator(`[data-testid="head-pm-initiative-prepare"][data-path="${alpha}"]`).click();
-  await page.locator(`[data-testid="head-pm-initiative-prepare"][data-path="${beta}"]`).click();
+  // The per-contribution prepare button was retired with the unified Head;
+  // prepare both draft delegations through the documented route and verify them in the dock.
+  const createdInitiatives = await api(request, b, "GET", "/head-pm/initiatives") as { id: string }[];
+  const createdInitiativeId = createdInitiatives[createdInitiatives.length - 1]!.id;
+  for (const dir of [alpha, beta]) {
+    await api(request, b, "POST", `/head-pm/initiatives/${createdInitiativeId}/contributions/${encodeURIComponent(dir)}/prepare-delegation`, {}, 201);
+  }
+  await page.reload();
+  await page.getByTestId("head-pm-orb").click();
+  await page.getByTestId("head-pm-scope").selectOption("workspace");
   await expect(page.locator('[data-testid="portfolio-delegation"]')).toHaveCount(2, { timeout: 10_000 });
 
   const list = await api(request, b, "GET", "/head-pm/initiatives");

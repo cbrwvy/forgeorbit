@@ -163,6 +163,7 @@ test("the whole journey: Head creates, Head proposes staging, Developer implemen
   expect(afterQc.qcState).toMatchObject({ latestVerdict: "PASS", awaitingOwnerApproval: true });
   // PASS leaves the task in Review. Only the Owner's separate Accept moves it to Done.
   expect(afterQc.column).toBe("review");
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
   await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await taskState(taskId)).column).toBe("done");
 });

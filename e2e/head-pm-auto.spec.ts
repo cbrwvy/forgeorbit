@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { test, api } from "./head-auto-fixture";
-import { gotoApp } from "./helpers";
+import { driveGatedOrchestratedBatch, gotoApp, revealRunDetails } from "./helpers";
 import { mkdir, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -88,11 +88,38 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     await page.getByTestId("manager-tab-autonomy").click();
     await page.getByTestId(`orchestrated-batch-pick-${task.id}`).check(); await page.getByTestId("orchestrated-batch-create").click();
     await expect(page.getByTestId("batch-plan-summary")).toContainText(devs[n]!.name);
-    if (recovery) {
-      await page.getByTestId("batch-resource").selectOption("codex");
-      await page.getByTestId("batch-mode").selectOption("ask"); // Read-only synthetic Run for crash recovery; preserves existing Codex Git/acknowledgement gates.
-    }
-    await page.getByTestId("orchestrated-batch-approve").click(); await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("approved");
+    // Approve the draft with the documented workspace-free opt-out so the gated
+    // project batches can execute after explicit Owner phase grants.
+    const draftViews = await call<any[]>("get", `/project-manager/orchestrated-batches?path=${encodeURIComponent(dir)}`);
+    const draft = draftViews.find((v) => v.batch.status === "draft").batch;
+    await call("post", `/project-manager/orchestrated-batches/${draft.id}/approve`, {
+      path: dir,
+      revision: draft.revision,
+      defaults: {
+        implementerEmployeeId: devs[n]!.id,
+        implementerHarnessId: recovery ? "codex" : "claude-code",
+        implementerModel: recovery ? "gpt-6.1-sol" : "opus-5.5",
+        implementerMode: recovery ? "ask" : "auto",
+        implementerEffort: recovery ? "low" : undefined,
+        reviewerHarness: "claude-code",
+        reviewerModel: "haiku-5.5",
+        reviewerMode: "auto",
+        autoReviewAfterImplementation: true,
+        autoReworkOnChanges: false,
+        maxLaunches: 2,
+        maxReworkIterations: 0,
+        evidencePolicy: "review-without-observed-test",
+        completionGate: "qc-pass",
+        requireTaskWorkspace: false,
+      },
+      validMinutes: 90,
+    });
+    await page.reload();
+    await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
+    await page.getByTestId("project-page-manager").click();
+    await page.getByTestId("manager-tab-autonomy").click();
+    await page.locator(`[data-testid="orchestrated-batch-row"][data-batch-id="${draft.id}"]`).click();
+    await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("approved");
   }
   await page.getByTestId("head-pm-orb").click(); await page.getByTestId("head-pm-scope").selectOption("workspace");
   await page.getByTestId("head-auto-prepare").click();
@@ -102,7 +129,14 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
   await page.screenshot({path:info.outputPath("approved-plan.png")});
   await page.getByTestId("head-auto-start").click();
   const coord=()=>call<HeadAutoView>("get",`/head-pm/initiatives/${initiative.id}/coordination`);
+  const batchIdsByDir = await Promise.all(dirs.map(async (dir) => {
+    const views = await call<any[]>("get", `/project-manager/orchestrated-batches?path=${encodeURIComponent(dir)}`);
+    return views[0]!.batch.id as string;
+  }));
   if (recovery) {
+    // Wait for coordination to start Alpha's batch, then grant Developer so taskIds[0] runs.
+    await expect.poll(async () => (await call<any>("get", `/project-manager/orchestrated-batches/${batchIdsByDir[0]}?path=${encodeURIComponent(dirs[0]!)}`)).batch.status, { timeout: 20000 }).toBe("running");
+    await call("post", `/project-manager/orchestrated-batches/${batchIdsByDir[0]}/phase-grants`, { path: dirs[0], taskId: taskIds[0], phase: "developer" });
     await expect.poll(async () => (await call<Run[]>("get",`/tasks/${taskIds[0]}/runs`)).some(r => r.status === "running"), {timeout:20000}).toBe(true);
     const before = await coord();
     await b.restart(); await page.reload();
@@ -118,6 +152,11 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     await writeFile(info.outputPath("active-restart-evidence.json"),JSON.stringify({before,after:await coord(),history},null,2));
     await writeFile(info.outputPath("owner-ui-writes.json"),JSON.stringify(writes,null,2));
     return;
+  }
+  // Drive Alpha's batch, then Beta's batch once coordination advances to Beta.
+  for (let n = 0; n < dirs.length; n++) {
+    await expect.poll(async () => (await call<any>("get", `/project-manager/orchestrated-batches/${batchIdsByDir[n]}?path=${encodeURIComponent(dirs[n]!)}`)).batch.status, { timeout: 30000 }).toBe("running");
+    await driveGatedOrchestratedBatch(request, b, dirs[n]!, batchIdsByDir[n]!, ["completed"], 90_000);
   }
   await expect.poll(async()=> (await coord()).record?.status,{timeout:60000}).toBe("completed");
   await expect(page.getByTestId("head-auto-panel")).toHaveAttribute("data-status","completed");
@@ -149,7 +188,9 @@ test("FO-HEAD-AUTO01 Owner initiative → delegations → approved batches → A
     // Projects propose the same title; open each task through its own project board.
     await page.locator(`[data-testid="project-nav-item"][data-path="${dirs[n]}"]`).click(); await page.getByTestId("project-page-board").click();
     await page.getByRole("button",{name:(await call<Task>("get",`/tasks/${id}`)).title,exact:true}).click();
+    await revealRunDetails(page.locator("aside").last());
     await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
+    await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
     await page.getByTestId("manager-task-primary").click(); await closeRun();
     expect((await call<Task>("get",`/tasks/${id}`)).column).toBe("done");
   }

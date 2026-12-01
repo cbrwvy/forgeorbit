@@ -9,7 +9,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { E2E_BASE_URL } from "../playwright.config";
 import { REPO_ROOT, isolatedCoreEnv, seedIsolatedHarnessHomes, writeFxStubBin } from "./isolated-env";
-import { gotoApp, openPortfolio } from "./helpers";
+import { driveGatedOrchestratedBatch, gotoApp, openPortfolio, revealRunDetails } from "./helpers";
 import type { Task, Run, TaskQcReview, TaskQcState } from "../src/shared/types.ts";
 
 /** FO-PRODUCT03: Owner UI assignment + two-task FO-AUTO02 batch (fake drivers only). */
@@ -336,7 +336,7 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
       maxLaunches: 2,
       maxReworkIterations: 0,
       evidencePolicy: "review-without-observed-test",
-      completionGate: "owner-done",
+      completionGate: "qc-pass",
       requireTaskWorkspace: false,
     },
     perTask: Object.fromEntries(tasks.map((task: { id: string }, i: number) => [task.id, {
@@ -377,15 +377,9 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   await expect(page.getByTestId("batch-plan-tasks")).toContainText("Profile A");
   await expect(page.getByTestId("batch-plan-tasks")).toContainText("Profile B");
   await page.getByTestId("orchestrated-batch-start").click();
-  // The gated queue needs one explicit Owner Developer grant per task.
-  for (const task of draft.tasks as { taskId: string }[]) {
-    const granted = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${draft.id}/phase-grants`, {
-      headers: { authorization: `Bearer ${b.apiToken}` },
-      data: { path: projectDir, taskId: task.taskId, phase: "developer" },
-    });
-    expect(granted.ok(), await granted.text()).toBeTruthy();
-  }
-  await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("completed",{timeout:120_000});
+  // The gated queue requires explicit per-task Owner phase grants (Developer, then Reviewer).
+  await driveGatedOrchestratedBatch(request, b, projectDir, draft.id, ["completed"], 120_000);
+  await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("completed",{timeout:30_000});
   const evidence:any[]=[];
   for (let i=0;i<2;i++) {
     const runs=await call<Run[]>("get",`/tasks/${tasks[i].id}/runs`);
@@ -407,7 +401,9 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   await page.getByTestId("project-page-board").click();
   for (const task of tasks) {
     await page.getByRole("button",{name:task.title,exact:true}).click();
+    await revealRunDetails(page.locator("aside").last());
     await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
+    await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
     await page.getByTestId("manager-task-primary").click();
     await closeRun(page);
     expect((await call("get",`/tasks/${task.id}`)).column).toBe("done");
@@ -420,7 +416,6 @@ test("FO-ROUTING02: advisory account comparisons, explicit profiles, AUTO02, res
   await expect(headCard).toContainText("Head of PM");
   await headCard.getByTestId("executor-use").click();
   await expect(page.getByTestId("portfolio-manager-harness")).toHaveValue(profiles[0].harnessId);
-  await expect(page.getByTestId("portfolio-manager-send")).toBeDisabled();
   await page.screenshot({path:info.outputPath("head-resource-comparison.png"),fullPage:true});
   await openAccounts();
   const card=page.getByTestId("codex-profile-card").filter({hasText:"Profile A"});

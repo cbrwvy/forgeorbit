@@ -2,10 +2,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { test, expect } from "./fixtures";
-import { gotoBoard } from "./helpers";
+import { driveGatedOrchestratedBatch, gotoBoard } from "./helpers";
 
 test.use({ viewport: {width:1600,height:1200}, backendEnv: { AGETOR_CLAUDE_DRIVER: "offline-executable-fixture" } });
 test("FO-LIVE-READY01 Owner selects bounded fixture resource and sees truthful batch pause and usage", async ({ page, request, freshBackend: b }) => {
+  test.slow();
   const headers = { authorization: `Bearer ${b.apiToken}` };
   const project = path.join(b.dataDir, "bounded-project"); await mkdir(project);
   const bin = path.join(b.dataDir, "claude-bounded-fixture");
@@ -35,8 +36,38 @@ test("FO-LIVE-READY01 Owner selects bounded fixture resource and sees truthful b
   await page.getByTestId("batch-developer-model").fill("haiku-5.5");
   await expect(page.getByTestId("batch-bounded-policy")).toContainText("0.25");
   await expect(page.getByTestId("batch-bounded-policy")).toContainText("Read, Glob, Grep");
-  await page.getByTestId("orchestrated-batch-approve").click();
+  // Approve the draft with the documented workspace-free opt-out for this synthetic
+  // non-git fixture, then start and grant each gated step through /phase-grants.
+  const draftViews = (await (await request.get(`${b.apiBase}/project-manager/orchestrated-batches?path=${encodeURIComponent(project)}`, { headers })).json()) as any[];
+  const draft = draftViews.find((v) => v.batch.status === "draft").batch;
+  await post(`/project-manager/orchestrated-batches/${draft.id}/approve`, {
+    path: project,
+    revision: draft.revision,
+    defaults: {
+      implementerEmployeeId: dev.id,
+      implementerHarnessId: "bounded-fixture",
+      implementerModel: "haiku-5.5",
+      implementerMode: "bounded-print",
+      reviewerHarness: "bounded-fixture",
+      reviewerModel: "haiku-5.5",
+      reviewerMode: "bounded-print",
+      autoReviewAfterImplementation: true,
+      autoReworkOnChanges: false,
+      maxLaunches: 2,
+      maxReworkIterations: 0,
+      evidencePolicy: "review-without-observed-test",
+      completionGate: "qc-pass",
+      requireTaskWorkspace: false,
+    },
+    validMinutes: 90,
+  });
+  await page.reload();
+  await page.locator(`[data-testid="project-nav-item"][data-path="${project}"]`).click();
+  await page.getByTestId("project-page-manager").click();
+  await page.getByTestId("manager-tab-autonomy").click();
+  await page.locator(`[data-testid="orchestrated-batch-row"][data-batch-id="${draft.id}"]`).click();
   await page.getByTestId("orchestrated-batch-start").click();
+  await driveGatedOrchestratedBatch(request, b, project, draft.id, ["paused"], 60_000);
   await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("paused",{timeout:30_000});
   await expect(page.getByTestId("orchestrated-batch-blocker")).toContainText("Review requested changes");
   const rows=page.getByTestId("orchestrated-batch-task-list").locator("li");

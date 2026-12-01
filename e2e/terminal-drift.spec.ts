@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { test, expect, type Locator, type Page } from "./fixtures";
-import { gotoApp, waitForTerminalReady } from "./helpers";
+import { gotoBoard, waitForTerminalReady } from "./helpers";
 import { startGitHubStub, type GitHubStub } from "./github-stub";
 
 /**
@@ -119,18 +119,17 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
     // The conflicting uncommitted edit that made the old checkout fail.
     await writeFile(path.join(wt, "README.md"), "uncommitted conflicting edit\n");
 
-    await gotoApp(page, backend.bootBase);
-    await page.getByText(title, { exact: true }).first().click();
+    await gotoBoard(page, backend.bootBase);
+    await taskCard(page, title).getByRole("button", { name: title, exact: true }).click();
     const panel = runPanel(page);
-    await expect(panel.locator("textarea")).toBeVisible();
-
-    // ── Terminal opens in place ──────────────────────────────────────────
-    // FO-UX02-D: terminals live in the run panel's technical details area,
-    // behind the header "Details" toggle.
+    // FO-UX02-D: composer, task details, and terminals live in the run panel's technical details area.
     if (!(await panel.locator('[data-testid="terminals-section"]').isVisible().catch(() => false))) {
       const details = panel.getByTestId("manager-task-details");
       if (await details.isVisible().catch(() => false)) await details.click();
     }
+    await expect(panel.locator("textarea")).toBeVisible();
+
+    // ── Terminal opens in place ──────────────────────────────────────────
     await panel.locator('[data-testid="terminals-section"] > summary').click();
     await panel.locator('[data-testid="terminal-open"]').first().click();
     const pane = await waitForTerminalReady(panel);
@@ -148,13 +147,16 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
     // ── Run panel: drift chip + details rows (live, 5 s git-status poll) ─
     await expect(panel.getByTestId("run-panel-branch-drift")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await expect(panel.getByTestId("run-panel-branch-drift")).toHaveAttribute("title", `task branch: ${taskBranch}`);
+    await panel.locator("summary", { hasText: "Task details" }).first().click();
     await expect(panel.getByTestId("task-details-checkout-branch")).toHaveText(DRIFT_BRANCH);
     await expect(panel.getByTestId("task-details-task-branch")).toHaveText(taskBranch);
 
     // ── Board card: the terminal open recorded the live branch ───────────
     const card = taskCard(page, title);
-    await expect(card.getByTestId("task-card-branch-drift")).toBeAttached({ timeout: CONVERGE_TIMEOUT });
-    await expect(card).toContainText(DRIFT_BRANCH);
+    const cardDrift = card.getByTestId("task-card-branch-drift");
+    await expect(cardDrift).toBeAttached({ timeout: CONVERGE_TIMEOUT });
+    await expect(cardDrift).toHaveAttribute("title", `task branch: ${taskBranch}`);
+    await expect(cardDrift).toContainText(/drifted/i);
     const recorded = await request.get(`${backend.apiBase}/tasks/${taskId}`, { headers: auth });
     expect(((await recorded.json()) as { checkoutBranch: string | null }).checkoutBranch).toBe(DRIFT_BRANCH);
 
@@ -204,7 +206,9 @@ test("a drifted worktree opens a terminal in place and every surface shows the l
       const fallback = page.getByRole("dialog");
       await expect(fallback.getByTestId("delete-confirm-maybe-branch")).toHaveText(DRIFT_BRANCH);
       expect(previewRequests).toBeGreaterThan(0);
-      await expect(fallback).toContainText(`Its git worktree (${taskBranch}) will also be torn down`);
+      await expect(fallback).toContainText(
+        new RegExp(`Its git worktree \\(\\s*${taskBranch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\) will also be torn down`),
+      );
       await expect(fallback.getByTestId("delete-confirm-branches")).toHaveCount(0);
       await fallback.getByRole("button", { name: "Cancel" }).click();
       await expect(fallback).toBeHidden();

@@ -12,7 +12,7 @@ import {
   type Locator,
   type Page,
 } from "./fixtures";
-import { gotoApp, getPreferences, openSettingsGeneral, openAllTasks } from "./helpers";
+import { gotoApp, gotoBoard, getPreferences, openSettingsGeneral, openAllTasks, openNewTaskAdvanced } from "./helpers";
 // Pure constants/types only (no bun/node runtime imports — see
 // `src/shared/types.ts`'s own "Keep it free of runtime imports" rule), same
 // established pattern as `e2e/fx-models.spec.ts`'s `AGENT_OPTIONS` import —
@@ -387,7 +387,7 @@ async function kickPolls(page: Page): Promise<void> {
  *  `e2e/fx-interactions.spec.ts`/`e2e/fx-models.spec.ts`'s identical
  *  helper. */
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 /** Clicks the given harness's button in the New Task form's Harness picker
@@ -395,6 +395,7 @@ function newTaskFormPanel(page: Page): Locator {
  *  harness is enabled. Mirrors `e2e/fx-interactions.spec.ts`'s identical
  *  helper. */
 async function selectHarness(page: Page, label: string): Promise<void> {
+  await openNewTaskAdvanced(newTaskFormPanel(page));
   const button = newTaskFormPanel(page).getByRole("button", { name: label, exact: true });
   await expect(button).toBeVisible({ timeout: 20_000 });
   await button.click();
@@ -433,6 +434,7 @@ async function registerDataDirProject(backend: E2EBackend, name: string): Promis
  *  the New Task form's ProjectPicker. Mirrors
  *  `e2e/fx-interactions.spec.ts`'s identical helper. */
 async function selectProject(form: Locator, projectName: string): Promise<void> {
+  await openNewTaskAdvanced(form);
   const trigger = form.getByTitle(
     "Pick the working directory the agent runs in. Add new ones with the folder picker at the bottom of the list.",
   );
@@ -440,7 +442,7 @@ async function selectProject(form: Locator, projectName: string): Promise<void> 
   const search = form.getByPlaceholder("Search projects…");
   await expect(search).toBeVisible();
   await search.fill(projectName);
-  const row = form.getByRole("button", { name: projectName });
+  const row = form.getByRole("option", { name: projectName });
   await expect(row).toBeVisible();
   await row.click();
 }
@@ -867,9 +869,10 @@ test.describe("fx recovery", () => {
     const task = await createFakeFxRecoveryTask(request, backend, title);
 
     // No need to open the run panel this time — the context menu acts
-    // straight off the board card. `gotoApp` first so the board is already
+    // straight off the board card. Navigate to All tasks so the board is already
     // mounted (and polling) by the time the storm settles + schedules.
     await gotoApp(page, backend.bootBase);
+    await openAllTasks(page);
     await startFakeFxRecoveryTask(request, backend, task.id);
 
     // Wait for the BOARD's own (client-side) copy of `task.fxRecovery` to
@@ -910,6 +913,7 @@ test.describe("fx recovery", () => {
   }) => {
     await gotoApp(page, backend.bootBase);
     const dialog = await openSettingsGeneral(page);
+    await dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Advanced", exact: true }).click();
 
     const toggle = dialog.getByTestId("settings-fx-auto-resume");
     await expect(toggle).toBeChecked(); // on by default — no earlier test in this worker wrote either pref key.
@@ -993,7 +997,7 @@ test.describe("fx recovery", () => {
     const projectName = `fx-recovery-e2e-project-${randomUUID()}`;
     await registerDataDirProject(backend, projectName);
 
-    await gotoApp(page, backend.bootBase);
+    await gotoBoard(page, backend.bootBase);
     const form = newTaskFormPanel(page);
 
     await selectHarness(page, "fx.sh");

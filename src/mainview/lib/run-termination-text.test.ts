@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test } from "bun:test";
 import { stopToast, terminationNotice } from "./run-termination-text.ts";
 import { en } from "../i18n/en";
@@ -44,4 +46,15 @@ test("every stop string exists in English and Russian with the same placeholders
     const holes = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
     expect(holes(russian!), key).toEqual(holes(english));
   }
+});
+
+test("RunPanel Stop re-queries authoritative task and QC review state when initial cancel hits a stale runId", () => {
+  const source = readFileSync(path.resolve(import.meta.dir, "../components/kanban/RunPanel.tsx"), "utf8");
+  const stopIdx = source.indexOf("const stop = async () =>");
+  expect(stopIdx).toBeGreaterThan(-1);
+  const stopBlock = source.slice(stopIdx, stopIdx + 1200);
+  expect(stopBlock).toContain("if (!result?.cancelled)");
+  expect(stopBlock).toContain("await api.getTask(task.id)");
+  expect(stopBlock).toContain("freshTask.qcState?.activeReviewId");
+  expect(stopBlock).toContain("freshRunId !== runId");
 });

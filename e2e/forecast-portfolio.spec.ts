@@ -205,19 +205,38 @@ test("the Owner finds the first constraint across projects and previews one alte
   expect(preview.every(item => item.path === "/api/usage-analytics/forecast" && item.body?.save === false)).toBe(true);
   expect(state(backend.dataDir)).toEqual(before);
 
-  // 5. An alternative that is eligible but whose capacity is Unknown is not a known shortfall.
+  // 5. A recorded provider refusal holds the candidate (blocked, refusal visible);
+  // once superseded by a later answer, the eligible alternative whose capacity is
+  // Unknown is distinguished from a known shortfall.
   const unknownCapacity = estimate.getByRole("row").filter({ hasText: "Unknown capacity account" }).filter({ hasText: "gpt-6.1-sol" }).first();
   const refusal = unknownCapacity.getByTestId("usage-option-refusal");
   await expect(refusal).toBeVisible();
   await refusal.locator("summary").first().click();
   await expect(unknownCapacity.getByTestId("usage-option-refusal-notice-unconfirmed")).toBeVisible();
+  await expect(unknownCapacity.getByRole("button", { name: "Preview alternative schedule" })).toHaveCount(0);
+  expect(state(backend.dataDir)).toEqual(before);
+
+  // Supersede the recorded refusal (modeling a later successful provider answer for
+  // that exact scope) so Unknown capacity account becomes eligible while its
+  // capacity remains Unknown.
+  {
+    using db = new Database(join(backend.dataDir, "agetor.sqlite"));
+    db.run("PRAGMA busy_timeout = 5000");
+    db.run("UPDATE provider_refusal_observations SET superseded_at = ?", [Date.now()]);
+  }
   await checkSignIn(call, [f.a, f.b, f.c, f.d]);
-  await unknownCapacity.getByRole("button", { name: "Preview alternative schedule" }).click();
+  await page.getByRole("button", { name: "Estimate", exact: true }).click();
+  await expect(result).toBeVisible();
+  await result.getByRole("button", { name: "Beta importer", exact: true }).click();
+  const afterSupersede = state(backend.dataDir);
+  await checkSignIn(call, [f.a, f.b, f.c, f.d]);
+  const unknownAfter = estimate.getByRole("row").filter({ hasText: "Unknown capacity account" }).filter({ hasText: "gpt-6.1-sol" }).first();
+  await unknownAfter.getByRole("button", { name: "Preview alternative schedule" }).click();
   await expect(comparison.getByTestId("alternative-proposed-resource")).toContainText("Unknown capacity account");
   const unknownAffected = comparison.getByTestId("alternative-affected-task").filter({ hasText: "Beta importer" });
   await expect(unknownAffected).toContainText("Capacity is Unknown");
   await expect(comparison.getByTestId("alternative-assumptions")).toHaveCount(0);
-  expect(state(backend.dataDir)).toEqual(before);
+  expect(state(backend.dataDir)).toEqual(afterSupersede);
 
   // 6. An Owner assumption is shown as an assumption, never as a measured fact.
   await page.getByRole("checkbox", { name: "Assume Unknown capacity is available for planning" }).check();

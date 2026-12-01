@@ -155,6 +155,7 @@ test("an estimate, a supervised run with Developer and Reviewer actuals, and the
   const mark = writes.length;
   await openPlan(page, alpha);
   await row.getByTestId("goal-journey-open").click();
+  await revealRunDetails(page.locator("aside").last());
   const compact = page.getByTestId("task-forecast-actual");
   await compact.scrollIntoViewIfNeeded();
   const comparison = compact.getByTestId("forecast-comparison");

@@ -223,12 +223,18 @@ test("goal → plan → approve → run → quality check → explicit acceptanc
   // 9. Evidence is one click away, and looking at it changes nothing.
   const beforeEvidence = writes.mark();
   await row.getByTestId("goal-journey-open").click();
+  const evidencePanel = page.locator("aside").last();
+  if (!(await evidencePanel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
+    const details = evidencePanel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
   expect(writes.since(beforeEvidence)).toEqual([]);
   await closeTaskPanel(page);
   expect((await call<Task>(request, b, "GET", `/tasks/${task!.id}`)).column).toBe("review");
 
   // 10. Accept result — the Owner's explicit click, the same board move the task panel makes.
+  await openProjectPlan(page, alpha);
   await row.getByTestId("goal-journey-accept").click();
   await expect.poll(async () => (await call<Task>(request, b, "GET", `/tasks/${task!.id}`)).column).toBe("done");
   await expect(row).toHaveAttribute("data-phase", "done");
@@ -278,6 +284,7 @@ test.describe("a failed quality check", () => {
     await page.getByTestId("task-qc-request").click();
     await expect.poll(async () => (await call<{ state: TaskQcState }>(request, b, "GET", `/tasks/${task!.id}/qc`)).state.latestVerdict, { timeout: 40_000 }).toBe("CHANGES_REQUESTED");
     await closeTaskPanel(page);
+    await openProjectPlan(page, alpha);
     const row = page.locator(`[data-testid="goal-journey-row"][data-task-id="${task!.id}"]`);
     await expect(row).toHaveAttribute("data-qc", "failed", { timeout: 20_000 });
     await expect(row.getByTestId("goal-journey-qc")).toHaveText("Failed — changes requested");

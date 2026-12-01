@@ -2,7 +2,7 @@ import { requestOpenAccounts } from "@/lib/open-accounts";
 import { t as tr } from "@/i18n/core";
 import { ProviderRefusalNotice } from "@/components/ui/provider-refusal-notice";
 import { useLocale as useUILocale } from "@/i18n/react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Compass, Flame, HelpCircle, ListTodo, Loader2, RotateCcw, Send, Settings2, ShieldPlus, Sparkles, Square, Trash2, X } from "lucide-react";
@@ -182,12 +182,24 @@ export function HeadOfPmDock({ workspace, openRequest, projects, tasks, hidden, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Opening moves focus to the composer; a context switch while open does not.
+  // Opening moves focus to the composer (waiting for initial data to mount it
+  // if still loading); a context switch while open does not.
+  const pendingOpenFocus = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => document.getElementById("head-pm-composer")?.focus());
-    return () => cancelAnimationFrame(frame);
+    pendingOpenFocus.current = open;
   }, [open]);
+  const hasComposerData = data != null;
+  useEffect(() => {
+    if (!open || !hasComposerData || !pendingOpenFocus.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (!pendingOpenFocus.current) return;
+      const composer = document.getElementById("head-pm-composer");
+      if (!composer) return;
+      pendingOpenFocus.current = false;
+      composer.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, hasComposerData]);
 
   // An open panel re-reads when it gains focus (GET only, at most every 3s), so a message
   // sent from the Manager tab meanwhile shows up without closing the panel.
@@ -229,6 +241,21 @@ export function HeadOfPmDock({ workspace, openRequest, projects, tasks, hidden, 
     return () => document.removeEventListener("keydown", onKey);
   }, [open, close]);
 
+  // Keep the open Head of PM panel below the project tab bar even when the
+  // project header wraps on narrower viewports (e.g. 1024×768 or 760×640).
+  const [tabsClearancePx, setTabsClearancePx] = useState(0);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const tabBar = document.querySelector('[data-testid="project-page-board"]')?.closest('[role="group"]');
+      const bottom = tabBar ? Math.ceil(tabBar.getBoundingClientRect().bottom) : 0;
+      setTabsClearancePx(bottom > 0 ? bottom + 72 : 0);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [open, workspace]);
+
   return (
     <div
       ref={rootRef}
@@ -243,6 +270,7 @@ export function HeadOfPmDock({ workspace, openRequest, projects, tasks, hidden, 
           role="region"
           aria-label={tr("headPm.title")}
           onFocusCapture={onPanelFocus}
+          style={tabsClearancePx > 0 ? { maxHeight: `min(48rem, max(12rem, calc(100dvh - ${tabsClearancePx}px)))` } : undefined}
           className="glass-floating flex max-h-[min(48rem,calc(100dvh-6.5rem))] w-[min(34rem,calc(100vw-2rem))] min-w-0 flex-col overflow-hidden rounded-2xl border border-border/80 shadow-2xl"
           data-testid="head-pm-panel"
         >

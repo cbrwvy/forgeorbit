@@ -70,7 +70,7 @@ async function createTask(ctx: Ctx, dir: string, title: string, fields: Record<s
     model: "gpt-6.1-sol",
     mode: "ask",
     isolation: "none",
-    column: "backlog",
+    column: "ready",
     ...fields,
   });
   return task.id as string;
@@ -229,7 +229,12 @@ test.describe("end-to-end workflow", () => {
     // changes the harness has its model/mode reset asynchronously, see the report, P3).
     for (const id of [A, B, C, D]) await ok(ctx, "patch", `/tasks/${id}`, { agent: "codex" });
     await settle(600);
-    for (const id of [A, B, C, D]) await ok(ctx, "patch", `/tasks/${id}`, { model: "gpt-6.1-sol", mode: "ask" });
+    for (const id of [A, B, C, D]) await ok(ctx, "patch", `/tasks/${id}`, { model: "gpt-6.1-sol", mode: "auto" });
+    // Admit the PM-created Backlog tasks to Inbox and then Ready before queueing/batch approval.
+    for (const id of [A, B, C, D]) {
+      await ok(ctx, "post", `/tasks/${id}/admit-inbox`);
+      await ok(ctx, "patch", `/tasks/${id}`, { column: "ready" });
+    }
 
     // 4. Plan view: only A is ready; B, C, D are blocked on dependencies.
     const projectPlans = await ok(ctx, "get", `/project-manager/plans?${q(dir)}`);
@@ -419,7 +424,7 @@ test.describe("autonomous safety", () => {
     expect(counts.reduce((a, b) => a + b, 0)).toBe(2);
     expect(counts[2]).toBe(0); // the third autonomous Run never exists
     expect(view.autonomyView.runsUsed).toBe(2);
-    expect((await ok(ctx, "get", `/tasks/${tasks[2]}`)).column).toBe("backlog");
+    expect((await ok(ctx, "get", `/tasks/${tasks[2]}`)).column).toBe("ready");
     // No automatic retry, no fallback: resume and start are refused, the counters don't move.
     await call(ctx, "post", `/project-manager/batches/${batch.id}/resume`, { path: dir }, 409);
     await startBatch(ctx, dir, batch.id, 409);
@@ -517,7 +522,7 @@ test.describe("autonomous safety", () => {
     await call(ctx, "post", `/project-manager/batches/${batch.id}/resume`, { path: dir });
     await settle(3000);
     expect(await runsOf(ctx, dependent)).toHaveLength(0);
-    expect((await ok(ctx, "get", `/tasks/${dependent}`)).column).toBe("backlog");
+    expect((await ok(ctx, "get", `/tasks/${dependent}`)).column).toBe("ready");
 
     // A NEW batch containing the dependent can't even be approved while the tombstone stands.
     const draft = await call(ctx, "post", "/project-manager/batches", { path: dir, taskIds: [dependent], title: "After the delete", policy: { noOverageHarnessIds: ["codex"] } }, 201);
@@ -536,7 +541,7 @@ test.describe("autonomous safety", () => {
       for (let i = 0; i < steps; i++) built.push(newStep({ name: `S${i + 1}`, agentProfileId: await profile(), instructions: `Do S${i + 1}. ${instructions}` }));
       const edges = built.slice(1).map((step, i) => ({ id: `e${i}`, from: built[i]!.id, to: step.id, label: "" }));
       const pipeline = await call(ctx, "post", "/pipelines", { name: `pipe-${Math.random().toString(36).slice(2, 8)}`, graph: { steps: built, edges, startStepId: built[0]!.id }, maxSteps: 25 }, 201);
-      const task = await ok(ctx, "post", "/tasks", { title: "Pipeline task", prompt: "goal", workdir: dir, isolation: "none", pipelineId: pipeline.id });
+      const task = await ok(ctx, "post", "/tasks", { title: "Pipeline task", prompt: "goal", workdir: dir, isolation: "none", column: "ready", pipelineId: pipeline.id });
       return { taskId: task.id as string, steps: built };
     };
     const stepRuns = async (parentId: string) => {

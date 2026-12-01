@@ -40,11 +40,18 @@ async function git(cwd: string, args: string[]): Promise<void> {
 test("Owner approves one QC-only review of the existing implementation", async ({ page, request, freshBackend: b }) => {
   mkdirSync(path.join(scratch, "project", "src"), { recursive: true });
   const projectPath = realpathSync(path.join(scratch, "project"));
-  writeFileSync(path.join(projectPath, "src/shift.ts"), "export function shift(text: string, amount: number): string { return text; }\n");
   writeFileSync(path.join(projectPath, "README.md"), "# recovery e2e\n");
   await git(projectPath, ["init", "-b", "main"]);
   await git(projectPath, ["add", "."]);
   await git(projectPath, ["-c", "user.email=fo-qc@example.com", "-c", "user.name=FO QC", "commit", "-m", "seed"]);
+  // Write the implementation and test files after the baseline commit so
+  // buildImplementationEvidence has both the implementation source and a single
+  // approved test file in the worktree.
+  writeFileSync(path.join(projectPath, "src/shift.ts"), "export function shift(text: string, amount: number): string { return text; }\n");
+  writeFileSync(
+    path.join(projectPath, "src/shift.test.ts"),
+    'import { expect, test } from "bun:test";\nimport { shift } from "./shift";\ntest("shift returns string", () => { expect(shift("abc", 0)).toBe("abc"); });\n',
+  );
   const registered = await request.post(`${b.apiBase}/projects`, { headers: auth(b), data: { path: projectPath, name: "QC recovery" } });
   expect(registered.ok(), await registered.text()).toBeTruthy();
   const workdir = (await registered.json()).path as string;
@@ -56,7 +63,7 @@ test("Owner approves one QC-only review of the existing implementation", async (
   const profileA = await registerProfile(request, b, "Profile A", dirA);
   const profileB = await registerProfile(request, b, "Profile B", dirB);
 
-  const taskA = await createTask(request, b, { title: "Task A", prompt: "Implement shift", workdir, agent: profileA.harnessId });
+  const taskA = await createTask(request, b, { title: "Task A", prompt: "Implement shift in src/shift.ts", workdir, agent: profileA.harnessId });
   const taskB = await createTask(request, b, { title: "Task B", prompt: "Implement clamp", workdir, agent: profileB.harnessId });
   const devA = await employee(request, b, "Developer A", workdir);
   const devB = await employee(request, b, "Developer B", workdir);
@@ -84,6 +91,7 @@ test("Owner approves one QC-only review of the existing implementation", async (
         autoReworkOnChanges: false,
         maxLaunches: 2,
         maxReworkIterations: 0,
+        evidencePolicy: "review-without-observed-test",
         // The production default is `true` (a bounded launch must run in a
         // task-owned staging folder, never the project folder). These fixtures
         // exercise the workflow's evidence/authorization gates in a plain
@@ -114,8 +122,7 @@ test("Owner approves one QC-only review of the existing implementation", async (
   }
 
   // State contract: the implementation settled and produced a result, so the
-  // task is in Review; the workflow's next Owner action (an observed test) is
-  // reported as the batch's wait reason, not by forcing the card into Blocked.
+  // task is in Review.
   await expect.poll(async () => {
     const task = await request.get(`${b.apiBase}/tasks/${taskA.id}`, { headers: auth(b) });
     return (await task.json()).column as string;
@@ -124,6 +131,18 @@ test("Owner approves one QC-only review of the existing implementation", async (
   const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string }[];
   expect(initialRuns.filter((run) => run.status === "succeeded" && !run.qcReviewId)).toHaveLength(1);
   const developerRunId = initialRuns.find((run) => !run.qcReviewId)!.id;
+
+  // Authorize the Reviewer phase so the configured failing Reviewer runs and
+  // records the failed QC attempt that QC-only recovery will replace.
+  const reviewGrant = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}/phase-grants`, {
+    headers: auth(b),
+    data: { path: workdir, taskId: taskA.id, phase: "reviewer", implementationRunId: developerRunId },
+  });
+  expect(reviewGrant.ok(), await reviewGrant.text()).toBeTruthy();
+  await expect.poll(async () => {
+    const view = await request.get(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}?path=${encodeURIComponent(workdir)}`, { headers: auth(b) });
+    return (await view.json()).batch.status as string;
+  }, { timeout: 30_000 }).toBe("paused");
 
   writeFileSync(verdictFile, "PASS\n");
   await gotoBoard(page, b.bootBase);
@@ -142,6 +161,10 @@ test("Owner approves one QC-only review of the existing implementation", async (
   await expect(page.getByTestId("qc-recovery-failure")).toBeVisible();
   await expect(page.getByTestId("qc-recovery-developer-run")).toContainText(developerRunId);
   await expect(page.getByTestId("qc-recovery-failed-run")).toBeVisible();
+  const reconcileBtn = page.getByTestId("qc-recovery-reconcile");
+  if (await reconcileBtn.isVisible().catch(() => false)) {
+    await reconcileBtn.click();
+  }
   await page.getByTestId("qc-recovery-open").click();
   const harness = page.getByTestId("qc-recovery-harness");
   await harness.selectOption(profileB.harnessId);
@@ -162,13 +185,20 @@ test("Owner approves one QC-only review of the existing implementation", async (
   await page.getByTestId("qc-recovery-start").click();
 
   await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId("qc-recovery-pass")).toBeVisible();
-  await expect(page.getByTestId("qc-recovery-new-run")).toBeVisible();
+  // TaskQualityControl hides QcRecoveryPanel once awaitingOwnerApproval is true;
+  // verify the recorded recovery grant outcome and run counts directly alongside the visible QC history.
+  const recoveryAfter = await (await request.get(`${b.apiBase}/tasks/${taskA.id}/qc-recovery`, { headers: auth(b) })).json() as {
+    grant?: { outcome?: string; reviewRunId?: string | null } | null;
+    implementationRunCount: number;
+    reviewRunCount: number;
+  };
+  expect(recoveryAfter.grant?.outcome).toBe("pass");
+  expect(recoveryAfter.grant?.reviewRunId).toBeTruthy();
+  expect(recoveryAfter.implementationRunCount).toBe(1);
+  expect(recoveryAfter.reviewRunCount).toBe(2);
   const history = page.getByTestId("task-qc-history");
   await expect(history).toContainText("PASS");
   await expect(history).toContainText("complete");
-  await expect(page.getByTestId("qc-recovery-runs")).toContainText("1");
-  await expect(page.getByTestId("qc-recovery-runs")).toContainText("2");
 
   const runsAfter = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
   const finalRuns = (await runsAfter.json()) as { id: string; qcReviewId: string | null; status: string }[];

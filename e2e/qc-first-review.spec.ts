@@ -119,13 +119,13 @@ test("Owner authorizes one first-review test without a prior QC review", async (
   await expect(page.getByTestId("qc-evidence-test-status")).toContainText("approved");
   await expect(page.getByTestId("qc-evidence-test-output")).toHaveCount(0);
   await page.getByTestId("qc-evidence-run-test").click();
-  await expect(page.getByTestId("qc-evidence-test-output")).toContainText("exit 0", { timeout: 20_000 });
+  await expect(page.getByTestId("qc-evidence-test-output")).toContainText("exit code 0", { timeout: 20_000 });
   await expect(page.getByTestId("qc-evidence-bound")).toBeVisible();
   await expect(page.getByTestId("qc-first-review-status")).toContainText("complete");
   await expect(page.getByTestId("qc-evidence-test-status")).toContainText("consumed");
   await expect(page.getByTestId("qc-first-review-complete")).toBeVisible();
   await expect(page.getByTestId("task-qc-request")).toBeVisible();
-  await expect(card.getByTestId("task-mark-done")).toBeVisible();
+  await expect(card.getByTestId("task-card-primary")).toBeVisible();
 
   const runs = await request.get(`${backend.apiBase}/tasks/${task.id}/runs`, { headers: auth(backend) });
   const rows = await runs.json() as { qcReviewId: string | null }[];

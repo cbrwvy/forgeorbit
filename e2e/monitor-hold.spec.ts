@@ -194,6 +194,11 @@ test.describe("claude code monitor hold", () => {
     // machine that can be under heavy load (see task instructions).
     test.setTimeout(120_000);
 
+    // Load the board before starting the timed 8 s monitor so Vite/boot latency
+    // cannot consume the hold window before the board asserts the Running card.
+    await gotoApp(page, backend.bootBase);
+    await openAllTasks(page);
+
     const title = `monitor-hold-e2e ${randomUUID()}`;
     const prompt = `${FAKE_CLAUDE_MONITOR_PROMPT_MARKER}:${MONITOR_SETTLE_MS} ${title}`;
     const task = await createAndStartTask(request, backend, title, prompt);
@@ -209,12 +214,11 @@ test.describe("claude code monitor hold", () => {
       expect(held.column).toBe("running");
       expect(held.runningSubagents).toBe(1);
 
-      await gotoApp(page, backend.bootBase);
-      await openAllTasks(page);
-
-      // Board: card is in Running, with the background-task badge.
+      // Board: card is in Running, with the background-task badge (inside Details disclosure).
       await expect(taskInColumn(page, "Running", title)).toBeVisible({ timeout: 10_000 });
-      const badge = taskCard(page, title).locator('[title="1 background task running"]');
+      const card = taskCard(page, title);
+      await card.locator("summary", { hasText: "Details" }).click();
+      const badge = card.locator('[title="1 background task running"]');
       await expect(badge).toBeVisible();
       await expect(badge).toContainText("1");
 
@@ -261,6 +265,7 @@ test.describe("claude code monitor hold", () => {
       expect(done.runningSubagents ?? 0).toBe(0);
 
       await gotoApp(page, backend.bootBase);
+      await openAllTasks(page);
       await expect(taskInColumn(page, "Review", title)).toBeVisible({ timeout: 10_000 });
       // Never held: no background-task badge should ever have appeared.
       await expect(taskCard(page, title).locator('[title="1 background task running"]')).toHaveCount(0);

@@ -195,8 +195,21 @@ export function reconcileEmployeeExecution(id: string, raw: unknown, deps: Emplo
     }
     const attempt = viewOf(core, row);
     const found = confirmedRun(core.get(id)!);
-    const outcome = attempt.phase === "running" ? "running" : attempt.result && attempt.result !== "orphaned"
-      ? "terminal" : attempt.status === "start-failed" ? "start-failed" : "indeterminate";
+    // A follow-up turn whose delivery became indeterminate (e.g. crash between
+    // prepared commit and runtime re-entry) leaves the attempt's delivery
+    // outcome unknown even if the initial turn had already completed.
+    const hasIndeterminateTurn = Boolean(db.query<{ id: string }, [string]>(
+      "SELECT id FROM employee_execution_turns WHERE attempt_id = ? AND status = 'indeterminate' LIMIT 1",
+    ).get(id));
+    const outcome = hasIndeterminateTurn
+      ? "indeterminate"
+      : attempt.phase === "running"
+        ? "running"
+        : attempt.result && attempt.result !== "orphaned"
+          ? "terminal"
+          : attempt.status === "start-failed"
+            ? "start-failed"
+            : "indeterminate";
     return { attempt, outcome, confirmedRun: found ? { id: found.id, status: found.status, startedAt: found.startedAt, endedAt: found.endedAt } : null };
   }).immediate();
 }

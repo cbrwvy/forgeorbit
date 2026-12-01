@@ -18,15 +18,16 @@ test("Tab reaches Workspaces and Emergency Stop, and Escape restores the Setting
     await expect(locator).toBeFocused();
   };
 
+  // Header landmarks (Emergency Stop) precede the navigation sidebar (Workspaces, Settings) in DOM order.
+  await tabTo(stop);
+  await expect(stop).toHaveAccessibleName(/emergency stop/i);
+
   await tabTo(workspaces);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("clusters-page")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByTestId("clusters-page")).toBeVisible();
-
-  await tabTo(stop);
-  await expect(stop).toHaveAccessibleName(/emergency stop/i);
 
   await tabTo(settings);
   await page.keyboard.press("Enter");

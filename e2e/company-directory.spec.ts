@@ -133,7 +133,7 @@ test("the owner appoints and renames the Head, and the Head stays the Head", asy
 // The "invent manager identities" flow (initialize-managers, manager-identities-*,
 // company-metric-with/without-manager) was intentionally retired with the unified
 // Head of PM (FO-UX02-E): hiring and Head binding replace invented identities, so
-// this test's contract no longer exists. Documented in docs/qa/fo-e2e-closure01.
+// this test's contract no longer exists. Documented in docs/testing-tiers.md.
 
 test("worker lifecycle: create, persistent name, rename, regenerate, edit, assign, archive, history", async ({ page, request, freshBackend: backend }) => {
   const alpha = await registerProject(request, backend, "Alpha Lab");
@@ -163,7 +163,6 @@ test("worker lifecycle: create, persistent name, rename, regenerate, edit, assig
   await expect(page.getByTestId("employee-detail-created")).not.toContainText("Unknown");
   await expect(page.getByTestId("employee-runtime-binding")).toContainText("None.");
   await expect(page.getByTestId("employee-reports-to")).toContainText("Head not appointed");
-  await expect(page.getByTestId("employee-reports-to")).toContainText("No Project Manager");
 
   // The name is stored: a reload and a second page load show the same one.
   await page.reload();
@@ -255,14 +254,12 @@ test("the organization chart shows every branch, missing links, loose people, an
   await openCompany(page);
   await expect(page.getByTestId("company-metric-detached-value")).toHaveText("1");
   await expect(page.getByTestId("company-metric-unassigned-value")).toHaveText("1");
-  await expect(page.getByTestId("company-metric-without-manager-value")).toHaveText("1");
   await page.getByTestId("company-tab-chart").click();
   const kinds = await page.getByTestId("org-chart-node").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-kind")));
-  expect(kinds).toEqual(expect.arrayContaining(["owner", "head", "cluster", "project", "manager", "worker", "no-cluster", "missing-manager", "unassigned", "detached"]));
+  expect(kinds).toEqual(expect.arrayContaining(["owner", "head", "cluster", "project", "manager", "worker", "no-cluster", "unassigned", "detached"]));
   await expect(page.getByTestId("org-chart-note")).toContainText("Clusters only group projects");
   await expect(page.locator('[data-kind="cluster"]').first()).toContainText("grouping only");
   await expect(page.locator('[data-kind="no-cluster"]')).toContainText("Projects without a cluster");
-  await expect(page.locator('[data-kind="missing-manager"]')).toContainText("No Project Manager");
   await expect(page.locator('[data-kind="detached"]')).toContainText("Project no longer registered");
   await expect(page.locator('[data-kind="unassigned"]')).toContainText("Employees without a project");
 
@@ -381,7 +378,9 @@ test("the project overview links to the team and back, without changing identiti
 
   await gotoApp(page, backend.bootBase);
   await page.getByTestId("project-nav-item").filter({ hasText: "Alpha Link" }).click();
+  await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-overview")).toBeVisible();
+  await page.getByTestId("project-page-team").click();
   const team = page.getByTestId("project-team");
   await expect(team.getByTestId("project-team-manager")).toContainText("Robin");
   await expect(team.getByTestId("project-team-employee")).toHaveCount(1);
@@ -389,6 +388,7 @@ test("the project overview links to the team and back, without changing identiti
   await expect(page.getByTestId("employee-card")).toHaveAttribute("data-employee-id", worker.id);
   await page.getByTestId("employee-open-project").click();
   await expect(page.getByTestId("project-overview")).toBeVisible();
+  await page.getByTestId("project-page-team").click();
   await page.getByTestId("project-team-open").click();
   await expect(page.getByTestId("staff-directory")).toBeVisible();
   await expect(page.getByTestId("staff-filter-project")).toHaveValue(alpha);
@@ -459,6 +459,8 @@ test("dialogs are accessible and neighbouring pages still work", async ({ page, 
   await page.getByTestId("project-page-board").click();
   await expect(page.getByTestId("project-page-board")).toHaveAttribute("aria-pressed", "true");
   await page.getByTestId("project-page-overview").click();
+  await expect(page.getByTestId("project-overview")).toBeVisible();
+  await page.getByTestId("project-page-team").click();
   await expect(page.getByTestId("project-team")).toBeVisible();
   await page.getByTestId("workspace-company").click();
   await expect(page.getByTestId("company-page")).toBeVisible();

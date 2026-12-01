@@ -291,7 +291,7 @@ async function selectProject(form: Locator, projectName: string): Promise<void> 
   const search = form.getByPlaceholder("Search projects…");
   await expect(search).toBeVisible();
   await search.fill(projectName);
-  const row = form.getByRole("button", { name: projectName });
+  const row = form.getByRole("option", { name: projectName });
   await expect(row).toBeVisible();
   await row.click();
 }
@@ -589,7 +589,7 @@ test.describe("fx interactions", () => {
     // trips Playwright's strict-mode violation.
     const fullAccessOption = form
       .locator("[data-popover-open]")
-      .getByRole("button", { name: /^Full access\b/ });
+      .getByRole("option", { name: /^Full access\b/ });
     await expect(fullAccessOption).toBeVisible();
     await fullAccessOption.click();
     await expect(modeTrigger).toHaveText("Full access");

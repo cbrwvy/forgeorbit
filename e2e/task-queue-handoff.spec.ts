@@ -152,13 +152,22 @@ async function approvePlan(page: Page, request: APIRequestContext, backend: Core
 
 const handoff = (page: Page) => page.getByTestId("task-queue-handoff");
 
+async function refreshPlan(page: Page) {
+  const refreshed = page.waitForResponse(
+    (res) => res.request().method() === "GET" && /\/project-manager\/plans\/[^/?]+(\?|$)/.test(res.url()) && res.ok(),
+  );
+  await page.getByTestId("task-plan-refresh").click();
+  await refreshed;
+  await expect(page.getByTestId("task-plan-refresh")).toBeEnabled();
+}
+
 test("the Owner hands the queue to an Execution Batch draft: nothing starts, a repeat is refused, the batch is opened in its own tab and can be cancelled", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   const { dir, tasks, byTitle } = await approvePlan(page, request, backend, "Handoff Orbit");
   const seen = watch(page);
   await assignWorker(request, backend, dir, tasks.map((task) => task.id));
   const model = byTitle("Create the user model");
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
   await queue(page).getByTestId("task-queue-candidates").getByTestId("task-queue-add").click();
   await page.getByTestId("task-queue-save").click();
   await expect(progression(page)).toHaveAttribute("data-phase", "ready-to-review");
@@ -208,7 +217,7 @@ test("a paused queue offers no handoff and says why", async ({ page, request, fr
   test.slow();
   const { dir, tasks } = await approvePlan(page, request, backend, "Handoff Paused");
   await assignWorker(request, backend, dir, tasks.map((task) => task.id));
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
   await queue(page).getByTestId("task-queue-candidates").getByTestId("task-queue-add").click();
   await page.getByTestId("task-queue-save").click();
   await expect(handoff(page)).toHaveAttribute("data-can-prepare", "true");

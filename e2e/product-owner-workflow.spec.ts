@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { E2E_BASE_URL } from "../playwright.config";
 import { REPO_ROOT, isolatedCoreEnv, seedIsolatedHarnessHomes, writeFxStubBin } from "./isolated-env";
-import { gotoApp, openPortfolio } from "./helpers";
+import { gotoApp, openPortfolio, revealRunDetails } from "./helpers";
 
 /** FO-PRODUCT01: one company/project/worker/task/run chain, not independent page fixtures.
  * Local lifecycle permits an actual backend restart without modifying shared fixtures.
@@ -267,6 +267,7 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
 
   // Open the same task from the persisted PM proposal, with no ID entry.
   await page.getByTestId("manager-item-open-task").click();
+  await revealRunDetails(page.locator("aside").last());
   const execution = page.getByTestId("employee-execution");
   await execution.locator(":scope > summary").click();
   await expect(page.getByTestId("employee-execution-worker-name")).toHaveText(dev.name);
@@ -329,6 +330,7 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   await expect(attention).toHaveAttribute("data-kind", "qc-owner");
   await expect(attention.getByTestId("attention-hint")).toContainText(/accept|done/i);
   await attention.getByTestId("attention-open").click();
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
   const headPage = await page.context().newPage();
   await headPage.goto(b.bootBase);
@@ -338,10 +340,11 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   await expect(progress).toContainText(/review: 1/i);
   await progress.scrollIntoViewIfNeeded();
   await expect(progress).toBeVisible();
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
   await page.getByTestId("manager-task-primary").click();
   await expect.poll(async () => (await row()).column).toBe("done");
-  // The retired workflow phase is the summary's stage badge now.
-  await expect(page.getByTestId("manager-task-status")).toHaveAttribute("data-stage", "accepted");
+  // The retired workflow phase is the summary's stage attribute now.
+  await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "accepted");
   const runList = page.getByTestId("runs-list");
   await runList.getByRole("button").click();
   await expect(runList.getByRole("listitem")).toHaveCount(1);
@@ -350,6 +353,8 @@ test("FO-PRODUCT01 Owner → Head → PM → intake → employee → QC → rest
   await page.screenshot({ path: info.outputPath("owner-done.png") });
   expect((await qc()).state.awaitingOwnerApproval).toBe(false);
   await closeRun(page);
+  await page.getByTestId("workspace-overview").click();
+  await page.getByTestId("workspace-attention").click();
   await expect(attention).toHaveCount(0);
   // Head stays open while another Owner surface accepts: task polling refreshes it.
   await expect(progress).toContainText(/done: 1/i);

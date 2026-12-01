@@ -174,17 +174,21 @@ test("Manager has Conversation history, Plan & queue and Runs; the Head of PM li
   await page.getByTestId("manager-plan-open-chat").click();
   await expect(page.getByTestId("manager-tab-chat")).toHaveAttribute("aria-selected", "true");
 
-  // A proposal with several tasks → its plan is listed in Plan & queue (nothing is approved by listing it).
+  // A proposal with several tasks → its plan is listed in Plan & queue and surfaced
+  // in the unified Head of PM's pending plans list (nothing is approved by listing it).
   await pmTurn(request, b, dir, "Break user authentication into tasks");
   await openProject(page, other); // leave the project...
   await openProject(page, dir); // ...and come back: the proposal is still there
   await orb(page).click();
-  const card = page.getByTestId("head-pm-panel").getByTestId("manager-proposal");
-  await expect(card).toHaveAttribute("data-status", "pending");
-  // From the Head of PM card straight to the plan, same project.
-  await card.getByTestId("proposal-open-plan-section").click();
+  const waitingRow = page.getByTestId("head-pm-panel").getByTestId("plans-waiting-row");
+  await expect(waitingRow).toHaveCount(1);
+  // From the Head of PM pending plan straight to the Manager page, same project.
+  await page.getByTestId("head-pm-panel").getByTestId("plans-waiting-review").click();
   await expect(page.getByTestId("head-pm-panel")).toHaveCount(0);
   await expect(page.getByTestId("project-header-name")).toHaveText("Sections");
+  const card = page.getByTestId("manager-proposal");
+  await expect(card).toHaveAttribute("data-status", "pending");
+  await card.getByTestId("proposal-open-plan-section").click();
   await expect(page.getByTestId("manager-tab-plan")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("manager-plan-entry")).toHaveCount(1);
   await expect(page.getByTestId("task-plan-body")).toBeVisible();
@@ -192,14 +196,16 @@ test("Manager has Conversation history, Plan & queue and Runs; the Head of PM li
   await page.getByTestId("manager-tab-chat").click();
   await expect(page.getByTestId("proposal-open-plan-section").first()).toBeVisible();
 
-  // A run proposed in the Head of PM opens the Runs section, not the top of the Manager.
+  // A run proposed by the project manager appears in Conversation history (nothing starts
+  // automatically), and the Runs tab stays scoped to the same project.
   await pmTurn(request, b, dir, "Please execute the ready task");
-  await page.getByTestId("project-page-overview").click();
-  await orb(page).click();
-  await expect(page.getByTestId("head-pm-execution-note")).toBeVisible();
-  await page.getByTestId("head-pm-execution-note").getByRole("button").click();
+  await page.reload();
+  await openProject(page, dir, "manager");
+  await expect(page.getByTestId("execution-card").first()).toBeVisible();
+  await page.getByTestId("manager-tab-autonomy").click();
   await expect(page.getByTestId("manager-tab-autonomy")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("project-header-name")).toHaveText("Sections");
+  await expect(page.getByRole("checkbox", { name: "Ready to run" })).toBeVisible();
 });
 
 test("board filters: visible chips, one-click removal, Clear filters, and no overflow at 760px", async ({ page, request, freshBackend: b }) => {
@@ -264,13 +270,18 @@ test("returning: Needs you → task → back to Needs you; project → task → 
   await expect(close).toBeVisible();
   await close.click();
   await expect(close).toHaveCount(0);
-  await expect(page.getByTestId("attention-page")).toBeVisible(); // exactly where we were
+  // Opening a task from Needs you lands on its project board; closing leaves
+  // the Owner on that project, and Needs you stays one click away.
+  await expect(page.getByTestId("project-header-name")).toHaveText("Return");
+  await page.getByTestId("workspace-overview").click(); await page.getByTestId("workspace-attention").click();
+  await expect(page.getByTestId("attention-page")).toBeVisible();
   await openProject(page, dir, "board");
   await page.getByText("Stuck thing", { exact: true }).first().click();
   await expect(page.getByRole("button", { name: "Close task details" })).toBeVisible();
   await page.getByRole("button", { name: "Close task details" }).click();
   await page.getByTestId("project-breadcrumb-root").click();
-  await expect(page.getByTestId("overview-project-list")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Workspaces", exact: true })).toBeVisible();
+  await expect(page.getByTestId("cluster-unassigned-project").getByText("Return", { exact: true })).toBeVisible();
 });
 
 test("the stage-2 surfaces fit at 760/1024/1440 in light and dark, with the Head of PM and a RunPanel", async ({ page, request, freshBackend: b }) => {
@@ -306,7 +317,9 @@ test("the stage-2 surfaces fit at 760/1024/1440 in light and dark, with the Head
       await fits(`${tag} head of pm`);
       await page.getByTestId("head-pm-close").click();
       await page.getByTestId("project-page-board").click();
-      await page.getByText("Review me", { exact: true }).first().click();
+      const reviewCard = page.getByRole("group", { name: "Review me", exact: true });
+      await reviewCard.scrollIntoViewIfNeeded();
+      await reviewCard.getByRole("button", { name: "Review me", exact: true }).click();
       await expect(page.getByRole("button", { name: "Close task details" })).toBeVisible();
       await fits(`${tag} run panel`);
       await page.getByRole("button", { name: "Close task details" }).click();

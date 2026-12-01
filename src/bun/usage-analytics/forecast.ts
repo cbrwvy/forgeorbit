@@ -257,7 +257,10 @@ function stage(
     (plan && role === "developer" ? o.accountId === (plan.accountId ?? null) : !pin.accountId || o.accountId === pin.accountId));
   const selected = (preferred && !pin.accountId
     ? matches.find(o => o.harnessId === preferred.harnessId && o.accountId === preferred.accountId) : null) ?? matches[0] ?? null;
-  const visible = options.slice().sort((a, b) => Number(b.planningEligible) - Number(a.planningEligible)).slice(0, MAX_OPTIONS);
+  const visible = options.slice().sort((a, b) =>
+    Number(b.accountId !== null) - Number(a.accountId !== null)
+    || Number(b.planningEligible) - Number(a.planningEligible)
+  ).slice(0, MAX_OPTIONS);
   if (selected && !visible.includes(selected)) visible[visible.length - 1] = selected;
   return { selected, visible, fallback, unavailable: !selected, truncated: options.length > MAX_OPTIONS };
 }

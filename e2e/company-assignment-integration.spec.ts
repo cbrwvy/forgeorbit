@@ -93,6 +93,11 @@ test("Company → Employee → Assigned Task → Project → Cluster → Infrast
   await row.getByTestId("assigned-task-open").click();
   await expect(page.locator("aside").getByRole("heading", { name: "Chain task", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close task details" }).click();
+  // Opening a task from the employee card switches the view to the task's project board;
+  // navigate back to the employee card in Company → Staff.
+  await page.getByTestId("workspace-company").click();
+  await page.getByTestId("company-tab-staff").click();
+  await page.getByTestId("staff-row").filter({ hasText: "Ada Chain" }).click();
   await expect(page.getByTestId("employee-card")).toHaveAttribute("data-employee-id", ada.id);
 
   // Employee → Project → Cluster → Infrastructure.

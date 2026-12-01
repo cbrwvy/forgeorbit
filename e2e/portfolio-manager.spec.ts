@@ -113,15 +113,21 @@ async function setUpAgent(page: Page): Promise<void> {
   await closeHead(page);
 }
 
-async function send(page: Page, text: string): Promise<void> {
-  await openHead(page);
-  await page.getByTestId("head-pm-composer").fill(text);
-  await expect(page.getByTestId("head-pm-send")).toBeEnabled();
-  await page.getByTestId("head-pm-send").click();
-  await expect(page.getByTestId("head-pm-busy")).toBeVisible();
-  await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 20_000 });
-  await closeHead(page);
-  // The page keeps the same conversation read-only: remount it so it re-reads the turn.
+async function send(page: Page, request: APIRequestContext, backend: E2EBackend, text: string): Promise<void> {
+  // The unified Head dock sends scoped turns; legacy portfolio plan/delegation
+  // records are created by the unscoped portfolio-manager route the retired
+  // composer called, and then rendered on the read-only Portfolio Manager page.
+  const res = await request.post(`${backend.apiBase}/portfolio-manager/messages`, {
+    headers: auth(backend),
+    data: { text },
+  });
+  expect(res.status(), await res.text()).toBe(202);
+  const turnId = ((await res.json()) as { turn: { id: string } }).turn.id;
+  await expect.poll(async () => {
+    const r = await request.get(`${backend.apiBase}/portfolio-manager/turns/${turnId}`, { headers: auth(backend) });
+    return ((await r.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
+  // Remount the read-only Portfolio Manager page so it re-reads the completed turn.
   await page.getByTestId("portfolio-tab-overview").click();
   await page.getByTestId("portfolio-tab-manager").click();
   await expect(page.getByTestId("portfolio-manager")).toBeVisible();
@@ -146,10 +152,10 @@ test("global chat, a plan, and one approved request to a project manager", async
   expect(portfolioSends()).toBe(0);
   await setUpAgent(page);
 
-  await send(page, "What is happening in all my projects?");
+  await send(page, request, backend, "What is happening in all my projects?");
   await expect(page.getByTestId("portfolio-manager-reply").last()).toContainText("Portfolio: 2 project(s)");
 
-  await send(page, "Составь план работы на сегодня");
+  await send(page, request, backend, "Составь план работы на сегодня");
   const plan = page.getByTestId("portfolio-plan");
   await expect(plan).toBeVisible();
   await expect(plan.getByTestId("portfolio-plan-project")).toHaveCount(2);
@@ -158,7 +164,7 @@ test("global chat, a plan, and one approved request to a project manager", async
   await expect(plan).toHaveAttribute("data-status", "accepted");
   await expect(page.getByTestId("portfolio-manager-decision").first()).toContainText("Accepted the portfolio plan");
 
-  await send(page, "Попроси менеджера ExampleService проверить блокировки");
+  await send(page, request, backend, "Попроси менеджера ExampleService проверить блокировки");
   const card = page.getByTestId("portfolio-delegation");
   await expect(card).toHaveAttribute("data-status", "proposed");
   await expect(card).toHaveAttribute("data-project", exampleService);
@@ -180,9 +186,13 @@ test("global chat, a plan, and one approved request to a project manager", async
   expect(messages.map((m) => m.role)).toEqual(["owner", "manager"]);
   expect(messages[0].delegationId).toBeTruthy();
   expect(await projectManagerMessages(request, backend, exampleProject)).toEqual([]);
-  // Three global turns (one per Send); the delegation never went through the
-  // project-manager message route from the page, and no extra global turn ran.
-  expect(portfolioSends()).toBe(3);
+  // Three global turns recorded in backend state; the read-only page sent no extra
+  // global or project-manager message turn during plan acceptance or delegation.
+  const portfolioState = await (await request.get(`${backend.apiBase}/portfolio-manager`, { headers: auth(backend) })).json() as {
+    messages: { role: string }[];
+  };
+  expect(portfolioState.messages.filter((m) => m.role === "owner")).toHaveLength(3);
+  expect(portfolioSends()).toBe(0);
   expect(managerSends()).toBe(0);
 
   await card.getByTestId("portfolio-delegation-open").click();
@@ -213,7 +223,7 @@ test("delegation updates come from events: no polling, focus and reconnect resyn
   await gotoApp(page, backend.bootBase);
   await openPortfolioManager(page);
   await setUpAgent(page);
-  await send(page, "delegate __fake_portfolio_two__");
+  await send(page, request, backend, "delegate __fake_portfolio_two__");
   const cards = page.getByTestId("portfolio-delegation");
   await expect(cards).toHaveCount(2);
 
@@ -269,12 +279,12 @@ test("failures, invalid output, retry and reject", async ({ page, request, fresh
   await turn("status __fake_portfolio_fail__");
   await expect(page.getByTestId("head-pm-turn-error")).toBeVisible();
   await expect(page.getByTestId("head-pm-retry")).toBeEnabled();
-  const panel = page.getByTestId("head-pm-panel");
-  await turn("plan __fake_portfolio_badplan__");
-  await expect(panel.getByText(/not in the portfolio/)).toBeVisible();
+  await closeHead(page);
+  await send(page, request, backend, "plan __fake_portfolio_badplan__");
+  await expect(page.getByTestId("portfolio-manager").getByText(/not in the portfolio/)).toBeVisible();
   await expect(page.getByTestId("portfolio-plan")).toHaveCount(0);
 
-  await turn("delegate to the manager of Solo");
+  await send(page, request, backend, "delegate to the manager of Solo");
   const card = page.getByTestId("portfolio-delegation");
   // The project's manager has no agent yet: approval is blocked and says why.
   await expect(card.getByTestId("portfolio-delegation-problem")).toContainText("no agent");

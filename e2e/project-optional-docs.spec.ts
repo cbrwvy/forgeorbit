@@ -219,6 +219,7 @@ test("create IDEA later from the workspace, then PRD, and an existing document i
 
   await gotoApp(page, backend.bootBase);
   await openProject(page, "Later Desk");
+  await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-doc-idea")).toHaveAttribute("data-state", "missing");
   await expect(page.getByTestId("project-doc-prd")).toHaveAttribute("data-state", "missing");
 
@@ -252,6 +253,7 @@ test("create IDEA later from the workspace, then PRD, and an existing document i
   // The recorded location survives a reload.
   await page.reload();
   await openProject(page, "Later Desk");
+  await page.getByTestId("project-page-overview").click();
   await expect(page.getByTestId("project-doc-idea-status")).toHaveText("docs/IDEA.md");
 
   // PRD next, with IDEA now existing as context.

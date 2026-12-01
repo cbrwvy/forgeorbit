@@ -333,8 +333,9 @@ test("FO-PRODUCT03 Owner UI: assign developers, two-task FO-AUTO02 batch, restar
     expect((await call<{ state: TaskQcState }>("get", `/tasks/${task.id}/qc`)).state.awaitingOwnerApproval).toBe(true);
   }
 
-  await page.getByTestId("workspace-overview").click(); await page.getByTestId("workspace-attention").click();
   for (const title of titles) {
+    await page.getByTestId("workspace-overview").click();
+    await page.getByTestId("workspace-attention").click();
     const row = page.getByTestId("attention-row").filter({ hasText: title });
     await expect(row).toBeVisible({ timeout: 20_000 });
     await expect(row).toHaveAttribute("data-kind", "qc-owner");
@@ -356,6 +357,8 @@ test("FO-PRODUCT03 Owner UI: assign developers, two-task FO-AUTO02 batch, restar
     }).toBe("done");
     await closeRun(page);
   }
+  await page.getByTestId("workspace-overview").click();
+  await page.getByTestId("workspace-attention").click();
 
   await expect(page.getByTestId("attention-row").filter({ hasText: titles[0]! })).toHaveCount(0);
   await expect(page.getByTestId("attention-row").filter({ hasText: titles[1]! })).toHaveCount(0);

@@ -202,8 +202,8 @@ test("assign, move, unassign, and navigation leave the project files alone", asy
   await page.getByTestId("portfolio-dashboard").getByRole("button", { name: "Accounts & Resources", exact: true }).click();
   const settings = page.getByRole("dialog");
   await expect(settings.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
-  // The accounts section is a subsection of the providers page.
-  await expect(settings.getByTestId("settings-sub-accounts")).toBeVisible({ timeout: 20_000 });
+  // The accounts dashboard lives inside the providers page's Advanced accounts disclosure.
+  await expect(settings.getByTestId("providers-advanced-accounts")).toBeVisible({ timeout: 20_000 });
   await page.keyboard.press("Escape");
   await expect(settings).toHaveCount(0);
   await expect(page.getByTestId("portfolio-dashboard")).toBeVisible();

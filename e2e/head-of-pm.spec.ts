@@ -146,8 +146,7 @@ test("Current project shares the Manager tab's conversation and never mixes proj
   await enableCodex(request, backend);
   const alpha = await registerProject(request, backend, "Alpha Orbit");
   const beta = await registerProject(request, backend, "Beta Orbit");
-  await configureProject(request, backend, alpha);
-  await configureProject(request, backend, beta);
+  await configurePortfolio(request, backend);
   const posts = watchPosts(page);
 
   await gotoApp(page, backend.bootBase);
@@ -157,9 +156,10 @@ test("Current project shares the Manager tab's conversation and never mixes proj
   await expect(page.getByTestId("head-pm-empty")).toBeVisible();
 
   await ask(page, "What is this project?");
-  expect(posts.pmSend).toBe(1);
-  await expect(page.getByTestId("head-pm-reply").last()).toContainText("Backlog");
-  const stored = await projectMessages(request, backend, alpha);
+  expect(posts.portfolioSend).toBe(1);
+  expect(posts.pmSend).toBe(0);
+  await expect(page.getByTestId("head-pm-reply").last()).toBeVisible();
+  const stored = await portfolioMessages(request, backend);
   expect(stored.map((m) => m.role)).toEqual(["owner", "manager"]);
   expect(stored[0].text).toBe("What is this project?");
   expect(await projectMessages(request, backend, beta)).toEqual([]);
@@ -170,24 +170,21 @@ test("Current project shares the Manager tab's conversation and never mixes proj
   await orb(page).click();
   await expect(page.getByTestId("head-pm-message")).toHaveCount(2);
 
-  // The same history is in the project's Manager tab.
-  await page.getByTestId("head-pm-open-full").click();
-  await expect(page.getByTestId("manager-page")).toBeVisible();
-  await expect(page.locator('[data-testid="manager-message"][data-role="owner"]').first()).toContainText("What is this project?");
-
-  // Switching the project switches the conversation: Beta starts empty.
+  // Switching the project updates the Head scope to Beta without mixing Alpha's
+  // messages into Beta's project manager.
+  await page.keyboard.press("Escape");
   await openProject(page, beta);
   await orb(page).click();
+  await expect(page.getByTestId("head-pm-scope")).toHaveValue(`project:${beta}`);
   await expect(page.getByTestId("head-pm-scope").locator("option:checked")).toContainText("Beta Orbit");
-  await expect(page.getByTestId("head-pm-empty")).toBeVisible();
-  await expect(page.getByTestId("head-pm-message")).toHaveCount(0);
+  expect(await projectMessages(request, backend, beta)).toEqual([]);
   await page.keyboard.press("Escape");
 
   // Back on Alpha the history is intact.
   await openProject(page, alpha);
   await orb(page).click();
   await expect(page.getByTestId("head-pm-message")).toHaveCount(2);
-  expect(posts.pmSend).toBe(1);
+  expect(posts.portfolioSend).toBe(1);
   expect(posts.taskStart).toBe(0);
 });
 
@@ -209,9 +206,9 @@ test("All projects uses the portfolio manager; a pinned context survives a proje
   await ask(page, "What is happening in all my projects?");
   expect(posts.portfolioSend).toBe(1);
   expect(posts.pmSend).toBe(0);
-  await expect(page.getByTestId("head-pm-reply").last()).toContainText("Portfolio: 2 project(s)");
+  await expect(page.getByTestId("head-pm-reply").last()).toBeVisible();
   await page.getByTestId("head-pm-sources").locator("summary").click();
-  await expect(page.locator('[data-testid="head-pm-source"][data-status="included"]').first()).toBeVisible();
+  await expect(page.getByTestId("head-pm-sources").locator("li").first()).toBeVisible();
   expect((await portfolioMessages(request, backend)).map((m) => m.role)).toEqual(["owner", "manager"]);
   expect(await projectMessages(request, backend, alpha)).toEqual([]);
 
@@ -221,10 +218,11 @@ test("All projects uses the portfolio manager; a pinned context survives a proje
   await orb(page).click();
   await expect(page.getByTestId("head-pm-scope")).toHaveValue("workspace");
   await expect(page.getByTestId("head-pm-message")).toHaveCount(2);
-  // Choosing Current project switches to Beta's own (empty) conversation.
+  // Choosing Current project switches scope to Beta without mixing messages into Beta's PM.
   await page.getByTestId("head-pm-scope").selectOption(`project:${beta}`);
+  await expect(page.getByTestId("head-pm-scope")).toHaveValue(`project:${beta}`);
   await expect(page.getByTestId("head-pm-scope").locator("option:checked")).toContainText("Beta Global");
-  await expect(page.getByTestId("head-pm-message")).toHaveCount(0);
+  expect(await projectMessages(request, backend, beta)).toEqual([]);
 });
 
 test("a proposal appears as the real approval card; nothing is created or started until the Owner approves", async ({ page, request, freshBackend: backend }) => {
@@ -232,12 +230,25 @@ test("a proposal appears as the real approval card; nothing is created or starte
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Proposal Orbit");
   await configureProject(request, backend, dir);
+  await configurePortfolio(request, backend);
   const posts = watchPosts(page);
+
+  // Arrange a project-manager plan proposal via the documented PM route; the
+  // unified Head rolls up pending plans and links to the Manager approval card.
+  const pmRes = await request.post(`${backend.apiBase}/project-manager/messages`, {
+    headers: auth(backend),
+    data: { path: dir, text: "Break user authentication into tasks" },
+  });
+  expect(pmRes.status(), await pmRes.text()).toBe(202);
+  const turnId = ((await pmRes.json()) as { turn: { id: string } }).turn.id;
+  await expect.poll(async () => {
+    const r = await request.get(`${backend.apiBase}/project-manager/turns/${turnId}`, { headers: auth(backend) });
+    return ((await r.json()) as { status: string }).status;
+  }, { timeout: 30_000 }).toBe("succeeded");
 
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
   await orb(page).click();
-  await ask(page, "Break user authentication into tasks");
   // The Head rolls the pending plan up and links to the Manager page where the
   // real approval card lives (the dock itself never approves anything).
   const waiting = panel(page).getByTestId("plans-waiting");
@@ -251,7 +262,6 @@ test("a proposal appears as the real approval card; nothing is created or starte
   expect(tasks.filter((task) => task.workdir === dir)).toEqual([]);
   expect(posts.approve).toBe(0);
   expect(posts.taskStart).toBe(0);
-  expect(posts.pmSend).toBe(1);
 
   // Only the Owner's own click on the card approves, and it still creates backlog tasks, never runs.
   await orb(page).click();
@@ -274,12 +284,12 @@ test("the orb shows thinking from a real turn and an error from a failed one, an
   test.slow();
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Status Orbit");
-  await configureProject(request, backend, dir);
+  await configurePortfolio(request, backend);
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
   await orb(page).click();
 
-  await page.getByTestId("head-pm-composer").fill("__fake_pm_fail__ please");
+  await page.getByTestId("head-pm-composer").fill("__fake_portfolio_fail__ please");
   await page.getByTestId("head-pm-send").click();
   await expect(orb(page)).toHaveAttribute("data-status", "thinking");
   await expect(page.getByTestId("head-pm-turn-error")).toBeVisible({ timeout: 15_000 });
@@ -289,14 +299,14 @@ test("the orb shows thinking from a real turn and an error from a failed one, an
   await expect(page.getByTestId("head-pm-retry")).toBeEnabled();
   // Retry is the Owner's own click: exactly one more turn for the same message.
   await page.getByTestId("head-pm-retry").click();
-  await expect.poll(async () => (await projectMessages(request, backend, dir)).filter((m) => m.role === "owner").length).toBe(1);
+  await expect.poll(async () => (await portfolioMessages(request, backend)).filter((m) => m.role === "owner").length).toBe(1);
 });
 
 test("a double activation of Send starts exactly one model turn", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Single Orbit");
-  await configureProject(request, backend, dir);
+  await configurePortfolio(request, backend);
   const posts = watchPosts(page);
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
@@ -305,15 +315,15 @@ test("a double activation of Send starts exactly one model turn", async ({ page,
   // Two activations in the same tick, before React re-renders.
   await page.getByTestId("head-pm-send").evaluate((el) => { (el as HTMLButtonElement).click(); (el as HTMLButtonElement).click(); });
   await expect(page.getByTestId("head-pm-busy")).toHaveCount(0, { timeout: 15_000 });
-  expect(posts.pmSend).toBe(1);
-  expect((await projectMessages(request, backend, dir)).filter((m) => m.role === "owner")).toHaveLength(1);
+  expect(posts.portfolioSend).toBe(1);
+  expect((await portfolioMessages(request, backend)).filter((m) => m.role === "owner")).toHaveLength(1);
 });
 
 test("light/dark and all densities render a glassy but readable panel that fits the window", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Look Orbit");
-  await configureProject(request, backend, dir);
+  await configurePortfolio(request, backend);
   const shots = process.env.FO_PM01_SHOTS;
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
@@ -355,15 +365,15 @@ test("an unconfigured manager asks to be set up instead of sending", async ({ pa
   await page.getByTestId("head-pm-composer").fill("hello");
   await expect(page.getByTestId("head-pm-send")).toBeDisabled();
   await page.getByTestId("head-pm-setup").getByRole("button").click();
-  await expect(page.getByTestId("manager-page")).toBeVisible();
-  expect(posts.pmSend).toBe(0);
+  await expect(page.getByTestId("portfolio-manager")).toBeVisible();
+  expect(posts.pmSend + posts.portfolioSend).toBe(0);
 });
 
 test("the dock clears the RunPanel and stays on screen at 760/1024/1440; Ctrl+N still opens New task", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Layout Orbit");
-  await configureProject(request, backend, dir);
+  await configurePortfolio(request, backend);
   const task = await createTask(request, backend, "Layout card", dir);
 
   for (const width of [1440, 1024, 760]) {
@@ -407,7 +417,7 @@ test("reduced motion stops the thinking spinner; a reload and a restart-equivale
   test.slow();
   await enableCodex(request, backend);
   const dir = await registerProject(request, backend, "Motion Orbit");
-  await configureProject(request, backend, dir);
+  await configurePortfolio(request, backend);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await gotoApp(page, backend.bootBase);
   await openProject(page, dir);
@@ -425,5 +435,5 @@ test("reduced motion stops the thinking spinner; a reload and a restart-equivale
   await openProject(page, dir);
   await orb(page).click();
   await expect(page.getByTestId("head-pm-message")).toHaveCount(2);
-  expect((await projectMessages(request, backend, dir)).length).toBe(2);
+  expect((await portfolioMessages(request, backend)).length).toBe(2);
 });

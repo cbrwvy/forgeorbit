@@ -520,9 +520,11 @@ test("Task Details: priority and dependencies", async ({ page, request, freshBac
   await page.locator(`[data-testid="project-nav-item"][data-path="${dir}"]`).click();
   await page.getByText("Top task", { exact: true }).first().click();
   const panel = page.locator("aside").last();
-  // FO-UX02-D: the task-details disclosure is the header "Details" toggle.
+  // FO-UX02-D: the task-details technical area is behind the header "Details" toggle,
+  // and TaskSchedulingSection lives inside its collapsed "Task details" <details>.
   await panel.getByTestId("manager-task-details").click();
-  await panel.getByTestId("task-scheduling-section").locator("summary").click();
+  await panel.locator("summary", { hasText: "Task details" }).first().click();
+  await panel.getByTestId("task-scheduling-section").locator(":scope > summary").click();
   const editor = panel.getByTestId("scheduling-editor");
   await expect(editor.getByTestId("scheduling-markdown-warning")).toBeVisible();
   await expect(editor.getByTestId("scheduling-readiness")).toHaveAttribute("data-state", "ready");
@@ -575,7 +577,7 @@ test.describe("appearance and access", () => {
     await tab.focus();
     await page.keyboard.press("Enter");
     await expect(tab).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tablist", { name: "Project manager" })).toBeVisible();
+    await expect(page.getByRole("tablist", { name: "Plan and Execution" })).toBeVisible();
     const row = page.getByTestId("batch-row").first();
     await row.focus();
     await page.keyboard.press("Enter");

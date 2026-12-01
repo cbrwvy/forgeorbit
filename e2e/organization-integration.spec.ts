@@ -124,9 +124,14 @@ test("proposal → approve → explicit reassign → router preview → codex so
   // Assignment proposals live on the project's Team page.
   await page.getByTestId("project-page-team").click();
 
-  // 6-7. The owner approves; FO-010C creates the assignment.
-  await expect(page.getByTestId("assignment-proposal")).toHaveCount(1);
-  await page.getByTestId("assignment-proposal").getByTestId("assignment-proposal-approve").click();
+  // 6-7. The owner reviews the executor recommendation and approves; FO-010C creates the assignment.
+  const firstProposal = page.getByTestId("assignment-proposal");
+  await expect(firstProposal).toHaveCount(1);
+  if (await firstProposal.getByTestId("pm-executor-load").isVisible().catch(() => false)) {
+    await firstProposal.getByTestId("pm-executor-load").click();
+    await firstProposal.getByTestId("pm-executor-consent").check();
+  }
+  await firstProposal.getByTestId("assignment-proposal-approve").click();
   await expect(page.getByTestId("assignment-proposals-status")).toContainText("Nothing was started");
   expect(await assignmentOf()).toMatchObject({ employeeId: firstWorker, provenance: "owner", revision: 1 });
 
@@ -145,6 +150,10 @@ test("proposal → approve → explicit reassign → router preview → codex so
   await expect(approve).toBeDisabled();
   expect(await assignmentOf()).toMatchObject({ employeeId: firstWorker, revision: 1 });
   await row.getByTestId("assignment-proposal-consent").check();
+  if (await row.getByTestId("pm-executor-load").isVisible().catch(() => false)) {
+    await row.getByTestId("pm-executor-load").click();
+    await row.getByTestId("pm-executor-consent").check();
+  }
   await approve.click();
   await expect(page.getByTestId("assignment-proposals-status")).toContainText("Nothing was started");
 
@@ -158,8 +167,20 @@ test("proposal → approve → explicit reassign → router preview → codex so
   expect(proposals.map((p: { status: string }) => p.status).sort()).toEqual(["approved", "approved"]);
 
   // 11-12. Model Router Preview does not change the assignment.
+  // ResourceRecommendation is offered for Ready tasks inside the task panel's technical details.
   await openAllTasks(page);
   await page.getByRole("button", { name: "Integration task" }).click();
+  const primary = page.getByTestId("manager-task-primary");
+  await expect(primary).toBeVisible();
+  await primary.click();
+  await expect.poll(async () => (await call(request, backend, "get", `/tasks/${task.id}`)).column).toBe("inbox");
+  await expect(primary).toBeEnabled();
+  await primary.click();
+  await expect.poll(async () => (await call(request, backend, "get", `/tasks/${task.id}`)).column).toBe("ready");
+  const assignmentBeforeRouter = await assignmentOf();
+  expect(assignmentBeforeRouter).toMatchObject({ employeeId: otherWorker, revision: 2, provenance: "owner" });
+  const detailsBtn = page.getByTestId("manager-task-details");
+  if (await detailsBtn.isVisible().catch(() => false)) await detailsBtn.click();
   const section = page.getByTestId("ai-resource-recommendation");
   await expect(section).toBeVisible();
   await section.locator("> summary").click();
@@ -167,7 +188,7 @@ test("proposal → approve → explicit reassign → router preview → codex so
   await section.getByTestId("find-ai-resource").click();
   await expect(section.getByTestId("router-result")).toBeVisible();
   await expect(section.getByTestId("router-verified")).toHaveCount(0);
-  expect(await assignmentOf()).toEqual(assignment);
+  expect(await assignmentOf()).toEqual(assignmentBeforeRouter);
   const employeeAfter = await call(request, backend, "get", `/employees/${ada.id}`);
   expect(employeeAfter.runtimeBinding).toEqual(employeeBefore.runtimeBinding);
   expect(employeeAfter.runtimeBinding.status).toBe("none");
@@ -176,6 +197,11 @@ test("proposal → approve → explicit reassign → router preview → codex so
   // 13-14. Accounts & Resources: Codex source stays Unassigned / Unverified, read-only.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "AI providers and accounts", exact: true }).click();
+  const advancedAccounts = page.getByTestId("providers-advanced-accounts");
+  await expect(advancedAccounts).toBeVisible();
+  if (!(await advancedAccounts.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await advancedAccounts.locator("summary").click();
+  }
   await page.getByTestId("accounts-dashboard").getByRole("button", { name: "Quota Sources", exact: true }).click();
   const connector = page.getByTestId("codex-connector");
   await expect(connector).toBeVisible();
@@ -187,7 +213,7 @@ test("proposal → approve → explicit reassign → router preview → codex so
 
   // 15-16. No run, no start/cancel, no CLI-ish or quota/account mutation from the UI.
   expect(await countRuns()).toBe(0);
-  expect((await call(request, backend, "get", `/tasks/${task.id}`)).column).toBe("backlog");
+  expect((await call(request, backend, "get", `/tasks/${task.id}`)).column).toBe("ready");
   expect(forbidden).toEqual([]);
   expect(requests.filter((r) => r.startsWith("POST /account-core"))).toEqual([]);
 });

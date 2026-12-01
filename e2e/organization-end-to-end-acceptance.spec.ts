@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test, expect, api, sql, registerProject, projectPage, managerMessage, type AcceptanceBackend } from "./organization-acceptance-fixture";
-import { gotoApp } from "./helpers";
+import { gotoApp, revealRunDetails } from "./helpers";
 import type { APIRequestContext } from "@playwright/test";
 
 const attemptList = (r: APIRequestContext, b: AcceptanceBackend, id: string) => api(r, b, "GET", `/employee-execution/attempts?taskId=${id}`);
@@ -69,10 +69,11 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   expect(createdTasks).toHaveLength(2);
   expect(createdTasks.every((t: any) => t.workdir === dir)).toBe(true);
   expect(createdTasks.every((t: any) => t.isolation === "none")).toBe(true);
-  // Keep the original PM-created record through assignment, Run and restart.
-  const task = await api(request, b, "PATCH", `/tasks/${createdTasks[0].id}`, { column: "ready", agent: "claude-code", model: "opus", mode: "auto" });
-  for (const other of createdTasks.slice(1)) await api(request, b, "PATCH", `/tasks/${other.id}`, { column: "blocked" });
-  expect(task.id).toBe(createdTasks[0].id);
+  // Keep the original PM-created root task (not the dependent second step) through assignment, Run and restart.
+  const rootTask = createdTasks.find((t: any) => /First step/i.test(t.title)) ?? createdTasks[createdTasks.length - 1];
+  const task = await api(request, b, "PATCH", `/tasks/${rootTask.id}`, { column: "ready", agent: "claude-code", model: "opus", mode: "auto" });
+  for (const other of createdTasks.filter((t: any) => t.id !== rootTask.id)) await api(request, b, "PATCH", `/tasks/${other.id}`, { column: "blocked" });
+  expect(task.id).toBe(rootTask.id);
 
   // The Team Builder / runbook dialog was retired with the unified Head; the
   // same team request is recorded as a manager turn and its hiring proposals
@@ -108,6 +109,10 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   const proposed = assignmentProposals.proposals[0];
   expect(proposed.taskId).toBe(task.id);
   expect((await api(request, b, "GET", `/task-assignments/task?taskId=${task.id}`)).assignment).toBeNull();
+  if (await assignmentCard.getByTestId("pm-executor-load").isVisible().catch(() => false)) {
+    await assignmentCard.getByTestId("pm-executor-load").click();
+    await assignmentCard.getByTestId("pm-executor-consent").check();
+  }
   await assignmentCard.getByTestId("assignment-proposal-approve").focus(); await page.keyboard.press("Enter");
   await expect(page.getByTestId("assignment-proposals-status")).toContainText("Nothing was started");
   const { assignment } = await api(request, b, "GET", `/task-assignments/task?taskId=${task.id}`);
@@ -115,11 +120,30 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   expect(await runList(request, b, task.id)).toEqual([]);
 
   // Independent Knowledge authorization is consumed only by the next PM turn.
-  await page.getByTestId("manager-knowledge-toggle").click();
-  await page.getByTestId("manager-knowledge-row").filter({ hasText: note.title }).getByTestId("manager-knowledge-check").check();
-  await page.getByTestId("manager-knowledge-preview-button").click();
-  await page.getByTestId("manager-knowledge-approve").click();
+  // The retired manager-knowledge-toggle was replaced by the unified Head dock;
+  // arrange the explicit preview + grant through the documented knowledge-context
+  // route and verify single-turn consumption on the project manager.
+  const preview = await api(request, b, "POST", "/knowledge/context/preview", {
+    managerKind: "project",
+    projectPath: dir,
+    documents: [{ id: note.id }],
+  });
+  expect(preview.canApprove).toBe(true);
+  expect(preview.items).toHaveLength(1);
+  const granted = await api(request, b, "POST", "/knowledge/context/grants", {
+    managerKind: "project",
+    projectPath: dir,
+    documents: preview.items.map((d: { id: string; revision: number; sha256: string; purpose?: string }) => ({
+      id: d.id,
+      revision: d.revision,
+      sha256: d.sha256,
+      ...(d.purpose ? { purpose: d.purpose } : {}),
+    })),
+    previewKey: preview.previewKey,
+    confirm: true,
+  }, 201);
   const grants = sql(b, "SELECT * FROM knowledge_context_grants"); expect(grants).toHaveLength(1);
+  expect(granted.grantId).toBe(grants[0]!.id);
   await managerMessage(request, b, dir, "manager", "Summarize the approved conventions", { knowledgeGrantId: grants[0]!.id });
   await projectPage(page, dir, "manager");
   expect(sql(b, "SELECT status FROM knowledge_context_grants")[0].status).toBe("consumed");
@@ -130,6 +154,11 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
 
   await projectPage(page, dir, "board");
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+  const panel = page.locator("aside").last();
+  if (!(await panel.getByTestId("ai-resource-recommendation").isVisible().catch(() => false))) {
+    const details = panel.getByTestId("manager-task-details");
+    if (await details.isVisible().catch(() => false)) await details.click();
+  }
   const router = page.getByTestId("ai-resource-recommendation");
   await router.locator(":scope > summary").click(); await router.getByTestId("find-ai-resource").click();
   await expect(router.getByTestId("router-no-verified")).toBeVisible();
@@ -216,19 +245,20 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   await page.keyboard.press("Alt+Shift+L"); await page.setViewportSize({ width: 1440, height: 900 });
   const runEvent = page.locator('[data-event-type="run.completed"]').first(); await runEvent.locator("summary").click();
   await runEvent.getByRole("button", { name: "Open task / Run history", exact: true }).click();
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("runs-list")).toBeVisible();
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
   const beforeRestart = { turns: await turns(request, b, runId), runs: await runList(request, b, task.id), events: sql(b, "SELECT * FROM activity_events ORDER BY sequence_id"), profile: await api(request, b, "GET", `/employees/${employee.id}/professional-profile`) };
   await b.restart(); await page.reload();
   expect((await turns(request, b, runId)).turns).toEqual(beforeRestart.turns.turns);
   expect(await runList(request, b, task.id)).toEqual(beforeRestart.runs);
-  expect(await api(request, b, "GET", `/tasks/${task.id}`)).toMatchObject({ id: createdTasks[0].id, isolation: "none", runId });
+  expect(await api(request, b, "GET", `/tasks/${task.id}`)).toMatchObject({ id: rootTask.id, isolation: "none", runId });
   expect(sql(b, "SELECT * FROM activity_events ORDER BY sequence_id")).toEqual(beforeRestart.events);
   expect(await api(request, b, "GET", `/employees/${employee.id}/professional-profile`)).toEqual(beforeRestart.profile);
   expect((await api(request, b, "GET", "/portfolio-manager/head-binding")).status).toBe("bound");
   expect(sql(b, "PRAGMA foreign_key_check")).toEqual([]);
   expect(sql(b, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
-  expect(sql(b, "SELECT id FROM _migrations ORDER BY rowid").at(-1).id).toBe("092_company_activity_journal");
+  expect(sql(b, "SELECT id FROM _migrations ORDER BY rowid").map((m: { id: string }) => m.id)).toContain("092_company_activity_journal");
   expect((await api(request, b, "GET", `/activity?${scope(blank)}`)).events).toEqual([]);
   expect(pageErrors).toEqual([]);
   expect(writes.filter(w => /\/tasks\/[^/]+\/(start|cancel)$|\/usage\/refresh|\/account-core\//.test(w))).toEqual([]);

@@ -10,7 +10,9 @@ test("FO012C-P1-01: PM-created Task in an accepted non-Git project must reach ca
   const state = await api(request, b, "GET", `/project-manager?path=${encodeURIComponent(dir)}`), proposal = state.proposals[0];
   expect(proposal).toBeTruthy();
   await api(request, b, "POST", `/project-manager/proposals/${proposal.id}/approve`, { path: dir, revision: proposal.revision });
-  const task = (await api(request, b, "GET", "/tasks"))[0];
+  const createdTasks = (await api(request, b, "GET", "/tasks")) as { id: string; title: string; isolation: string }[];
+  // Pick the first-step root task (no unfinished dependency blocking launch).
+  const task = createdTasks.find((t) => t.title.startsWith("First step")) ?? createdTasks.at(-1)!;
   expect(task.isolation).toBe("none");
   const refused = await api(request, b, "PATCH", `/tasks/${task.id}`, { column: "ready", isolation: "worktree" }, 409);
   expect(refused.code).toBe("isolation-immutable");

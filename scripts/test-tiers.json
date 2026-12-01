@@ -184,7 +184,6 @@
     ],
     "e2e": [
       "e2e/project-permissions.spec.ts",
-      "e2e/project-permissions.spec.ts",
       "e2e/accounts-dashboard.spec.ts",
       "e2e/activity-journal.spec.ts",
       "e2e/desktop-stabilization.spec.ts",

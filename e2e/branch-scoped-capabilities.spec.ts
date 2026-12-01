@@ -113,7 +113,7 @@ async function registerProject(apiBase: string, apiToken: string, dir: string): 
 /** The New Task sidebar — always the first `<aside>` in DOM order. Mirrors
  *  e2e/at-file-autocomplete.spec.ts's identical convention. */
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function promptTextarea(scope: Locator): Locator {

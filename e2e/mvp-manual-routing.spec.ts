@@ -118,6 +118,12 @@ test("PM task, explicit Owner model, one Run, Turn, journal, kanban and restart"
   expect(created.length).toBeGreaterThan(0);
   expect(created.every((task: { workdir: string; isolation: string }) => task.workdir === dir && task.isolation === "none")).toBe(true);
   expect(sql(b, "SELECT id FROM runs")).toEqual([]);
+  // Park any dependent follow-up task so the PM proposes assigning the root task
+  // with no unmet dependencies.
+  const rootTask = created.find((item: { title: string }) => /First step/i.test(item.title)) ?? created[created.length - 1];
+  for (const other of created.filter((item: { id: string }) => item.id !== rootTask.id)) {
+    await api(request, b, "PATCH", `/tasks/${other.id}`, { column: "blocked" });
+  }
 
   const worker = await api(request, b, "POST", "/employees", { name: "Nora Route", jobTitle: "QA Engineer", projectPath: dir }, 201);
   await api(request, b, "POST", `/employees/${worker.id}/professional-profile`, { catalogRoleSlug: "engineering-frontend-developer" });

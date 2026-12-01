@@ -52,7 +52,7 @@ test("owner reviews exact professional prompt; employee card history retains rev
   // Two disclosures can carry the same test id while the panel below the
   // dialog is mounted; the dialog is the topmost (last) one.
   const runDetails = page.getByTestId("employee-run-details").last();
-  if (!(await runDetails.evaluate((node) => (node as HTMLDetailsElement).open))) await runDetails.locator("summary").click();
+  if (!(await runDetails.evaluate((node) => (node as HTMLDetailsElement).open))) await runDetails.locator(":scope > summary").click();
   await expect(runDetails).toHaveJSProperty("open", true);
   await binding.locator("summary").click();
   await expect(binding).toContainText("Backend Architect");

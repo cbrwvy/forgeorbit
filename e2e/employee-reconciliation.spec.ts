@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, openAllTasks } from "./helpers";
+import { gotoApp, openAllTasks, revealRunDetails } from "./helpers";
 
 /**
  * FO-010E3 employee supervised execution. Each test has its own backend, HOME
@@ -115,11 +115,7 @@ test("fake Runtime run appears in employee history with provenance, then links t
   await page.keyboard.press("Enter");
   // FO-UX02-D: the run panel opens on the Manager summary; the runs list is
   // in the technical area behind the header "Details" toggle.
-  const panel = page.locator("aside").last();
-  if (!(await panel.getByTestId("runs-list").isVisible().catch(() => false))) {
-    const details = panel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("runs-list")).toBeVisible();
   expect(await runsFor(request, backend, task.id)).toHaveLength(1);
   expect((await api(request, backend, "get", `/employee-execution/attempts?employeeId=${ada.id}`)).attempts).toHaveLength(1);
@@ -220,6 +216,14 @@ test("terminal polling and unmount cleanup do not keep requesting employee statu
   await page.getByTestId("employee-execution-run").click();
   await page.getByTestId("employee-run-confirm").click();
   await expect.poll(async () => (await attemptsFor(request, backend, task.id))[0]?.phase, { timeout: 20_000 }).toBe("completed");
+  // Wait for the Review column update, terminal phase UI, and the settled
+  // attempts read triggered by that transition before freezing the clock.
+  await expect(page.locator('[data-testid="task-card"][data-column="review"]').filter({ hasText: task.title })).toBeVisible({ timeout: 20_000 });
+  const settledRead = page.waitForResponse(
+    (res) => res.request().method() === "GET" && new URL(res.url()).pathname === "/employee-execution/attempts",
+  ).catch(() => null);
+  await expect(page.getByTestId("employee-run-status").getByTestId("employee-run-phase")).toHaveAttribute("data-phase", "completed", { timeout: 20_000 });
+  await Promise.race([settledRead, new Promise((resolve) => setTimeout(resolve, 300))]);
   await page.clock.install();
   let reads = 0;
   page.on("request", (req) => { if (req.method() === "GET" && new URL(req.url()).pathname === "/employee-execution/attempts") reads++; });

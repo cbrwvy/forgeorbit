@@ -75,10 +75,10 @@ async function configureManagers(request: APIRequestContext, b: E2EBackend, dirs
   }
 }
 
-test("Owner creates initiative, Head prepares two delegations, Owner approves both (fake driver)", async ({ page, request, backend: b }) => {
+test("Owner creates initiative, Head prepares two delegations, Owner approves both (fake driver)", async ({ page, request, freshBackend: b }) => {
   await gotoApp(page, b.bootBase);
-  const alpha = await registerProject(request, b, "Alpha Auth");
-  const beta = await registerProject(request, b, "Beta Auth");
+  const alpha = await registerProject(request, b, "Project Alpha");
+  const beta = await registerProject(request, b, "Project Beta");
   const cAlpha = await api(request, b, "POST", "/clusters", { name: "Cluster Alpha" }, 201);
   const cBeta = await api(request, b, "POST", "/clusters", { name: "Cluster Beta" }, 201);
   await api(request, b, "POST", `/clusters/${cAlpha.id}/projects`, { projectPath: alpha }, 201);

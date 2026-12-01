@@ -16,7 +16,7 @@ process.env.AGETOR_USAGE_OFFLINE = "1";
 process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_DISABLE_UPDATES = "1";
 
-const { db, projects, tasks, runs } = await import("../db.ts");
+const { db, projects, tasks, runs, harnesses } = await import("../db.ts");
 const { AccountCore } = await import("../account-core.ts");
 const { CodexProfiles } = await import("../codex-profiles.ts");
 const { forecast, optionKey } = await import("./forecast.ts");
@@ -281,4 +281,29 @@ test("a new quota reading after the alternative was reviewed makes the review st
   await expect(applyAllocationPlan(second.record.id, approved.record.approvedDigest!)).rejects.toThrow();
   expect(tasks.get(t2)?.agent).toBe(agentBefore);
   expect(runs.countForTask(t2)).toBe(0);
+});
+
+test("configured refused accounts stay visible in developerOptions when options exceed MAX_OPTIONS", () => {
+  harnesses.setEnabled("claude-code", true);
+  harnesses.setEnabled("antigravity", true);
+  const fullSpy = spyOn(routerV2Service, "gatherCandidatesSync").mockImplementation(role => selectCandidates(role)
+    .map(row => row.accountId !== null && accounts.has(row.accountId)
+      ? { ...row, simulated: false, cliInstalled: true, cliLoggedIn: true }
+      : row));
+  try {
+    const base = forecast(selection, now);
+    const est = base.estimates.find(e => e.taskId === t2)!;
+    expect(est.optionsTruncated).toBe(true);
+    const refused = est.developerOptions.find(o => o.accountId === c.accountId && o.modelId === model);
+    expect(refused).toBeDefined();
+    expect(refused!.eligibility).toBe("blocked");
+    expect(base.candidateRefusals[optionKey(refused!)]).toMatchObject({ kind: "usage-limit", accountId: c.accountId });
+  } finally {
+    fullSpy.mockRestore();
+    spyOn(routerV2Service, "gatherCandidatesSync").mockImplementation(role => selectCandidates(role)
+      .filter(row => row.accountId !== null && accounts.has(row.accountId) && row.modelId === model)
+      .map(row => ({ ...row, simulated: false, cliInstalled: true, cliLoggedIn: true })));
+    harnesses.setEnabled("claude-code", false);
+    harnesses.setEnabled("antigravity", false);
+  }
 });

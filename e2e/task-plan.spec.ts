@@ -184,6 +184,10 @@ test("the Owner reads a pending plan, approves it, follows readiness, and reache
   const model = tasks.find((task) => task.title === "Create the user model");
   const patched = await request.patch(`${backend.apiBase}/tasks/${model.id}`, { headers: auth(backend), data: { column: "done" } });
   expect(patched.ok(), await patched.text()).toBeTruthy();
+  // Admit "Implement registration" to Ready so Review Run is offered (Backlog tasks cannot be launched).
+  const registrationTask = tasks.find((task) => task.title === "Implement registration");
+  const readyPatch = await request.patch(`${backend.apiBase}/tasks/${registrationTask.id}`, { headers: auth(backend), data: { column: "ready" } });
+  expect(readyPatch.ok(), await readyPatch.text()).toBeTruthy();
   await expect(page.locator('[data-testid="task-plan-node"][data-state="completed"]')).toHaveCount(1, { timeout: 10_000 });
   await expect(page.locator('[data-testid="task-plan-node"][data-state="ready"]')).toHaveCount(2);
   await expect(nodeByTitle(page, "Add authentication tests")).toHaveAttribute("data-state", "blocked");

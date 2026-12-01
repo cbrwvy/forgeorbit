@@ -44,7 +44,7 @@ test("the reviewed revision is dropped after a stale-assignment answer", () => {
 test("task details mount the section after the router panel; starting goes only through the review dialog", () => {
   const panel = readFileSync("src/mainview/components/kanban/RunPanel.tsx", "utf8");
   expect(panel).toContain("<ResourceRecommendation key={task.id} task={task} harnesses={harnesses} />");
-  expect(panel).toContain("<EmployeeExecution key={`employee-execution-${task.id}`} task={task} harnesses={harnesses} />");
+  expect(panel).toContain('(["ready", "running", "blocked"].includes(task.column) || (task.column === "review" && !task.qcState?.awaitingOwnerApproval)) && <EmployeeExecution key={`employee-execution-${task.id}`} task={task} harnesses={harnesses} />');
   const section = readFileSync("src/mainview/components/kanban/EmployeeExecution.tsx", "utf8");
   expect(section).toContain('{tr("execution.preflightBanner")}');
   expect(readFileSync("src/shared/execution/preflight.ts", "utf8")).toContain('"Preflight only — no agent started."');

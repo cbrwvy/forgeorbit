@@ -152,6 +152,8 @@ test("More menu: keyboard open, arrow keys, Escape returns focus, Enter selects"
   await page.keyboard.press("Enter");
   const menu = page.getByTestId("project-more-menu");
   await expect(menu).toBeVisible();
+  await expect(page.getByTestId("project-page-recurring")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(page.getByTestId("project-page-estimates")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByTestId("project-page-environment")).toBeFocused();
@@ -162,6 +164,7 @@ test("More menu: keyboard open, arrow keys, Escape returns focus, Enter selects"
   await expect(more).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menu).toBeVisible();
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("environment-page")).toBeVisible();
@@ -183,21 +186,27 @@ test("task cards lead with title, status and the next action — project board a
   const card = (title: string) => page.getByRole("group", { name: title });
   const check = async () => {
     const backlog = card("Backlog item");
-    await expect(backlog.getByTestId("task-card-status")).toHaveText("Backlog");
-    await expect(backlog.getByTestId("task-estimate")).toBeVisible();
+    await expect(backlog.getByTestId("task-card-status")).toHaveAttribute("data-column", "backlog");
+    await expect(backlog.getByTestId("task-card-primary")).toBeVisible();
     const review = card("Review item");
-    await expect(review.getByTestId("task-card-status")).toHaveText("Review");
-    await expect(review.getByTestId("task-mark-done")).toBeVisible();
+    await expect(review.getByTestId("task-card-status")).toHaveAttribute("data-column", "review");
+    await expect(review.getByTestId("task-card-primary")).toBeVisible();
     const blocked = card("Blocked item");
-    await expect(blocked.getByTestId("task-card-status")).toContainText("Waiting for you");
-    await expect(blocked.getByRole("button", { name: /Review|Answer/ })).toBeVisible();
+    await expect(blocked.getByTestId("task-card-status")).toHaveAttribute("data-column", "blocked");
+    await expect(blocked.getByTestId("task-card-primary")).toBeVisible();
+    // FO-UX02-E: Estimate and the short folder name live in the card's Details disclosure.
+    const details = backlog.locator("details").first();
+    if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) {
+      await details.locator("summary").click();
+    }
+    await expect(backlog.getByTestId("task-estimate")).toBeVisible();
     // The full path is no longer printed on the card; it is a tooltip on the short folder name.
     await expect(backlog.getByTestId("task-card-folder")).toHaveAttribute("title", new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     expect(await backlog.getByText(dir, { exact: true }).count()).toBe(0);
-    // Title comes before status, status before the actions.
+    // Title comes before status, status before the primary action.
     const order = await backlog.evaluate((el) => {
       const top = (sel: string) => el.querySelector(sel)!.getBoundingClientRect().top;
-      return [top("[aria-label='Backlog item'] , button[aria-label='Backlog item']"), top("[data-testid=task-card-status]"), top("[data-testid=task-estimate]")];
+      return [top("[aria-label='Backlog item'] , button[aria-label='Backlog item']"), top("[data-testid=task-card-status]"), top("[data-testid=task-card-primary]")];
     });
     expect(order[0]!).toBeLessThanOrEqual(order[1]!);
     expect(order[1]!).toBeLessThan(order[2]!);
@@ -249,7 +258,7 @@ for (const locale of ["en", "ru"] as const) {
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
         expect(box.y + box.height).toBeLessThanOrEqual(760 + 1);
-        await expect(menu.getByRole("menuitem")).toHaveCount(5);
+        await expect(menu.getByRole("menuitem")).toHaveCount(6);
         await page.screenshot({ path: info.outputPath(`more-${locale}-${theme}-${width}.png`) });
         await page.keyboard.press("Escape");
         // The Head of PM dock must not sit on the header actions or the tab strip.

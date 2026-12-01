@@ -109,6 +109,7 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
         autoReworkOnChanges: false,
         maxLaunches: 2,
         maxReworkIterations: 0,
+        evidencePolicy: "review-without-observed-test",
         // The production default is `true` (a bounded launch must run in a
         // task-owned staging folder, never the project folder). These fixtures
         // exercise the workflow's evidence/authorization gates in a plain
@@ -138,8 +139,7 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
     expect(granted.ok(), await granted.text()).toBeTruthy();
   }
   // State contract: the implementation settled and produced a result, so the
-  // task is in Review; the workflow's next Owner action (an observed test) is
-  // reported as the batch's wait reason, not by forcing the card into Blocked.
+  // task is in Review.
   await expect.poll(async () => {
     const task = await request.get(`${b.apiBase}/tasks/${taskA.id}`, { headers: auth(b) });
     return (await task.json()).column as string;
@@ -149,6 +149,21 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
   const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string; endedAt: number | null }[];
   const developer = initialRuns.find((run) => run.status === "succeeded" && !run.qcReviewId);
   expect(developer?.endedAt).toBeTruthy();
+  // Grant the Reviewer phase so the configured failing Reviewer runs and pauses
+  // the batch/workflow, making evidence-refresh eligible on the paused historical batch.
+  const reviewGrant = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}/phase-grants`, {
+    headers: auth(b),
+    data: { path: workdir, taskId: taskA.id, phase: "reviewer", implementationRunId: developer!.id },
+  });
+  expect(reviewGrant.ok(), await reviewGrant.text()).toBeTruthy();
+  await expect.poll(async () => {
+    const view = await request.get(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}?path=${encodeURIComponent(workdir)}`, { headers: auth(b) });
+    return (await view.json()).batch.status as string;
+  }, { timeout: 30_000 }).toBe("paused");
+  // Reconcile the failed reviewer workflow so the historical workflow is no
+  // longer active when evidence refresh inspects the blocked review.
+  const reconciled = await request.post(`${b.apiBase}/tasks/${taskA.id}/qc-recovery/reconcile`, { headers: auth(b), data: {} });
+  expect(reconciled.ok(), await reconciled.text()).toBeTruthy();
   writeFileSync(verdictFile, "PASS\n");
 
   writeFileSync(path.join(workdir, "src/clamp.test.ts"), "test('committed clamp stays out of the review', () => {});\n");
@@ -218,7 +233,7 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
   await page.getByTestId("qc-evidence-authorize").click();
   await page.getByTestId("qc-evidence-approve-test").click();
   await page.getByTestId("qc-evidence-run-test").click();
-  await expect(page.getByTestId("qc-evidence-test-output")).toContainText("exit 0", { timeout: 20_000 });
+  await expect(page.getByTestId("qc-evidence-test-output")).toContainText("exit code 0", { timeout: 20_000 });
   await expect(page.getByTestId("qc-evidence-test-output")).toContainText("bun test ./src/shift.test.ts");
   await expect(page.getByTestId("qc-evidence-test-output")).toContainText("forgeorbit-observed-test");
   await expect(page.getByTestId("qc-evidence-bound")).toBeVisible();
@@ -239,10 +254,13 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
   await page.getByTestId("qc-evidence-start").click();
 
   await expect(page.getByTestId("task-qc-awaiting-owner")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId("qc-recovery-pass")).toBeVisible();
+  // TaskQualityControl hides QcRecoveryPanel once awaitingOwnerApproval is true;
+  // verify the recorded recovery grant outcome directly alongside the visible QC history.
+  const recoveryAfter = await (await request.get(`${b.apiBase}/tasks/${taskA.id}/qc-recovery`, { headers: auth(b) })).json() as { grant?: { outcome?: string } | null };
+  expect(recoveryAfter.grant?.outcome).toBe("pass");
   await expect(page.getByTestId("task-qc-history")).toContainText("PASS");
   await expect(page.getByTestId("task-qc-history")).toContainText("BLOCKED");
-  await expect(cardA.getByTestId("task-mark-done")).toBeVisible();
+  await expect(cardA.getByTestId("task-card-primary")).toBeVisible();
 
   const runsAfter = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
   const finalRuns = (await runsAfter.json()) as { id: string; qcReviewId: string | null; status: string }[];

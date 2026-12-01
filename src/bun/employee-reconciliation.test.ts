@@ -343,6 +343,37 @@ test("a missing endedAt never produces a synthetic finish timestamp", async () =
   expect(s.c.hasUnconfirmed(s.taskId)).toBe(true);
 });
 
+test("an indeterminate follow-up turn keeps attempt reconciliation indeterminate even when initial run succeeded", async () => {
+  const s = await scenario();
+  const saved = await http(`/employees/${s.person.id}/professional-profile`, {
+    catalogRoleSlug: "engineering-backend-architect",
+    promptMarkdown: "# Indeterminate turn reconciliation regression",
+  });
+  expect(saved.status).toBe(200);
+  const a = await reviewed(s.taskId);
+  const started = await confirm(a.id, a.revision, { acknowledgeUsage: true }, launcher("real").deps);
+  const runId = started.attempt.runId!;
+  await waitFor(() => store.runs.get(runId)?.status, (st) => st === "succeeded", "initial professional run succeeded");
+  expect(reconcile(a.id).outcome).toBe("terminal");
+
+  // Simulate a follow-up turn whose preparation committed before a crash (SIGKILL
+  // before deliverProfessionalTurn cleared employee_executions.result), followed
+  // by startup turn recovery marking that turn indeterminate.
+  const turnRes = await http(`/employee-execution/runs/${runId}/turn-reviews`, {
+    prompt: "Follow-up prompt whose delivery became unknown",
+    idempotencyKey: "reconcile-indeterminate-turn",
+  });
+  expect(turnRes.status).toBe(200);
+  const turn = turnRes.body.turn;
+  const { ProfessionalTurnCore } = await import("./professional-turn-core.ts");
+  const turns = new ProfessionalTurnCore(store.db);
+  turns.claim(turn.id, turn.revision, turn.idempotency_key, () => JSON.parse(turn.facts_json));
+  turns.transition(turn.id, "claimed", "prepared");
+  expect(turns.recover()).toBeGreaterThanOrEqual(1);
+  expect(turns.get(turn.id).status).toBe("indeterminate");
+  expect(reconcile(a.id).outcome).toBe("indeterminate");
+});
+
 test("follow-up runs never inherit attribution even when the employee is reassigned", async () => {
   const s = await lostClaim();
   const first = recorded(s, "succeeded");

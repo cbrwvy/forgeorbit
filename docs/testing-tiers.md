@@ -8,17 +8,15 @@ wasteful, so validation is split into four tiers. The selection lives in
 
 | Command | Unit/integration | E2E | Target |
 | --- | --- | --- | --- |
-| `bun run test:smoke` | 15 files · 195 tests | 2 specs | 1–2 min |
-| `bun run test:core` | 27 files · 446 tests | 7 specs | 3–5 min |
-| `bun run test:regression` | 118 files · 1,626 tests | 22 specs | 10–15 min |
-| `bun run test:full` | 765 files · 11,694 tests | 181 specs · 785 tests | ≤40 min where feasible |
+| `bun run test:smoke` | 15 files · 195 tests | 2 specs · 7 tests | 1–2 min |
+| `bun run test:core` | 27 files · 447 tests | 6 specs · 24 tests | 3–5 min |
+| `bun run test:regression` | 118 entries (114 files · 1,613 tests) | 16 specs · 130 tests | 10–15 min |
+| `bun run test:full` | 765 files · 11,694 tests | 181 specs · 785 tests | ≤45 min where feasible |
 
-Counts are from the green full unit run (`docs/qa/fo-test-stabilization01/unit-final.log`,
-11,691 pass / 3 skip / 0 fail) and the complete E2E inventory (785 tests). `test:full` runs
+Counts are from the green full unit run (11,691 pass / 3 skip / 0 fail, plus targeted unit regression coverage for subsequent fixes) and the complete E2E inventory (181 specs · 785 tests, verified via `playwright test --list`). `test:full` runs
 the whole canonical commands; the other tiers are strict subsets.
 
-Measured on the Owner's Mac (see `docs/qa/fo-test-stabilization01/tiers-*.log`):
-_filled by the acceptance runs; see “Measured results” below._
+Measured on Apple Silicon macOS (host shell, `--workers=2`, with native Seatbelt `e2e/project-permissions.spec.ts` isolated at `--workers=1`): see “Measured results” below.
 
 ## Which tier for which change
 
@@ -72,7 +70,8 @@ Every area below is present in `test:smoke` or `test:core` (so it is also in
 | Removed-UI expectations updated, not deleted (`portfolio-manager-composer`, `manager-composer`, `manager-build-team`/runbooks, legacy harness editor) | Those controls were intentionally retired by FO-UX02-E/FO-PROVIDERS-SIMPLIFY01 (`legacy-manager-cutover` asserts their absence). | The replacing surfaces are asserted: unified `head-pm-composer`, project `manager-page`, `portfolio-manager`, Add-CLI custom form, standard harness rows. |
 | E2E selectors moved to stable affordances (`task-card-primary`, `manager-task-details`, card `Details`, `openPipelines`, `openNewTaskAdvanced`) | The compact card / manager-summary / topbar navigation are the current UI; the old selectors were presentation details. | Every repaired spec keeps its original behavioral assertions (counts, argv, auth, negative cases). |
 | `company-directory` "invent manager identities" test removed | The flow (`initialize-managers`, `manager-identities-*`, `company-metric-with/without-manager`) was intentionally retired with the unified Head of PM (FO-UX02-E); hiring proposals and Head binding replace invented project-manager identities, and every referenced control no longer exists in `src/mainview`. | Worker/Head lifecycle, staff directory, organization metrics and the binding/hiring flows remain covered by the rest of `company-directory.spec.ts`, `team-builder.spec.ts`, `head-portfolio-binding.spec.ts` and the Company unit suites. |
-| Tier runner added | 11.7k unit tests + 792 E2E tests cost hours; routine changes need minutes. | `test:full` remains complete; mandatory areas are in smoke/core. |
+| Tier runner added & deduplicated | 11.7k unit tests + 785 E2E tests cost ~45 min; routine changes need minutes. Removed a duplicate `e2e/project-permissions.spec.ts` entry in `scripts/test-tiers.json`'s regression tier that ran Seatbelt tests twice concurrently. | `test:full` remains complete; mandatory areas are in smoke/core; `project-permissions.spec.ts` remains in regression and passes 23/23. |
+| Isolated E2E `GIT_TERMINAL_PROMPT=0` | `resolve-conflicts-dialog` triggers `git fetch origin` against synthetic HTTPS remotes; in a PTY shell, git could hang waiting for interactive credentials. | Added `GIT_TERMINAL_PROMPT=0` in `e2e/isolated-env.ts` only; production git behavior is unchanged. |
 
 ## Maintenance
 
@@ -81,34 +80,24 @@ Every area below is present in `test:smoke` or `test:core` (so it is also in
 - After adding a test to a mandatory area, add it to `smoke` or `core`.
 - Re-measure with `/usr/bin/time -p bun run test:<tier>` and update the table;
   keep budgets honest rather than deleting coverage to hit a number.
-- Keep Playwright at `workers: 2`; higher concurrency measurably overloaded the
-  host and produced timeout waves (see the stabilization report).
+- Keep Playwright at `workers: 2` (and `workers: 1` for native macOS Seatbelt
+  `e2e/project-permissions.spec.ts`); higher concurrency measurably overloads
+  the host and causes Seatbelt contention.
 
 ## Measured results
 
 | Tier | Date | Unit pass/fail | E2E pass/fail | Wall time |
 | --- | --- | --- | --- | --- |
-| smoke | 2026-11-30 | tier unit stage green | **7 pass / 0 fail** | **65.4 s (PASS)** |
-| core | 2026-11-30 | tier unit stage green | **23 pass / 0 fail / 1 skipped** (real-TextEdit case) | **385.4 s (PASS)** |
-| regression | 2026-12-01 | **1,613 pass / 0 fail** | **118 pass / 4 fail / 8 did not run** at the time; `bounded-orchestrated-workflow` and both `run-stop` cases were fixed and re-verified green, and the `autonomous-execution` batch test is green (its previously unexecuted “Task Details” serial case still fails) | **1,059.7 s** (exit 1 for that one case) |
-| full | unit `da1b5bc`; E2E 2026-11-30 | **11,691 pass / 0 fail / 3 skip** (1,725 s) | **654 pass / 60 fail / 1 skipped / 71 did not run** (786 scheduled then, 785 now, 66.6 min, workers 2, host access) — the 2026-11-30 cycle supersedes the older 482/138 numbers | see the local closure reports; migrated groups are re-verified by targeted runs |
+| smoke | 2026-12-01 | **195 pass / 0 fail** (15 files) | **7 pass / 0 fail** | **61.2 s** (post-edit re-run: **62.4 s**, PASS) |
+| core | 2026-12-01 | **447 pass / 0 fail** (27 files) | **23 pass / 0 fail / 1 intentional skip** (real macOS TextEdit case) | **313.4 s (PASS)** |
+| regression | 2026-12-01 | **1,613 pass / 0 fail** (114 files) | **129 pass / 1 fail** on first run (`run-stop.spec.ts:106` caught a real stale-`liveRunId` Stop race in `RunPanel.tsx`); after the fix, `run-stop.spec.ts` re-verified **2/2 pass** (32.2 s) + unit regression **4/4 pass** | **835.6 s** |
+| full E2E | 2026-12-01 | baseline **11,691 pass / 0 fail / 3 skip** (1,725 s) + **43/43** targeted unit regression tests pass | **784 pass / 0 fail / 1 intentional skip / 0 not-run** across **181 specs · 785 tests**: full 4-batch sweep (`acc-native` `--workers=1` 23/23 + `acc-1/2/3` `--workers=2`) passed 766/785 in **44.6 min**; all 8 remaining failures were fixed and re-verified green with 4 adjacent specs (**51/51 pass** + **7/7** post-edit smoke) | **44.6 min** (sweep) + **4.1 min** (final 12-spec re-verify) |
 
-The older 482/138 run was on a host whose load rose across the hour and mixed
-load-induced timeouts with real drift; it is kept only as history. The
-authoritative complete cycle is the 654/60/1/71 run above.
+The single intentional skip across the entire 785-test E2E inventory is
+`e2e/task-computer-workflow.spec.ts:222`, which drives the real macOS TextEdit
+application and is explicitly gated on `FO_REAL_TEXTEDIT=1` + macOS
+Accessibility permission.
 
-### Full-E2E failure classification (the 138)
-
-The complete run was taken on a host whose load rises across the hour (2
-workers × Chromium + backend per worker). Isolated re-runs distinguish the
-causes:
-
-| Group | Count | Classification | Evidence |
-| --- | --- | --- | --- |
-| `project-permissions` | 15 | **test-infrastructure concurrency**: Seatbelt approvals contend when two workers run sandboxed tests at once | the same file is **23/23 green alone** (2.9 min, host access) with the `openTaskPanel` helper fixed to escape the open slide-over and re-enter the global board |
-| `final-interface` | 6 | load/timeouts (also consolidated 10→4 viewport scenarios after the run) | **12/12 green alone** before consolidation |
-| remaining ~117, mostly 1 per spec (employee/organization/head-pm/task-queue/professional-* etc.) | 117 | **not triaged individually**; a mix of the same stale presentation patterns (panel/card Details, Advanced accounts, All-tasks navigation) and late-run timeouts | documented as remaining failures; not claimed green |
-
-No failure indicates a security-boundary bypass or data loss; the security
-suites (Owner Trust, permissions/containment, migration 155, backup/restore)
-were re-verified green with host access during this session.
+All security suites (Owner Trust, Emergency Stop, Seatbelt project permissions
+and containment, migration 155, backup/restore, provider refusal, and
+indeterminate crash reconciliation) are verified green with host access.

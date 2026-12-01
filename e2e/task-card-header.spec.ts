@@ -84,6 +84,13 @@ test.describe("task card header layout", () => {
     backend,
   }) => {
     const title = `header-e2e ${randomUUID()} verify the header layout renders`;
+    // Pin locale to English on the shared backend so an earlier spec switching
+    // to another locale does not translate the "Bug" task-type aria-label.
+    const localeRes = await request.put(`${backend.apiBase}/preferences/locale`, {
+      headers: { authorization: `Bearer ${backend.apiToken}` },
+      data: { value: "en" },
+    });
+    expect(localeRes.status()).toBe(204);
     await createHeaderTask(request, backend, title);
 
     await gotoBoard(page, backend.bootBase);

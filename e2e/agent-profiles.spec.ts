@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp, openAllTasks, openNewTaskAdvanced } from "./helpers";
+import { gotoApp, gotoBoard, openAllTasks, openNewTaskAdvanced } from "./helpers";
 
 /**
  * E2E coverage for docs/plans/agent-profiles.md — reusable "Agents" launch
@@ -561,7 +561,7 @@ test.describe("agent profiles", () => {
 
     // The first user event (the injected preamble) reflects the same edit —
     // checked through the rendered transcript, same as scenario 2.
-    await gotoApp(page, backend.bootBase);
+    await gotoBoard(page, backend.bootBase);
     const panel = await openTask(page, taskBTitle);
     // FO-UX02-D: the transcript section lives behind the header Details toggle.
     if (!(await panel.getByTestId("agent-instructions-block").isVisible().catch(() => false))) {
@@ -579,7 +579,7 @@ test.describe("agent profiles", () => {
     page,
     backend,
   }) => {
-    await gotoApp(page, backend.bootBase);
+    await gotoBoard(page, backend.bootBase);
     const dialog = await openSettingsAgents(page);
     const section = dialog.getByTestId("agent-profiles-section");
     const row = section.locator('[data-testid="agent-profile-row"]').filter({ hasText: PROFILE_NAME });
@@ -651,6 +651,7 @@ test.describe("agent profiles", () => {
 
     // New Task picker no longer lists it.
     const form = newTaskForm(page);
+    await openNewTaskAdvanced(form);
     const picker = form.getByTestId("agent-profile-picker");
     await picker.getByTestId("agent-profile-picker-trigger").click();
     await expect(picker.getByTestId("agent-profile-picker-popover")).toBeVisible();

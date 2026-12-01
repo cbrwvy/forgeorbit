@@ -1,7 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, revealRunDetails } from "./helpers";
 
 /** FO-UX02-E: the "Estimate" action lives in the compact card's Details
  *  disclosure. Open the backlog card's own details, then click its button. */
@@ -31,6 +31,15 @@ test("Owner estimates a Backlog task, compares a resource, and approves no execu
   const task = await created.json() as { id: string; column?: string; runId?: string | null };
   expect(task.runId ?? null).toBeNull();
 
+  const createdReady = await request.post(`${backend.apiBase}/tasks`, {
+    headers,
+    data: {
+      title: "Router ready fixture", prompt: "Compare only. Do not launch.", workdir, isolation: "none",
+      column: "ready", agent: "codex", model: "gpt-6.1-sol", mode: "auto",
+    },
+  });
+  expect(createdReady.ok(), await createdReady.text()).toBeTruthy();
+
   await gotoApp(page, backend.bootBase);
   await page.locator(`[data-testid="project-nav-item"][data-path="${workdir}"]`).click();
   await page.getByTestId("project-page-board").click();
@@ -50,7 +59,9 @@ test("Owner estimates a Backlog task, compares a resource, and approves no execu
     await expect(alternative.getByRole("button", { name: "Apply approved selection" })).toBeVisible();
   }
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByRole("button", { name: "Router backlog fixture", exact: true }).click();
+  // FO-UX02: ResourceRecommendation lives in the technical area of Ready tasks.
+  await page.getByRole("button", { name: "Router ready fixture", exact: true }).click();
+  await revealRunDetails(page.locator("aside").last());
   const recommendation = page.getByTestId("ai-resource-recommendation");
   await recommendation.locator("> summary").click();
   await expect(page.getByTestId("router-preview-banner")).toContainText("no agents started");
@@ -65,8 +76,15 @@ test("Owner estimates a Backlog task, compares a resource, and approves no execu
   await expect(dialogRu.getByRole("heading", { name: "Settings" })).toBeVisible();
   await dialogRu.locator("#interface-language").selectOption("ru");
   await page.keyboard.press("Escape");
-  await expect(page.getByTestId("task-estimate")).toHaveText("Оценить");
-  await page.getByRole("button", { name: "Router backlog fixture", exact: true }).click();
+  // Open the backlog card's Details disclosure to verify the localized Estimate button.
+  const backlogCard = page.locator('[data-testid="task-card"]').filter({ hasText: "Router backlog fixture" }).first();
+  const backlogDetails = backlogCard.locator("details").first();
+  if (!(await backlogDetails.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await backlogDetails.locator("summary").click();
+  }
+  await expect(backlogCard.getByTestId("task-estimate")).toHaveText("Оценить");
+  await page.getByRole("button", { name: "Router ready fixture", exact: true }).click();
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("ai-resource-recommendation").locator("> summary")).toContainText("Рекомендация ресурса ИИ");
 
   const after = await request.get(`${backend.apiBase}/tasks/${task.id}`, { headers });

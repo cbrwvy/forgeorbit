@@ -196,7 +196,8 @@ test("prepare, edit, approve, follow and accept a supervised run", async ({ page
   await closePanel.click();
   await expect(closePanel).toHaveCount(0);
 
-  // Accept.
+  // Accept (opening the run switched the view behind the panel to the board).
+  await openManager(page, dir);
   await card.getByTestId("execution-accept").click();
   await expect(card).toHaveAttribute("data-phase", "accepted");
   expect((await taskOf(request, backend, taskId)).column).toBe("done");

@@ -150,13 +150,26 @@ async function approvePlan(page: Page, request: APIRequestContext, backend: Core
   return { dir, tasks, byTitle: (title: string) => tasks.find((task) => task.title === title)! };
 }
 
+async function refreshPlan(page: Page) {
+  const refreshed = page.waitForResponse(
+    (res) => res.request().method() === "GET" && /\/project-manager\/plans\/[^/?]+(\?|$)/.test(res.url()) && res.ok(),
+  );
+  await page.getByTestId("task-plan-refresh").click();
+  await refreshed;
+  await expect(page.getByTestId("task-plan-refresh")).toBeEnabled();
+}
+
 test("after A is Done the next task is prepared only with the opt-in, the Owner sees what changed, and only the Owner's confirmation lets Review open", async ({ page, request, freshBackend: backend }) => {
   test.slow();
   const { dir, tasks, byTitle } = await approvePlan(page, request, backend, "Progression Orbit");
   const seen = watch(page);
   await assignWorker(request, backend, dir, tasks.map((task) => task.id));
+  // Admit the approved plan's tasks to Ready so queue progression treats them as runnable.
+  for (const task of tasks) {
+    await api(request, backend, "patch", `/tasks/${task.id}`, { column: "ready" });
+  }
   const model = byTitle("Create the user model");
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
 
   // Queue the one ready task.
   await queue(page).getByTestId("task-queue-candidates").getByTestId("task-queue-add").click();
@@ -170,14 +183,14 @@ test("after A is Done the next task is prepared only with the opt-in, the Owner 
 
   // Run succeeded but not accepted: Review is not Done, dependents stay blocked.
   await api(request, backend, "patch", `/tasks/${model.id}`, { column: "review" });
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
   await expect(progression(page)).toHaveAttribute("data-phase", "waiting-owner");
   await expect(progression(page).getByTestId("task-queue-still-blocked")).toContainText("Implement user login");
   await expect(progression(page).getByTestId("task-queue-candidate")).toHaveCount(0);
 
   // Accepting A as Done changes the plan. Without the opt-in nothing is proposed, but the Owner is told.
   await api(request, backend, "patch", `/tasks/${model.id}`, { column: "done" });
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
   await expect(progression(page)).toHaveAttribute("data-phase", "stale");
   await expect(progression(page).getByTestId("task-queue-candidate")).toHaveCount(0);
   await expect(progression(page).getByTestId("task-queue-became-ready")).toContainText("Implement user login");
@@ -222,8 +235,12 @@ test("a changed assignment is shown as a material change, and a paused queue doe
   test.slow();
   const { dir, tasks, byTitle } = await approvePlan(page, request, backend, "Progression Material");
   await assignWorker(request, backend, dir, tasks.map((task) => task.id));
+  // Admit the approved plan's tasks to Ready so queue progression treats them as runnable.
+  for (const task of tasks) {
+    await api(request, backend, "patch", `/tasks/${task.id}`, { column: "ready" });
+  }
   const model = byTitle("Create the user model");
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
   await queue(page).getByTestId("task-queue-candidates").getByTestId("task-queue-add").click();
   await page.getByTestId("task-queue-save").click();
   await expect(progression(page)).toHaveAttribute("data-phase", "ready-to-review");
@@ -231,7 +248,7 @@ test("a changed assignment is shown as a material change, and a paused queue doe
   // Another worker takes the task: the old review is stale and the change is material.
   const other = await api(request, backend, "post", "/employees", { name: "Replacement Worker", jobTitle: "QA Engineer", projectPath: dir }, 201);
   await api(request, backend, "post", "/task-assignments/reassign", { taskId: model.id, employeeId: other.id, expectedRevision: 1 });
-  await page.getByTestId("task-plan-refresh").click();
+  await refreshPlan(page);
   await expect(page.getByTestId("task-queue-needs-review")).toBeVisible();
   await expect(page.getByTestId("task-queue-review-next")).toBeDisabled();
 

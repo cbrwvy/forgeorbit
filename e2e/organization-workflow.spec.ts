@@ -8,7 +8,7 @@ import path from "node:path";
 import { Database } from "bun:sqlite";
 import { E2E_BASE_URL } from "../playwright.config";
 import { REPO_ROOT, isolatedCoreEnv, seedIsolatedHarnessHomes, writeFxStubBin } from "./isolated-env";
-import { gotoApp, openPortfolio } from "./helpers";
+import { gotoApp, openPortfolio, revealRunDetails } from "./helpers";
 import { clickProjectPage } from "./project-nav";
 
 /** FO-012: one company/project/worker/task/run chain, not independent page fixtures.
@@ -316,6 +316,7 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   await page.setViewportSize({ width: 1440, height: 900 });
   await entry.getByTestId("execution-history-open-task").focus();
   await page.keyboard.press("Enter");
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("runs-list")).toBeVisible();
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
 
@@ -334,12 +335,14 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   await page.getByTestId("employee-open-project").click();
   await page.getByTestId("project-page-board").click();
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("runs-list")).toBeVisible();
   await page.getByRole("button", { name: "Close task details", exact: true }).click();
   await openPortfolio(page);
   await page.getByTestId("portfolio-tab-overview").click();
   await page.getByTestId("portfolio-project-card").getByTestId("portfolio-open-board").click();
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
+  await revealRunDetails(page.locator("aside").last());
   await expect(page.getByTestId("runs-list")).toBeVisible();
   expect(await runs(request, b, task.id)).toEqual(allRuns);
   expect(rows(b, "SELECT id FROM tasks")).toHaveLength(1);

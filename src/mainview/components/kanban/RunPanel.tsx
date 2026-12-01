@@ -3148,11 +3148,24 @@ function RunPanelBody({
     setStopping(true);
     try {
       const activeReview = task.qcState?.activeReviewId;
-      const runId = activeReview
+      let runId = activeReview
         ? (await api.getTaskQc(task.id)).reviews.find((r) => r.id === activeReview)?.reviewRunId
         : liveRunId;
-      if (!runId) return;
-      const result = await api.cancelRun(runId);
+      let result = runId ? await api.cancelRun(runId) : null;
+      // If local UI state had not yet refreshed when a new Reviewer or Developer
+      // run started, fetch the authoritative task/QC state before giving up on Stop.
+      if (!result?.cancelled) {
+        const freshTask = await api.getTask(task.id);
+        const freshReviewId = freshTask.qcState?.activeReviewId;
+        const freshRunId = freshReviewId
+          ? (await api.getTaskQc(task.id)).reviews.find((r) => r.id === freshReviewId)?.reviewRunId ?? freshTask.runId
+          : freshTask.runId;
+        if (freshRunId && freshRunId !== runId) {
+          runId = freshRunId;
+          result = await api.cancelRun(runId);
+        }
+      }
+      if (!result) return;
       // A request is not proof: the toast says what the core observed about the process.
       const outcome = stopToast(result, "running");
       if (outcome.tone === "warning") toast.warning(tr(outcome.key)); else toast(tr(outcome.key));
@@ -7695,7 +7708,7 @@ function TaskDetails({
       <HandsoffTaskPanel key={`handsoff-${task.id}`} task={task} />
       <TaskWorkspacePanel task={task} onChanged={() => setQcEpoch((n) => n + 1)} />
       {task.column !== "done" && !task.qcState?.awaitingOwnerApproval && <ProjectTestPermission key={`project-test-${task.id}`} task={task} />}
-      {(["ready", "running", "blocked"].includes(task.column)) && <EmployeeExecution key={`employee-execution-${task.id}`} task={task} harnesses={harnesses} />}
+      {(["ready", "running", "blocked"].includes(task.column) || (task.column === "review" && !task.qcState?.awaitingOwnerApproval)) && <EmployeeExecution key={`employee-execution-${task.id}`} task={task} harnesses={harnesses} />}
       {task.column !== "done" && !task.qcState?.awaitingOwnerApproval && <LiveExecutionApproval
         provider={task.agent}
         model={task.model}

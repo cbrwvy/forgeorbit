@@ -343,9 +343,10 @@ export async function openNewTaskAdvanced(form: Locator): Promise<void> {
  *  needs this again. */
 export async function revealRunDetails(panel: Locator): Promise<void> {
   const technical = panel.getByTestId("manager-task-technical-details");
-  if (await technical.isVisible().catch(() => false)) return;
   const details = panel.getByTestId("manager-task-details");
-  if (await details.isVisible().catch(() => false)) await details.click();
+  await expect(details).toBeVisible({ timeout: 15_000 });
+  if (await technical.isVisible().catch(() => false)) return;
+  await details.click();
   await expect(technical).toBeVisible();
 }
 
@@ -378,4 +379,64 @@ export async function openTopbarMore(page: Page): Promise<void> {
 export async function openPipelines(page: Page): Promise<void> {
   await openTopbarMore(page);
   await page.getByTestId("pipelines-button").click();
+}
+
+/**
+ * Drives a running gated orchestrated batch to a target status by issuing the
+ * exact per-task Owner phase grants (`developer`, then `reviewer` bound to
+ * `implementationRunId`) that `queueGate` requests. Every grant uses the
+ * documented `/phase-grants` route; nothing is bypassed.
+ */
+export async function driveGatedOrchestratedBatch(
+  request: APIRequestContext,
+  backend: { apiBase: string; apiToken: string },
+  projectPath: string,
+  batchId: string,
+  targetStatuses: readonly string[] = ["completed", "paused", "stopped", "cancelled"],
+  timeoutMs = 120_000,
+): Promise<any> {
+  const headers = { authorization: `Bearer ${backend.apiToken}` };
+  const granted = new Set<string>();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await request.get(
+      `${backend.apiBase}/project-manager/orchestrated-batches/${batchId}?path=${encodeURIComponent(projectPath)}`,
+      { headers },
+    );
+    if (!res.ok()) throw new Error(`GET batch ${batchId}: ${res.status()} ${await res.text()}`);
+    const view = await res.json();
+    if (targetStatuses.includes(view.batch.status)) return view;
+    const gate = view.queueGate;
+    if (view.batch.status === "running" && gate?.mode === "gated") {
+      const phase = gate.nextAuthorizationPhase;
+      const taskId = phase === "reviewer"
+        ? (gate.activeTaskId ?? gate.nextTaskId)
+        : (gate.nextTaskId ?? gate.activeTaskId);
+      if (taskId && (phase === "developer" || phase === "reviewer")) {
+        let implRunId: string | undefined;
+        if (phase === "reviewer") {
+          const runsRes = await request.get(`${backend.apiBase}/tasks/${taskId}/runs`, { headers });
+          if (runsRes.ok()) {
+            const taskRuns = (await runsRes.json()) as Array<{ id: string; status: string; qcReviewId?: string | null }>;
+            implRunId = [...taskRuns].reverse().find((r) => !r.qcReviewId && r.status === "succeeded")?.id;
+          }
+        }
+        if (phase === "developer" || implRunId) {
+          const key = `${taskId}:${phase}:${implRunId ?? ""}`;
+          if (!granted.has(key)) {
+            const grantRes = await request.post(
+              `${backend.apiBase}/project-manager/orchestrated-batches/${batchId}/phase-grants`,
+              {
+                headers,
+                data: { path: projectPath, taskId, phase, ...(implRunId ? { implementationRunId: implRunId } : {}) },
+              },
+            );
+            if (grantRes.ok() || grantRes.status() === 409) granted.add(key);
+          }
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Timed out waiting for batch ${batchId} to reach ${targetStatuses.join("|")}`);
 }

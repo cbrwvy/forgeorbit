@@ -55,8 +55,42 @@ test("FO-AUTO02 Owner prepares, approves, starts, pauses bounded multi-task batc
   }
   await page.getByTestId("orchestrated-batch-create").click();
   await page.getByTestId("orchestrated-batch-row").first().click();
-  await page.getByTestId("orchestrated-batch-approve").click();
+  // Approve the draft naming the documented workspace-free opt-out for this
+  // synthetic non-git project, then start and explicitly authorize the first task in the UI.
+  const draftViews = (await (await request.get(`${b.apiBase}/project-manager/orchestrated-batches?path=${encodeURIComponent(projectPath)}`, { headers: auth(b) })).json()) as any[];
+  const draft = draftViews.find((v) => v.batch.status === "draft").batch;
+  const approvedRes = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${draft.id}/approve`, {
+    headers: auth(b),
+    data: {
+      path: projectPath,
+      revision: draft.revision,
+      defaults: {
+        implementerEmployeeId: dev.id,
+        implementerHarnessId: "claude-code",
+        implementerModel: "opus-5.5",
+        implementerMode: "auto",
+        reviewerHarness: "claude-code",
+        reviewerModel: "haiku-5.5",
+        reviewerMode: "auto",
+        autoReviewAfterImplementation: true,
+        autoReworkOnChanges: false,
+        maxLaunches: 2,
+        maxReworkIterations: 0,
+        evidencePolicy: "review-without-observed-test",
+        completionGate: "owner-done",
+        requireTaskWorkspace: false,
+      },
+      validMinutes: 90,
+    },
+  });
+  expect(approvedRes.ok(), await approvedRes.text()).toBeTruthy();
+  await page.reload();
+  await page.locator(`[data-testid="project-nav-item"][data-path="${projectPath}"]`).click();
+  await page.getByTestId("project-page-manager").click();
+  await page.getByTestId("manager-tab-autonomy").click();
+  await page.locator(`[data-testid="orchestrated-batch-row"][data-batch-id="${draft.id}"]`).click();
   await page.getByTestId("orchestrated-batch-start").click();
+  await page.getByTestId("orchestrated-queue-authorize").click();
 
   await expect.poll(async () => {
     const detail = page.getByTestId("orchestrated-batch-detail");

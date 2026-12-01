@@ -9,7 +9,7 @@ import path from "node:path";
 import { E2E_BASE_URL } from "../playwright.config";
 import { REPO_ROOT, isolatedCoreEnv, seedIsolatedHarnessHomes, writeFxStubBin } from "./isolated-env";
 import { writeCodexProfileFixture, writeSyntheticCodexProfile } from "./codex-profile-fixture";
-import { gotoApp } from "./helpers";
+import { driveGatedOrchestratedBatch, gotoApp } from "./helpers";
 
 /** Browser UI acceptance for FO-ROUTING03. API calls only seed fixtures and read results. */
 interface Backend {
@@ -135,6 +135,11 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
   await page.reload();
   await page.locator(`[data-testid="project-nav-item"][data-path="${projectDir}"]`).click();
   await page.getByTestId("project-page-manager").click();
+  const legacySettings = page.getByTestId("manager-page").locator("details").filter({ hasText: "Legacy manager settings" });
+  await expect(legacySettings).toBeVisible({ timeout: 20_000 });
+  if (!(await legacySettings.evaluate((el) => (el as HTMLDetailsElement).open))) {
+    await legacySettings.locator("summary").click();
+  }
   await page.getByTestId("manager-consent").check();
   await page.getByTestId("manager-tab-autonomy").click();
   for (const task of tasks) await page.getByTestId(`orchestrated-batch-pick-${task.id}`).check();
@@ -207,7 +212,7 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
         maxLaunches: 2,
         maxReworkIterations: 0,
         evidencePolicy: "review-without-observed-test",
-        completionGate: "owner-done",
+        completionGate: "qc-pass",
         requireTaskWorkspace: false,
       },
       perTask: Object.fromEntries(freshTasks.map((task) => [task.id, {
@@ -228,14 +233,8 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
   await page.locator(`[data-testid="orchestrated-batch-row"][data-batch-id="${draft.id}"]`).click();
   await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("approved");
   await page.getByTestId("orchestrated-batch-start").click();
-  for (const task of freshTasks) {
-    const granted = await request.post(`${backend.apiBase}/project-manager/orchestrated-batches/${draft.id}/phase-grants`, {
-      headers: { authorization: `Bearer ${backend.apiToken}` },
-      data: { path: projectDir, taskId: task.id, phase: "developer" },
-    });
-    expect(granted.ok(), await granted.text()).toBeTruthy();
-  }
-  await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("completed", { timeout: 120_000 });
+  await driveGatedOrchestratedBatch(request, backend, projectDir, draft.id, ["completed"], 120_000);
+  await expect(page.getByTestId("orchestrated-batch-status")).toHaveText("completed", { timeout: 30_000 });
   await backend.restart();
   await page.reload();
   await page.locator(`[data-testid="project-nav-item"][data-path="${projectDir}"]`).click();
@@ -244,7 +243,9 @@ test("FO-ROUTING03-ACCEPT01 Owner allocation UI, AUTO02 execution and restart", 
     const runs = await call(request, backend, "get", `/tasks/${task.id}/runs`);
     expect(runs.length).toBeGreaterThan(0);
     await page.getByRole("button", { name: task.title, exact: true }).click();
+    await expect(page.getByTestId("manager-task-summary")).toHaveAttribute("data-stage", "acceptance", { timeout: 20_000 });
     await page.getByTestId("manager-task-primary").click();
+    await expect.poll(async () => (await call(request, backend, "get", `/tasks/${task.id}`)).column).toBe("done");
     await page.getByRole("button", { name: "Close task details", exact: true }).click();
   }
 });
