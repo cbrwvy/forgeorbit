@@ -122,14 +122,14 @@ export function AttentionPage({ tasks, projects, homeDir, onOpenTask, onOpenPort
       <div className="flex flex-col gap-stack px-4 pb-[calc(2rem+var(--shell-dock-clearance))] sm:px-page">
         {actions.total === 0 ? (
           <EmptyState
-            className="surface-solid rounded-xl border"
+            className="ds-panel"
             testId="attention-empty"
             title={<I18nText id="attention.empty" />}
             description={<I18nText id="attention.empty_hint" />}
           />
         ) : null}
         {items.length > 0 && (
-          <ul className="surface-solid overflow-hidden rounded-xl border" aria-label={tr("attention.title")}>
+          <ul className="ds-panel overflow-hidden" aria-label={tr("attention.title")}>
             {items.map((item) => {
               const task = byId.get(item.taskId);
               const project = projects.find((p) => p.path === item.projectPath);
@@ -169,7 +169,7 @@ export function AttentionPage({ tasks, projects, homeDir, onOpenTask, onOpenPort
               <h2 id="attention-approvals-heading" className="text-sm font-semibold">{tr("uxfix.attn.sec_approvals")}</h2>
               <p className="text-[length:var(--text-secondary)] text-muted-foreground">{tr("uxfix.attn.sec_approvals_hint")}</p>
             </div>
-            <ul className="surface-solid overflow-hidden rounded-xl border">
+            <ul className="ds-panel overflow-hidden">
               {approvalRows.map((row) => (
                 <li key={`${row.kind}:${row.id}`} className="flex flex-wrap items-center gap-3 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-row last:border-b-0" data-testid="attention-approval" data-kind={row.kind}>
                   <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-warning/10 px-2 py-0.5 text-xs font-medium ring-1 ring-warning/60">
@@ -202,7 +202,7 @@ export function AttentionPage({ tasks, projects, homeDir, onOpenTask, onOpenPort
               <h2 id="attention-memory-heading" className="text-sm font-semibold">{tr("brain.proposal.needs_you")}</h2>
               <p className="text-[length:var(--text-secondary)] text-muted-foreground">{tr("brain.proposal.needs_you_hint")}</p>
             </div>
-            <ul className="surface-solid overflow-hidden rounded-xl border">
+            <ul className="ds-panel overflow-hidden">
               {memoryRows.map((row) => (
                 <li key={row.id} className="flex flex-wrap items-center gap-3 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-row last:border-b-0" data-testid="attention-memory-proposal" data-kind="memory-proposal" data-scope={row.scopeKind}>
                   <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-info/10 px-2 py-0.5 text-xs font-medium ring-1 ring-info/50">
@@ -233,7 +233,7 @@ export function AttentionPage({ tasks, projects, homeDir, onOpenTask, onOpenPort
         {batchRows.length > 0 && (
           <section aria-labelledby="attention-batches-heading" className="space-y-2" data-testid="attention-batches">
             <h2 id="attention-batches-heading" className="text-sm font-semibold">{tr("uxfix.attn.sec_batches")}</h2>
-            <ul className="surface-solid overflow-hidden rounded-xl border">
+            <ul className="ds-panel overflow-hidden">
               {batchRows.map((row) => (
                 <li key={row.id} className="flex flex-wrap items-center gap-3 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-row last:border-b-0" data-testid="attention-batch" data-status={row.status}>
                   <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-warning/10 px-2 py-0.5 text-xs font-medium ring-1 ring-warning/60">
@@ -263,7 +263,7 @@ export function AttentionPage({ tasks, projects, homeDir, onOpenTask, onOpenPort
           ) : resources.length === 0 ? (
             <p className="text-[length:var(--text-secondary)] text-muted-foreground" data-testid="attention-resources-none">{tr("uxfix.attn.resources_none")}</p>
           ) : (
-            <ul className="surface-solid overflow-hidden rounded-xl border">
+            <ul className="ds-panel overflow-hidden">
               {resources.map((link) => (
                 <li key={link.id} className="flex flex-wrap items-center gap-3 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-row last:border-b-0" data-testid="attention-resource">
                   <Gauge className="size-4 shrink-0 text-muted-foreground" aria-hidden />

@@ -245,6 +245,23 @@ test("full autonomy plans, reviews, reworks, and completes only inside the Owner
   engine.activateAutonomyPolicy(policy.id);
   expect(engine.autonomyStatus().enforcement.fullAutonomyActive).toBe(true);
 
+  // Retire the one-shot fake verdict synchronously on the first QC settlement.
+  // Waiting for the polling loop lets the next Developer attempt capture the
+  // original marker and incorrectly scripts a second CHANGES_REQUESTED.
+  let sawRework = false;
+  // The first dispatch can happen inside preparation. Preserve every committed
+  // Running transition, including overlapping turns shorter than one tick.
+  const runningAtStart: string[][] = [];
+  const unsubscribe = (await import("../orchestrator.ts")).subscribeGlobal(event => {
+    if (event.kind === "column" && event.column === "running") {
+      runningAtStart.push(store.tasks.list().filter(task => task.column === "running").map(task => task.id));
+    }
+    if (event.kind !== "column" || event.column !== "ready" || sawRework) return;
+    const beta = store.tasks.get(event.taskId);
+    if (beta?.title !== "Beta defect" || beta.qcState?.latestVerdict !== "CHANGES_REQUESTED") return;
+    store.tasks.update(beta.id, { prompt: "Fix the beta defect." });
+    sawRework = true;
+  });
   const prepared = await coordinator.prepareAutonomousMission({
     policyId: policy.id,
     title: "Repair the authorized example-infrastructure projects",
@@ -286,20 +303,12 @@ test("full autonomy plans, reviews, reworks, and completes only inside the Owner
   let peakRunning = 0;
   let followUpStartedEarly = false;
   const started = Date.now();
-  let stripped = false;
-  let sawRework = false;
   while (Date.now() - started < 90_000) {
     const running = mission.plan.tasks.filter((task) => store.tasks.get(task.taskId)?.column === "running").length;
     peakRunning = Math.max(peakRunning, running);
     const alpha = store.tasks.get(byTitle.get("Alpha defect")!.taskId);
     const follow = store.tasks.get(byTitle.get("Alpha follow-up")!.taskId);
     if ((follow?.runId || store.runs.listForTask(follow!.id).length > 0) && alpha?.column !== "done") followUpStartedEarly = true;
-    const beta = store.tasks.get(byTitle.get("Beta defect")!.taskId);
-    if (!stripped && beta?.qcState?.latestVerdict === "CHANGES_REQUESTED") {
-      sawRework = true;
-      store.tasks.update(beta.id, { prompt: "Fix the beta defect." });
-      stripped = true;
-    }
     await scheduler.missionScheduler.tickAllRunningMissions();
     await coordinator.finalizeAutonomyTick();
     const current = (await import("../orchestration/mission-store.ts")).missionStore.getMission(mission.id);
@@ -307,6 +316,11 @@ test("full autonomy plans, reviews, reworks, and completes only inside the Owner
     await Bun.sleep(40);
   }
 
+  unsubscribe();
+  const owned = new Set(mission.plan.tasks.map(task => task.taskId));
+  for (const snapshot of runningAtStart) {
+    peakRunning = Math.max(peakRunning, snapshot.filter(id => owned.has(id)).length);
+  }
   const finished = (await import("../orchestration/mission-store.ts")).missionStore.getMission(mission.id)!;
   const columns = finished.plan.tasks.map((task) => ({
     title: task.taskTitle,
@@ -327,6 +341,9 @@ test("full autonomy plans, reviews, reworks, and completes only inside the Owner
   }
   const betaRow = store.tasks.get(byTitle.get("Beta defect")!.taskId)!;
   expect(betaRow.qcState?.reworkCount).toBe(1);
+  expect(store.runs.listForTask(betaRow.id)).toHaveLength(4);
+  expect(store.taskQualityReviews.listForTask(betaRow.id).sort((a, b) => a.round - b.round).map(row => row.verdict))
+    .toEqual(["CHANGES_REQUESTED", "PASS"]);
   expect(store.tasks.get(excluded.task.id)!.column).toBe("ready");
   expect(store.runs.listForTask(excluded.task.id)).toHaveLength(0);
 

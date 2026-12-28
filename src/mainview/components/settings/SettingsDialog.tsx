@@ -972,7 +972,7 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
     <Dialog
       open={open}
       onClose={() => void leaveSubpage(popOrClose, { closing: resolveEscape(viewRef.current) === "close" })}
-      className="flex h-[min(42rem,calc(100dvh-2rem))] max-h-none w-full max-w-4xl flex-col overflow-hidden p-0"
+      className="flex h-[min(42rem,calc(100dvh-2rem))] max-h-[calc(100dvh-2rem)] w-full max-w-4xl flex-col overflow-hidden p-0"
       labelledBy="settings-dialog-title"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-border/60 p-4 pb-3">
@@ -1034,7 +1034,7 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
           })}
         </nav>
 
-        <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 pt-0 [scrollbar-gutter:stable]" data-testid="settings-content">
+        <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-8 pt-0 [scrollbar-gutter:stable]" data-testid="settings-content">
           {SETTINGS_SECTIONS.map((sec) => {
             if (!sectionMounted(sec.id)) return null;
             const shown = sectionShown(sec.id);

@@ -169,23 +169,27 @@ function hasTable(database: Database, name: string): boolean {
  * folder, and an enrollment needs a fresh native Owner proof.
  */
 export function sealOwnerTrustDatabase(database: Database): number {
-  if (hasTable(database, "owner_trust_profile")) {
-    database.run("UPDATE owner_trust_profile SET sealed = 1 WHERE id = 1");
-  }
-  if (!hasTable(database, "owner_trust_enrollments")) return 0;
-  const result = database.run(
-    "UPDATE owner_trust_enrollments SET authority_state = 'restored-inactive' WHERE authority_state = 'active'",
-  );
-  return result.changes;
-}
-
-export function sealRestoredOwnerTrustFile(dbPath: string): void {
-  try {
-    const database = new Database(dbPath);
-    try { sealOwnerTrustDatabase(database); } finally { database.close(); }
-  } catch {
-    // A snapshot without a readable database cannot gain Owner authority.
-  }
+  const changes = [
+    ["owner_trust_profile", "sealed = 1", "sealed IS NOT 1"],
+    ["owner_trust_enrollments", "authority_state = 'restored-inactive'", "authority_state = 'active'"],
+    ["owner_trust_grants", "status = 'revoked'", "status = 'issued'"],
+    ["owner_trust_challenges", "status = 'expired'", "status = 'open'"],
+  ] as const;
+  return database.transaction(() => {
+    let deactivated = 0;
+    for (const [table, assignment, condition] of changes) {
+      if (!hasTable(database, table)) continue;
+      const result = database.run(`UPDATE ${table} SET ${assignment} WHERE ${condition}`);
+      if (table === "owner_trust_enrollments") deactivated = result.changes;
+    }
+    // A trigger can suppress an update without reporting an error.
+    for (const [table, , condition] of changes) {
+      if (hasTable(database, table) && database.query(`SELECT 1 FROM ${table} WHERE ${condition} LIMIT 1`).get()) {
+        throw new Error("Restored Owner authority is still active.");
+      }
+    }
+    return deactivated;
+  }).immediate();
 }
 
 export class OwnerTrustStore {

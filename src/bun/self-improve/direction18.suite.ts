@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedReviewerFinding } from "./qc-fixture.ts";
 
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "fo-d18-"));
 process.env.AGETOR_USAGE_OFFLINE = "1";
@@ -58,16 +59,8 @@ function activatePolicy(env: Env, project: string, mode: "supervised" | "autonom
   env.autonomy.activateAutonomyPolicy(created.id, created.revision);
   return created;
 }
-let qcSeq = 0;
 function seedQc(env: Env, project: string, summary = WEAK, count = 2) {
-  for (let i = 0; i < count; i++) {
-    qcSeq += 1;
-    env.db.db.run(
-      `INSERT INTO task_quality_reviews (id, task_id, project_path, round, status, verdict, summary, reviewer_harness, reviewer_model, saved_task_json, requested_at)
-       VALUES (?, ?, ?, 1, 'completed', 'CHANGES_REQUESTED', ?, 'claude-code', 'haiku-4.5', '{}', ?)`,
-      [`qc-${qcSeq}`, `task-${qcSeq}`, project, summary, Date.now()],
-    );
-  }
+  for (let i = 0; i < count; i++) seedReviewerFinding(env.db.db, project, summary);
 }
 const TEST_SRC = `import { expect, test } from "bun:test";\nimport { add } from "./add.ts";\ntest("add", () => { expect(add(1, 2)).toBe(3); });\n`;
 const frozenTasks = (count = 2) => ["train", "held"].slice(0, count).map((name, i) => ({
@@ -129,7 +122,7 @@ test("1 evidence to proposal: off by default; isolated, synthetic, unverified an
   }
   expect(engine.discoverImprovementCandidates()).toEqual([]);
 
-  seedQc(env, P, WEAK, 1); // the second verified repeat: now it qualifies
+  seedQc(env, P, WEAK, 1); // the second independent reviewer finding qualifies for discovery
   const [candidate] = engine.discoverImprovementCandidates();
   expect(candidate?.status).toBe("observed");
   expect(candidate?.projectPath).toBe(P);

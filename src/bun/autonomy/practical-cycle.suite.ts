@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -442,3 +442,65 @@ afterAll(() => {
   coordinator?.resetAutonomyLoopForTest();
   engine?.setAutonomyClock(() => Date.now());
 });
+
+test("a Seatbelt startup refusal blocks the mission without an observed failure, rework or publication", async () => {
+  if (!store) await load();
+  const projectPath = path.join(isolated, "refusal");
+  fixtureRepo(projectPath);
+  store.projects.upsert(projectPath, "Refusal");
+  const policy = engine.createAutonomyPolicy({
+    mode: "full-autonomy", scopeKind: "project", scopeRef: projectPath, projects: [projectPath],
+    specialistRoles: ["developer", "reviewer", "head"], providers: ["claude-code"], models: ["haiku-4.5"],
+    accounts: [syntheticClaude.accountId], allowUnscopedAccount: false, maxConcurrentWorkers: 1, maxLaunches: 5,
+    maxDurationMs: 60 * 60 * 1000, maxReworkAttempts: 1, permittedActions: ACTIONS,
+    qc: { required: true, requireIndependentReviewer: true, requireObservedTest: true },
+    completion: { autoComplete: true, conditions: ["qc_pass", "observed_test"] },
+    memory: { approval: "propose" }, routerPreset: "balanced",
+    spending: { limitUsd: 25, requireEnforceableCap: false }, expiresAt: Date.now() + 60 * 60 * 1000,
+    authorizedTests: [{ projectPath, command: "bun test ./src/add.test.ts", outputPaths: ["src/add.ts"] }],
+  });
+  engine.activateAutonomyPolicy(policy.id);
+  const host = await import("../environment/process-host.ts");
+  const { missionStore } = await import("../orchestration/mission-store.ts");
+  const { getTaskWorkspace } = await import("../task-workspace.ts");
+  let starts = 0;
+  const stub = spyOn(host, "createBunProcessHost").mockImplementation(() => ({
+    async start(request) {
+      expect(request.executable).toBe("/usr/bin/sandbox-exec");
+      starts++;
+      request.onOutput("stderr", "sandbox-exec: sandbox_apply: Operation not permitted\n");
+      return { ok: true, process: { pid: 0, startedAtMs: Date.now(), processGroup: false,
+        exited: Promise.resolve({ code: 71, signal: null }), signal: () => { throw new Error("No child exists"); } } };
+    },
+  }));
+  try {
+    const { mission } = await coordinator.prepareAutonomousMission({
+      policyId: policy.id, title: "Refused launcher", goal: "Verify isolation handling.",
+      proposals: [{ title: "One task", projectPath, specialistRole: "developer",
+        prompt: `${FAKE_PRACTICAL_IMPL_MARKER}\nFO_PRACTICAL_OUTPUT src/add.ts\nImplement add.` }],
+    });
+    const id = mission.plan.tasks[0]!.taskId;
+    const until = Date.now() + 20_000;
+    const attempts = () => store.db.query("SELECT status, exit_code, isolation, isolation_reason, evidence_digest FROM practical_test_attempts WHERE task_id = ?").all(id);
+    while (!attempts().length && Date.now() < until) {
+      await scheduler.missionScheduler.tickAllRunningMissions();
+      await Bun.sleep(20);
+    }
+    await scheduler.missionScheduler.tickAllRunningMissions();
+    await coordinator.finalizeAutonomyTick();
+    expect(attempts()).toEqual([{ status: "blocked", exit_code: null, isolation: "blocked", isolation_reason: expect.stringMatching(/sandbox.*did not run/i), evidence_digest: null }]);
+    expect(starts).toBe(1);
+    expect(store.runs.listForTask(id)).toHaveLength(1);
+    expect(store.tasks.get(id)?.column).not.toBe("done");
+    expect(missionStore.getMission(mission.id)!.plan.tasks[0]!.phaseReason).toMatch(/sandbox/i);
+    expect(getTaskWorkspace(id)?.publications).toEqual([]);
+    expect(await Bun.file(path.join(projectPath, "src/add.ts")).exists()).toBe(false);
+    expect(store.db.query("SELECT action FROM autonomy_decisions WHERE task_id=? AND action='request_rework'").all(id)).toEqual([]);
+    expect(store.db.query("SELECT task_id FROM practical_rework_briefs WHERE task_id=?").all(id)).toEqual([]);
+    expect(store.db.query("SELECT source_id FROM improvement_observations WHERE source_id IN (SELECT id FROM practical_test_attempts WHERE task_id=?)").all(id)).toEqual([]);
+    expect(store.db.query("SELECT event_type FROM activity_events WHERE project_path=? AND event_type LIKE 'autonomy.test.%'").all(projectPath)).toEqual([{ event_type: "autonomy.test.blocked" }]);
+  } finally {
+    stub.mockRestore();
+    engine.revokeAutonomyPolicy(policy.id);
+  }
+}, 40_000);

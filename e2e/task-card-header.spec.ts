@@ -146,12 +146,12 @@ test.describe("task card header layout", () => {
       box(icon), box(cardTitle), box(status), box(action), box(badge), box(modelMode),
     ]);
 
-    // Row 1: the type icon sits at the left of the title, on its first line.
-    expect(iconBox.x, "type icon should sit left of the title").toBeLessThan(titleBox.x);
-    expect(Math.abs(iconBox.y - titleBox.y), "icon and title share the first line").toBeLessThan(10);
-    // Row 2: status (as words) under the title. Row 3: the next action under the status.
-    expect(statusBox.y, "status should sit below the title").toBeGreaterThan(titleBox.y + titleBox.height - 2);
-    expect(actionBox.y, "the next action should sit below the status").toBeGreaterThan(statusBox.y + statusBox.height - 2);
+    // FO-DESIGN-SYSTEM02: tags (type icon + status) sit above the title, matching
+    // the reference card. The next action stays visible under the title, and
+    // harness/model stay in Details below that action.
+    expect(iconBox.y, "type icon sits in the tag row above the title").toBeLessThan(titleBox.y);
+    expect(statusBox.y, "status sits in the tag row above the title").toBeLessThan(titleBox.y + 4);
+    expect(actionBox.y, "the next action should sit below the title").toBeGreaterThan(titleBox.y + titleBox.height - 2);
     // Row 4: secondary metadata (harness badge, model · mode) comes after the action.
     expect(badgeBox.y, "harness badge is secondary metadata below the action").toBeGreaterThan(actionBox.y);
     expect(modelModeBox.y, "model · mode is secondary metadata below the action").toBeGreaterThan(actionBox.y);

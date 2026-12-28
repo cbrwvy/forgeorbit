@@ -861,7 +861,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: 320, opacity: 0 }}
               transition={{ duration: 0.18, ease: "easeOut" }}
-              className="w-80 max-w-[45%] shrink-0 border-l border-border bg-card"
+              className="mb-[var(--shell-dock-clearance)] w-80 max-w-[45%] shrink-0 overflow-hidden border-l border-border bg-card"
             >
               <StepPanel
                 key={selectedStep.id}

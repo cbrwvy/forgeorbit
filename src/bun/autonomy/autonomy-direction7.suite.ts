@@ -158,6 +158,34 @@ describe("Direction 7: a bound mission is held to its own activation", () => {
     }, 60000);
   }
 
+  test("objective publication rechecks completion authority without repeating its debit", async () => {
+    for (const mode of ["manual", "no-action", "covered"] as const) {
+      const P = project(`objective-${mode}`);
+      const t = await task(P, "Objective completion");
+      const own = makePolicy([P], {
+        specialistRoles: ["developer", "reviewer"],
+        permittedActions: ["plan_task", "launch_task", "run_qc", ...(mode === "no-action" ? [] : ["complete_task"])],
+        completion: { autoComplete: mode !== "manual", conditions: ["qc_pass"] },
+        qc: { required: true },
+      });
+      const m = mission([{ taskId: t, dir: P }], { globalMax: 1, perProjectMax: 1 }, "Objective completion");
+      bind(m.id, own);
+      const check = gate.objectiveCompletionCheck(m, m.plan.tasks[0]!);
+      const debit = () => db.query<{ n: number }, [string]>(
+        "SELECT COUNT(*) AS n FROM autonomy_action_reservations WHERE activation_id = ? AND action = 'complete_task'",
+      ).get(own.activation.id)!.n;
+      expect(check("test")).toBe(mode === "covered");
+      expect(debit()).toBe(0);
+      expect(check("apply")).toBe(mode === "covered");
+      expect(check("apply")).toBe(mode === "covered");
+      expect(check("done")).toBe(mode === "covered");
+      expect(debit()).toBe(mode === "covered" ? 1 : 0);
+      revokeAutonomyPolicy(own.policy.id);
+      expect(check("apply")).toBe(false);
+      expect(check("done")).toBe(false);
+    }
+  });
+
   test("completion and rework are decided by the mission's own activation, not by any active policy", async () => {
     const P = project("exact-complete");
     const t = await task(P, "Complete exact");

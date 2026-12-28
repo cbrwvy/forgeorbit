@@ -57,6 +57,7 @@ import {
 } from "../../shared/handsoff.ts";
 import type { Task } from "../../shared/types.ts";
 import { chooseResource, accountKey, type ChosenResource } from "./resources.ts";
+import { completionBlock, partialPublication, testRequired, type CompletionCandidate } from "./completion.ts";
 import { renderStagedEvidence, stagingFingerprint } from "./evidence.ts";
 import { HandsoffError } from "./errors.ts";
 import { handsoffStore } from "./store.ts";
@@ -408,6 +409,7 @@ async function runTest(run: HandsoffRun, task: Task, policy: HandsoffPolicy): Pr
   const fingerprint = stagingFingerprint(task.id);
   if (!fingerprint) return block(run, "workspace-missing", "The working copy could not be read, so nothing was tested or reviewed.", "open-task");
   if (!policy.runOfflineTests) {
+    if (policy.requireTest) return block(run, "test-blocked", testRequired, "open-task");
     advanceStage(run, "reviewing", { ...run.state, testDone: true, evidenceFingerprint: fingerprint, tests: { state: "skipped", command: null, summary: "Offline tests are not covered by this project's policy." } });
     return "now";
   }
@@ -429,6 +431,7 @@ async function runTest(run: HandsoffRun, task: Task, policy: HandsoffPolicy): Pr
   if (request.status === "completed" || request.status === "failed") {
     const passed = request.status === "completed" && request.exitCode === 0;
     note(run, "test-finished", passed ? "The offline test passed." : `The offline test failed (exit code ${request.exitCode ?? "unknown"}).`, { exitCode: request.exitCode, command: request.command });
+    if (passed) run = save(run, { state: { ...run.state, testAuthorizationId: request.id } });
     return afterTestResult(run, task, policy, { state: passed ? "passed" : "failed", command: request.command, summary }, request.sourceFingerprint);
   }
   const state: HandsoffTestState = request.status === "denied" ? "unavailable" : "unavailable";
@@ -574,8 +577,21 @@ async function afterReview(run: HandsoffRun, task: Task, policy: HandsoffPolicy,
 
 /* -------------------------------------------------------------------------------------- stage: applying */
 
+function completionCandidate(run: HandsoffRun): CompletionCandidate {
+  return {
+    taskId: run.taskId, projectPath: run.projectPath, policy: run.policy,
+    reviewId: run.state.reviewId, requestId: run.state.testAuthorizationId,
+    canComplete: () => {
+      const live = handsoffStore.getRun(run.id);
+      return live?.status === "active" && live.stage === "applying" && live.state.reviewId === run.state.reviewId;
+    },
+  };
+}
+
 async function applyStage(run: HandsoffRun, task: Task, policy: HandsoffPolicy): Promise<Next> {
   const { paths, status } = workspaceChanges(task.id);
+  // On restart the file ledger is authoritative even if the policy has since changed.
+  if (status === "publication-partial") return block(run, "apply-partial", partialPublication, "open-task");
   const qc = tasks.get(task.id)?.qcState;
   if (qc?.latestVerdict !== "PASS") return block(run, "review-blocked", "There is no passing independent review for the current work, so nothing was applied.", "open-task");
   if (paths.length === 0 || status === "published") {
@@ -592,11 +608,19 @@ async function applyStage(run: HandsoffRun, task: Task, policy: HandsoffPolicy):
     const result = resultOf(run, "prepared");
     return finish(run, "ready-to-apply", "The reviewed change is ready in its working copy. The project folder was not changed.", result);
   }
+  const guard = () => completionBlock(completionCandidate(run), "apply");
+  const refusal = guard();
+  if (refusal) return block(run, refusal === testRequired ? "test-blocked" : "apply-conflict", refusal, "open-task");
   try {
-    await publishTaskWorkspace(task.id, { approve: true, paths });
+    await publishTaskWorkspace(task.id, { approve: true, paths }, guard);
   } catch (error) {
     const message = error instanceof TaskWorkspaceError ? error.message : reasonText(error);
-    return block(run, "apply-conflict", `Nothing was overwritten. ${message}`, "retry");
+    if (getTaskWorkspace(task.id)?.status === "publication-partial") {
+      return block(run, "apply-partial", `${partialPublication} ${message}`, "open-task");
+    }
+    const outcome = error instanceof TaskWorkspaceError && error.code === "refused"
+      ? "Nothing was overwritten." : "Publication stopped. Check the recorded file results.";
+    return block(run, "apply-conflict", `${outcome} ${message}`, "retry");
   }
   note(run, "applied", `Applied ${paths.length} file${paths.length === 1 ? "" : "s"} to the project folder.`, { paths });
   return closeWork(run, task, policy, "applied", paths);
@@ -611,6 +635,8 @@ function appliedPathsOf(taskId: string): string[] {
 async function closeWork(run: HandsoffRun, task: Task, policy: HandsoffPolicy, delivery: HandsoffResult["delivery"], applied: string[]): Promise<Next> {
   const result = resultOf(run, delivery, applied);
   if (!policy.autoDone) return finish(run, "awaiting-accept", "The work is finished and checked. Accepting it stays with you.", result);
+  const refusal = completionBlock(completionCandidate(run), "done");
+  if (refusal) return block(run, refusal === testRequired ? "test-blocked" : "done-refused", refusal, "open-task");
   const done = acceptAuthorizedTaskDone(task.id);
   if (!done.ok || done.task.column !== "done") {
     return block(save(run, { result }), "done-refused", `The task could not be marked Done: ${done.ok ? "it did not reach Done" : done.reason}`, "open-task");

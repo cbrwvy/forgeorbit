@@ -197,6 +197,8 @@ export interface PolicyTarget {
 }
 
 export interface PolicyCounters {
+  /** Per-grant ledger. A workspace may also have spent launches outside this project. */
+  usage?: ReadonlyMap<string, { used: number; inFlight: number; activatedAt: number }>;
   launchesUsed: number;
   launchesInFlight: number;
   reworkUsedForTask: number;
@@ -213,6 +215,7 @@ export interface PolicyCounters {
 
 export interface PolicyDecision {
   allow: boolean;
+  reasonCode?: "launch-budget";
   reason: string;
   policyId: string | null;
   revision: number | null;
@@ -539,9 +542,13 @@ export function evaluateApplicablePolicies(
   const providers = intersect(bodies.map((body) => body.providers));
   const models = intersect(bodies.map((body) => body.models));
   const accounts = intersect(bodies.map((body) => body.accounts));
-  const maxConcurrent = Math.min(...bodies.map((body) => body.maxConcurrentWorkers));
-  const maxLaunches = Math.min(...bodies.map((body) => body.maxLaunches));
-  const maxDuration = Math.min(...bodies.map((body) => body.maxDurationMs));
+  const limits = applicable.map(policy => ({
+    body: policy.body,
+    used: counters.launchesUsed,
+    inFlight: counters.launchesInFlight,
+    activatedAt: counters.activatedAt,
+    ...counters.usage?.get(policy.id),
+  }));
   const maxRework = Math.min(...bodies.map((body) => body.maxReworkAttempts));
   const expiresAt = Math.min(...bodies.map((body) => body.expiresAt));
   const autoComplete = bodies.every((body) => body.completion.autoComplete);
@@ -559,7 +566,7 @@ export function evaluateApplicablePolicies(
   if (counters.revoked) return deny("The Owner policy is revoked. Resume requires a new activation.");
   if (counters.paused) return deny("The Owner policy is paused.");
   if (counters.expired || counters.now >= expiresAt) return deny("The Owner policy is expired.");
-  if (counters.now >= counters.activatedAt + maxDuration) return deny("The authorized execution duration is exhausted.");
+  if (limits.some(row => counters.now >= row.activatedAt + row.body.maxDurationMs)) return deny("The authorized execution duration is exhausted.");
   if ((ALWAYS_DENIED_OPERATIONS as readonly string[]).includes(target.action)) {
     return deny(`${target.action} is denied by the autonomy security boundary.`);
   }
@@ -593,10 +600,10 @@ export function evaluateApplicablePolicies(
       bodies.some(body => body.requireVerifiedQuota) && counters.verifiedQuota !== true) {
     return deny("This policy requires fresh, positive, verified quota for the selected account and model.");
   }
-  if ((target.action === "launch_task" || target.action === "run_qc") && counters.launchesUsed >= maxLaunches) {
-    return deny("The launch budget for this policy is exhausted.");
+  if ((target.action === "launch_task" || target.action === "run_qc") && limits.some(row => row.used >= row.body.maxLaunches)) {
+    return { ...deny("The launch budget for this policy is exhausted."), reasonCode: "launch-budget" };
   }
-  if (target.action === "launch_task" && counters.launchesInFlight >= maxConcurrent) {
+  if ((target.action === "launch_task" || target.action === "run_qc") && limits.some(row => row.inFlight >= row.body.maxConcurrentWorkers)) {
     return deny("The concurrency limit for this policy is full.");
   }
   if (target.action === "request_rework" && counters.reworkUsedForTask >= maxRework) {

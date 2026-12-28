@@ -12,7 +12,7 @@ import {
   revokeAutonomyPolicy,
   reviseAutonomyPolicy,
 } from "./policy-engine.ts";
-import { clearEmergencyStop, emergencyStopAutonomy, prepareAutonomousMission, runningTasksNotStopped, scheduleAutonomyTick } from "./coordinator.ts";
+import { clearEmergencyStop, emergencyStopAutonomy, MissingMissionDependencyError, prepareAutonomousMission, runningTasksNotStopped, scheduleAutonomyTick } from "./coordinator.ts";
 import { practicalCycleStatus } from "./observed-test.ts";
 
 function errorStatus(error: unknown): number {
@@ -61,6 +61,9 @@ export async function autonomyHttp(req: Request, authorized: boolean): Promise<R
       scheduleAutonomyTick(200);
       return json({ ok: true, ...prepared });
     } catch (error) {
+      if (error instanceof MissingMissionDependencyError) {
+        return json({ error: error.message, code: "missing_mission_dependency", dependency: error.dependency }, error.status);
+      }
       return json({ error: error instanceof Error ? error.message : "Mission was not prepared." }, errorStatus(error));
     }
   }
@@ -79,8 +82,12 @@ export async function autonomyHttp(req: Request, authorized: boolean): Promise<R
       const activation = activateAutonomyPolicy(policyId, body.revision);
       return json({ ok: true, activation });
     }
-    if (action === "pause" && req.method === "POST") return json({ ok: true, activation: pauseAutonomyPolicy(policyId) });
-    if (action === "resume" && req.method === "POST") return json({ ok: true, activation: resumeAutonomyPolicy(policyId) });
+    if ((action === "pause" || action === "resume") && req.method === "POST") {
+      const text = await req.text();
+      const body = (text ? JSON.parse(text) : {}) as { commandId?: string };
+      const apply = action === "pause" ? pauseAutonomyPolicy : resumeAutonomyPolicy;
+      return json({ ok: true, activation: apply(policyId, body.commandId) });
+    }
     if (action === "revoke" && req.method === "POST") return json({ ok: true, activation: revokeAutonomyPolicy(policyId) });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : "Policy action failed." }, errorStatus(error));

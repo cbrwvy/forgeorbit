@@ -49,12 +49,12 @@ export function Field({ label, htmlFor, hint, children }: { label: string; htmlF
 }
 
 export const TEXTAREA_CLASS =
-  "flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+  "flex w-full rounded-2xl border border-input bg-transparent px-3.5 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 export function Metric({ id, label, value, hint }: { id: string; label: string; value: ReactNode; hint?: string }) {
   useUILocale();
   return (
-    <div className="min-w-0 rounded-xl border p-3" data-testid={`company-metric-${id}`}>
+    <div className="ds-panel min-w-0 p-3.5" data-testid={`company-metric-${id}`}>
       <dt className="break-words text-[11px] uppercase leading-tight tracking-wide text-muted-foreground">{label}</dt>
       <dd className="mt-1 text-2xl font-semibold tabular-nums" data-testid={`company-metric-${id}-value`}>{value}</dd>
       {hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{hint}</p>}

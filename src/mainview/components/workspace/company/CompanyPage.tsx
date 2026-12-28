@@ -109,7 +109,7 @@ export function CompanyPage({ onOpenPortfolioManager, focus, onOpenProject, onOp
   const tree = data.tree;
 
   return (
-    <div className="glass-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto" data-testid="company-page">
+    <div className="glass-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pb-[calc(1.25rem+var(--shell-dock-clearance))]" data-testid="company-page">
       <PageHeader
         title={<I18nText id="team.title" />}
         titleTestId="company-title"

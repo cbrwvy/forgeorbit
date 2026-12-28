@@ -221,8 +221,11 @@ test.describe("branch-scoped skills/commands discovery", () => {
     await extSearch.fill("e2e-");
     const extBranchOnlyRow = extPopover.getByTestId("extension-picker-row").filter({ hasText: "e2e-branch-only" });
     await expect(extBranchOnlyRow).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(slashMenu).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(extPopover).toBeHidden();
+    await expect(textarea).toBeFocused();
+    await expect(branchOnlyRow).toBeVisible();
 
     // Clicking the slash-menu row inserts it into the textarea.
     await branchOnlyRow.click();

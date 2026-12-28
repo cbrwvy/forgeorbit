@@ -138,32 +138,35 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
     });
     expect(granted.ok(), await granted.text()).toBeTruthy();
   }
-  // State contract: the implementation settled and produced a result, so the
-  // task is in Review.
-  await expect.poll(async () => {
-    const task = await request.get(`${b.apiBase}/tasks/${taskA.id}`, { headers: auth(b) });
-    return (await task.json()).column as string;
-  }, { timeout: 30_000 }).toBe("review");
-
-  const runsBefore = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
-  const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string; endedAt: number | null }[];
-  const developer = initialRuns.find((run) => run.status === "succeeded" && !run.qcReviewId);
-  expect(developer?.endedAt).toBeTruthy();
-  // Grant the Reviewer phase so the configured failing Reviewer runs and pauses
-  // the batch/workflow, making evidence-refresh eligible on the paused historical batch.
-  const reviewGrant = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}/phase-grants`, {
-    headers: auth(b),
-    data: { path: workdir, taskId: taskA.id, phase: "reviewer", implementationRunId: developer!.id },
-  });
-  expect(reviewGrant.ok(), await reviewGrant.text()).toBeTruthy();
+  // This batch authorizes automatic QC. Review can finish between two HTTP reads.
+  // Verify the committed transition sequence and both run records after settlement.
   await expect.poll(async () => {
     const view = await request.get(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}?path=${encodeURIComponent(workdir)}`, { headers: auth(b) });
     return (await view.json()).batch.status as string;
   }, { timeout: 30_000 }).toBe("paused");
-  // Reconcile the failed reviewer workflow so the historical workflow is no
-  // longer active when evidence refresh inspects the blocked review.
-  const reconciled = await request.post(`${b.apiBase}/tasks/${taskA.id}/qc-recovery/reconcile`, { headers: auth(b), data: {} });
-  expect(reconciled.ok(), await reconciled.text()).toBeTruthy();
+
+  {
+    using db = new Database(path.join(b.dataDir, "agetor.sqlite"), { readonly: true });
+    const phases = db.query<{ destination: string }, [string]>(
+      "SELECT destination FROM usage_task_transitions WHERE task_id = ? ORDER BY id",
+    ).all(taskA.id).map(row => row.destination);
+    expect(phases.slice(-4)).toEqual(["running", "review", "running", "blocked"]);
+  }
+  const runsBefore = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
+  const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string; endedAt: number | null }[];
+  expect(initialRuns).toHaveLength(2);
+  expect(initialRuns.filter((run) => run.status === "succeeded" && !run.qcReviewId)).toHaveLength(1);
+  expect(initialRuns.filter((run) => run.status === "failed" && run.qcReviewId)).toHaveLength(1);
+  const developer = initialRuns.find((run) => run.status === "succeeded" && !run.qcReviewId);
+  expect(developer?.endedAt).toBeTruthy();
+  // A current failed review has already settled. Only interrupted legacy
+  // workflows accept a reconciliation command.
+  const recovery = await request.get(`${b.apiBase}/tasks/${taskA.id}/qc-recovery`, { headers: auth(b) });
+  expect(recovery.ok(), await recovery.text()).toBe(true);
+  expect(await recovery.json()).toMatchObject({
+    reconciliationRequired: false, developerRunId: developer!.id,
+    failedReviewRunId: initialRuns.find(run => run.qcReviewId)!.id,
+  });
   writeFileSync(verdictFile, "PASS\n");
 
   writeFileSync(path.join(workdir, "src/clamp.test.ts"), "test('committed clamp stays out of the review', () => {});\n");
@@ -201,16 +204,10 @@ test("Owner inspects blocked evidence and approves one read-only review", async 
   const cardA = page.getByRole("group", { name: "Task A", exact: true });
   await expect(cardA).toBeVisible();
   await expect(cardA.getByTestId("task-mark-done")).toHaveCount(0);
-  await expect(async () => {
-    await cardA.getByRole("button", { name: "Task A", exact: true }).click({ timeout: 3_000 });
-    // FO-UX02-D: the QC panel lives in the run panel's technical area.
-    const panel = page.locator("aside").last();
-    if (!(await panel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
-      const details = panel.getByTestId("manager-task-details");
-      if (await details.isVisible().catch(() => false)) await details.click();
-    }
-    await expect(page.getByTestId("task-quality-control")).toBeVisible({ timeout: 3_000 });
-  }).toPass({ timeout: 20_000 });
+  await cardA.getByRole("button", { name: "Task A", exact: true }).click();
+  const panel = page.locator("aside").last();
+  await panel.getByTestId("manager-task-details").click();
+  await expect(page.getByTestId("task-quality-control")).toBeVisible();
   await expect(page.getByTestId("task-qc-blocked")).toBeVisible();
   await expect(page.getByTestId("qc-evidence-reason")).toContainText("neither its contents nor test results");
   await expect(page.getByTestId("qc-evidence-source")).toContainText("function shiftChars", { timeout: 20_000 });

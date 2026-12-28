@@ -85,7 +85,7 @@ export function ProjectOverview({ project, stats, tasks = [], homeDir, onOpenBoa
       />
       {scheduledSummary.count > 0 && (
         <div
-          className="surface-solid flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-2.5 text-xs"
+          className="ds-panel flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-xs"
           data-testid="project-scheduled-summary"
         >
           <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
@@ -111,7 +111,7 @@ export function ProjectOverview({ project, stats, tasks = [], homeDir, onOpenBoa
         <p className="text-xs text-muted-foreground" data-testid="project-stat-archived">
           {stats.archived}{" "}<I18nText id="common.archived" />{" "}{stats.archived === 1 ? tr("common.task_is") : tr("common.tasks_are")}{" "}<I18nText id="projects.hidden_from_the_active_board" />{" "}</p>
       )}
-      <section className="surface-solid overflow-hidden rounded-xl border">
+      <section className="ds-panel overflow-hidden">
         <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-2.5">
           <h3 className="text-sm font-medium"><I18nText id="projects.recent_tasks" /></h3>
           <Button type="button" variant="ghost" size="sm" onClick={onOpenBoard} data-testid="project-open-board">
@@ -168,14 +168,14 @@ export function ProjectDirectoryList({ projects, summaries = new Map(), homeDir,
     <>
       {projects.length === 0 ? (
         <EmptyState
-          className="surface-solid rounded-xl border"
+          className="ds-panel"
           title={<I18nText id="m7.empty.projects.title" />}
           description={<I18nText id="m7.empty.projects.description" />}
           testId="projects-empty"
           action={<Button type="button" size="sm" onClick={onAddFolder} data-testid="overview-add-project"><I18nText id="common.add_project" />{" "}</Button>}
         />
       ) : (
-        <ul className="surface-solid overflow-hidden rounded-xl border" data-testid="overview-project-list">
+        <ul className="ds-panel overflow-hidden" data-testid="overview-project-list">
           {projects.map((project) => {
             const label = projectLabel(project);
             const stats = summaries.get(project.path) ?? emptyProjectStats();
@@ -252,7 +252,7 @@ function StatGrid({ stats }: { stats: ProjectStats }) {
   useUILocale();
   return (
     <dl
-      className="surface-solid grid grid-cols-2 overflow-hidden rounded-xl border sm:grid-cols-3 lg:grid-cols-7"
+      className="grid grid-cols-2 gap-3 sm:grid-cols-4"
       data-testid="project-stat-grid"
     >
       <Stat label={tr("common.tasks_b3a60e")} value={stats.total} testId="project-stat-total" />
@@ -271,9 +271,9 @@ function StatGrid({ stats }: { stats: ProjectStats }) {
 function Stat({ label, value, testId }: { label: string; value: number; testId: string }) {
   useUILocale();
   return (
-    <div className="border-b border-r border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-3 py-2.5 last:border-r-0" data-testid={testId}>
+    <div className="ds-panel px-3.5 py-3" data-testid={testId}>
       <dt className="text-[11px] text-muted-foreground">{label}</dt>
-      <dd className="text-lg font-semibold tabular-nums tracking-tight">{value}</dd>
+      <dd className="text-2xl font-semibold tabular-nums tracking-tight">{value}</dd>
     </div>
   );
 }

@@ -41,6 +41,7 @@
  */
 
 import { classifyCursorSandboxProbe, CURSOR_INTERNAL_SANDBOX_BLOCKER } from "../shared/provider-readiness.ts";
+import { VERIFIED_CURSOR_SCRIPT } from "./cursor-bundle-identity.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -56,8 +57,6 @@ const CURSOR_IPC_DIRECTORY_LIMIT = 91;
 // Darwin's sockaddr_un.sun_path[104]. The verified bundled Node binds
 // 104 bytes exactly and returns EINVAL at 105.
 export const CURSOR_SOCKET_PATH_LIMIT = 104;
-// The IPC layout and worker.sock suffix were verified in this exact bundle.
-const VERIFIED_CURSOR_SCRIPT = "943765eeedb4fe5d4ab6d95fc839c3eaf0c070e734577409badb9dea5b0ed293";
 
 /** Harness env keys that would select a different account, credential
  *  store or state location. A harness carrying any of them is refused for

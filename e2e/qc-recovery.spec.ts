@@ -3,6 +3,7 @@
  * Review again, approval, and start go through visible controls.
  * The Reviewer is the in-process fake. This is not a real QC verdict.
  */
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -121,43 +122,35 @@ test("Owner approves one QC-only review of the existing implementation", async (
     expect(granted.ok(), await granted.text()).toBeTruthy();
   }
 
-  // State contract: the implementation settled and produced a result, so the
-  // task is in Review.
-  await expect.poll(async () => {
-    const task = await request.get(`${b.apiBase}/tasks/${taskA.id}`, { headers: auth(b) });
-    return (await task.json()).column as string;
-  }, { timeout: 30_000 }).toBe("review");
-  const runsBefore = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
-  const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string }[];
-  expect(initialRuns.filter((run) => run.status === "succeeded" && !run.qcReviewId)).toHaveLength(1);
-  const developerRunId = initialRuns.find((run) => !run.qcReviewId)!.id;
-
-  // Authorize the Reviewer phase so the configured failing Reviewer runs and
-  // records the failed QC attempt that QC-only recovery will replace.
-  const reviewGrant = await request.post(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}/phase-grants`, {
-    headers: auth(b),
-    data: { path: workdir, taskId: taskA.id, phase: "reviewer", implementationRunId: developerRunId },
-  });
-  expect(reviewGrant.ok(), await reviewGrant.text()).toBeTruthy();
+  // This batch authorizes automatic QC. Review can finish between two HTTP reads.
+  // Verify the committed transition sequence and both run records after settlement.
   await expect.poll(async () => {
     const view = await request.get(`${b.apiBase}/project-manager/orchestrated-batches/${batch.id}?path=${encodeURIComponent(workdir)}`, { headers: auth(b) });
     return (await view.json()).batch.status as string;
   }, { timeout: 30_000 }).toBe("paused");
 
+  {
+    using db = new Database(path.join(b.dataDir, "agetor.sqlite"), { readonly: true });
+    const phases = db.query<{ destination: string }, [string]>(
+      "SELECT destination FROM usage_task_transitions WHERE task_id = ? ORDER BY id",
+    ).all(taskA.id).map(row => row.destination);
+    expect(phases.slice(-4)).toEqual(["running", "review", "running", "blocked"]);
+  }
+  const runsBefore = await request.get(`${b.apiBase}/tasks/${taskA.id}/runs`, { headers: auth(b) });
+  const initialRuns = (await runsBefore.json()) as { id: string; qcReviewId: string | null; status: string }[];
+  expect(initialRuns).toHaveLength(2);
+  expect(initialRuns.filter((run) => run.status === "succeeded" && !run.qcReviewId)).toHaveLength(1);
+  expect(initialRuns.filter((run) => run.status === "failed" && run.qcReviewId)).toHaveLength(1);
+  const developerRunId = initialRuns.find((run) => !run.qcReviewId)!.id;
+
   writeFileSync(verdictFile, "PASS\n");
   await gotoBoard(page, b.bootBase);
   const cardA = page.getByRole("group", { name: "Task A", exact: true });
   await expect(cardA).toBeVisible();
-  await expect(async () => {
-    await cardA.getByRole("button", { name: "Task A", exact: true }).click({ timeout: 3_000 });
-    // FO-UX02-D: the QC panel lives in the run panel's technical area.
-    const panel = page.locator("aside").last();
-    if (!(await panel.getByTestId("task-quality-control").isVisible().catch(() => false))) {
-      const details = panel.getByTestId("manager-task-details");
-      if (await details.isVisible().catch(() => false)) await details.click();
-    }
-    await expect(page.getByTestId("task-quality-control")).toBeVisible({ timeout: 3_000 });
-  }).toPass({ timeout: 20_000 });
+  await cardA.getByRole("button", { name: "Task A", exact: true }).click();
+  const panel = page.locator("aside").last();
+  await panel.getByTestId("manager-task-details").click();
+  await expect(page.getByTestId("task-quality-control")).toBeVisible();
   await expect(page.getByTestId("qc-recovery-failure")).toBeVisible();
   await expect(page.getByTestId("qc-recovery-developer-run")).toContainText(developerRunId);
   await expect(page.getByTestId("qc-recovery-failed-run")).toBeVisible();

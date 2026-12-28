@@ -70,7 +70,7 @@ export function MissionReplanPanel({ mission, onSettled }: { mission: MissionRec
           <Input value={reason} maxLength={500} onChange={event => setReason(event.target.value)} />
         </label>
       </div>
-      {task?.phaseReason && <p role="status">{task.phaseReason}</p>}
+      {task?.phaseReason && <p role="status">{task.phase === "blocked" && task.reviewerRecovery === "manual-review" ? t("missions.review_budget") : task.phaseReason}</p>}
       {task && !options.length && !error && <p>{t("usage.replanNoOptions")}</p>}
       <p className="text-muted-foreground">{t("usage.replanAtomic")}</p>
       <Button size="sm" variant="outline" disabled={busy || !optionId || draft.length >= 12} onClick={() => {

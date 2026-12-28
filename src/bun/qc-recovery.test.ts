@@ -285,11 +285,22 @@ test.serial("legacy failed review can be reconciled and reviewed again without a
   await new Promise((r) => setTimeout(r, 200));
   expect((await fetch(url(`/tasks/${scene.taskA}/runs`), { headers: auth() }).then((r) => r.json()) as unknown[])).toHaveLength(runsBeforeApproval);
 
-  process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS = "800";
+  // Record the committed launch before the fake reviewer can settle. By
+  // the time the HTTP response arrives the original mode may be restored.
+  const { subscribeGlobal } = await import("./orchestrator.ts");
+  const launches = new Map<string, ReturnType<typeof tasks.get>>();
+  const unsubscribe = subscribeGlobal(event => {
+    if (event.kind === "column" && event.column === "running" && event.taskId === scene.taskA && event.runId) {
+      launches.set(event.runId, tasks.get(event.taskId));
+    }
+  });
   try {
     const started = await fetch(url(`/tasks/${scene.taskA}/qc-recovery/${prepared.id}/start`), { method: "POST", headers: auth() });
     expect(started.status, await started.clone().text()).toBe(200);
-    expect(tasks.get(scene.taskA)?.mode).toBe("ask");
+    const { runId } = await started.json() as { runId: string };
+    expect(launches.size).toBe(1);
+    expect(launches.get(runId)).toMatchObject({ runId, column: "running", mode: "ask", agent: profileB.harnessId });
+    expect(runs.get(runId)?.qcReviewId).toBeTruthy();
     const deadline = Date.now() + 20_000;
     let passed = false;
     while (Date.now() < deadline) {
@@ -302,7 +313,7 @@ test.serial("legacy failed review can be reconciled and reviewed again without a
     }
     expect(passed).toBe(true);
   } finally {
-    delete process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS;
+    unsubscribe();
   }
 
   const runsA = await fetch(url(`/tasks/${scene.taskA}/runs`), { headers: auth() }).then((r) => r.json()) as { id: string; status: string; qcReviewId: string | null; agent: string }[];

@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/ui/state";
 import { useLocale } from "@/i18n/react";
 import { t, type TranslationKey } from "@/i18n/core";
 import { api } from "@/lib/api";
+import { localizeQuotaCopy } from "@/lib/quota-copy";
 import { rangeBounds, type RangePreset, type TrendGrain } from "../../../shared/company-analytics.ts";
 import type { AnalyticsFilter } from "../../../shared/usage-analytics.ts";
 import { DataTable, date, duration, Metrics, money, notesClass, number, Picker, QuotaTable, unknown } from "./presentation";
@@ -90,11 +91,11 @@ function UsageResults({ data, view, open, query }: { data: Result; view: typeof 
     </>}
     {view === "quota" && <>
       <p className={notesClass}>{t("usage.perTaskQuotaUnknown")}</p>
-      <p className={notesClass}>{company.quota.note}</p>
+      <p className={notesClass}>{localizeQuotaCopy(company.quota.note)}</p>
       <DataTable headings={[t("usage.account"), t("usage.quota"), t("usage.poolDelta"), t("usage.unattributedQuota"), t("usage.reset"), t("usage.coverage")]}
         rows={company.quota.pools.map(pool => ({ id: pool.quotaId, cells: [
           pool.accountLabel, `${pool.scope} · ${pool.window} · ${pool.unit}`, number(pool.poolDelta), number(pool.unattributed), number(pool.resets),
-          `${pool.synthetic ? t("usage.synthetic") : pool.ownerReported ? t("usage.ownerReported") : pool.verification} · ${pool.statement}`,
+          `${pool.synthetic ? t("usage.synthetic") : pool.ownerReported ? t("usage.ownerReported") : pool.verification} · ${localizeQuotaCopy(pool.statement)}`,
         ] }))} />
     </>}
     {view === "performance" && <>

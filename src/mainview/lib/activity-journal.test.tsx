@@ -33,6 +33,20 @@ test("merges duplicates and same-timestamp pages in canonical order without losi
 test("strict project scope discards foreign and unscoped records even across merged pages", () => {
   expect(mergeActivity([event(1)], [event(2, { projectPath: "/other" }), event(3, { projectPath: null })], "/fixture/p")).toHaveLength(1);
 });
+test("022 a reused path cannot capture the old project's history or label", () => {
+  const moved = event(1, { currentProjectPath: "/fixture/moved" });
+  const removed = event(2, { currentProjectPath: null });
+  const recent = event(3);
+  expect(mergeActivity([moved], [removed, recent], "/fixture/p")).toEqual([recent]);
+  expect(mergeActivity([], [moved, removed, recent], "/fixture/moved")).toEqual([moved]);
+  const team = { projectManager: null, pathMissing: false, employees: [] };
+  const html = renderToStaticMarkup(<LocaleProvider><ActivityRow event={moved} employees={[]} projects={[
+    { ...team, projectPath: "/fixture/p", projectName: "Unrelated" },
+    { ...team, projectPath: "/fixture/moved", projectName: "Original" },
+  ]} onOpenEmployee={() => {}} onOpenProject={() => {}} onOpenTask={() => {}} /></LocaleProvider>);
+  expect(html).toContain("Original");
+  expect(html).not.toContain("Unrelated");
+});
 test("date grouping preserves sequence under a backwards clock and equal timestamps", () => {
   const rows = [event(4, {createdAt:new Date(2026,9,27,12).getTime()}),event(3,{createdAt:new Date(2026,9,26,12).getTime()}),event(2,{createdAt:new Date(2026,9,26,12).getTime()}),event(1,{createdAt:new Date(2026,9,27,12).getTime()})];
   expect(groupActivity(rows).map(g => g.events.length)).toEqual([1,2,1]);

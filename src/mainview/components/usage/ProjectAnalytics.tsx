@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useLocale } from "@/i18n/react";
 import { t, type TranslationKey } from "@/i18n/core";
 import { api } from "@/lib/api";
+import { localizeQuotaCopy } from "@/lib/quota-copy";
 import { columnLabel } from "@/lib/status-presenters";
 import {
   forecastSelectionForProject,
@@ -155,7 +156,7 @@ export function ProjectAnalytics({
         <section className="space-y-2 rounded-xl border bg-card p-4" data-testid="project-analytics-quota">
           <h2 className="text-base font-semibold">{t("analytics.project.quota")}</h2>
           <p className={notesClass}>{t("analytics.project.quota_hint")}</p>
-          {usage && <p className={notesClass}>{usage.company.quota.note}</p>}
+          {usage && <p className={notesClass}>{localizeQuotaCopy(usage.company.quota.note)}</p>}
           {usage && usage.company.quota.pools.length === 0 && <p data-testid="project-analytics-no-quota">{t("analytics.project.no_quota")}</p>}
           {usage && usage.company.quota.pools.length > 0 && (
             <div className="overflow-x-auto">
@@ -175,11 +176,14 @@ export function ProjectAnalytics({
                       <td className="px-2 py-2">{number(pool.attributed)}</td>
                       <td className="px-2 py-2">{number(pool.unattributed)}</td>
                       <td className="px-2 py-2">
-                        <div>{pool.ownerReported ? t("usage.ownerReported") : pool.synthetic ? t("usage.synthetic") : pool.verification}</div>
-                        {(pool.ownerReported || pool.provenance === "unknown" || pool.verification === "unknown" || pool.truncated) && (
-                          <div className="text-muted-foreground">{t("analytics.project.old")}</div>
+                        {pool.ownerReported && <div>{t("usage.ownerReported")}</div>}
+                        {pool.synthetic && <div>{t("usage.synthetic")}</div>}
+                        <div>{pool.verification === "verified" ? t("usage.verified") : pool.verification === "unverified" ? t("usage.unverified") : t("usage.unknown")}</div>
+                        {(pool.freshness === "stale" || pool.freshness === "conflict") && (
+                          <div className="text-muted-foreground" data-testid="quota-old">{t("analytics.project.old")}</div>
                         )}
-                        <div className="text-muted-foreground">{pool.statement}</div>
+                        {pool.truncated && <div className="text-muted-foreground">{t("usage.truncated")}</div>}
+                        <div className="text-muted-foreground">{localizeQuotaCopy(pool.statement)}</div>
                       </td>
                     </tr>
                   ))}

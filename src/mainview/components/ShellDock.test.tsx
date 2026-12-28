@@ -12,7 +12,7 @@ test("the dock sits on its own layer and moves left of an open RunPanel", () => 
   expect(closed).toContain("z-dock");
   expect(closed).toContain("right:1rem");
   const open = renderToStaticMarkup(<ShellDock panelOpen><button>orb</button></ShellDock>);
-  expect(open).toContain("calc(var(--run-panel-width, 0px) + 1rem)");
+  expect(open).toContain("calc(var(--run-panel-width, 0px) + 1.75rem)");
 });
 
 test("clearance is reserved and released on the document root", () => {

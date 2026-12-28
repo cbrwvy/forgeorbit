@@ -662,10 +662,10 @@ test.describe("task from a Git issue", () => {
     // Place the caret at the end of the seeded prompt, then type a `/`
     // trigger — SlashAutocomplete only opens for a `/` at line-start or
     // after whitespace, hence the leading `\n`.
+    const seed = await promptTextarea.inputValue();
     await promptTextarea.click();
-    await promptTextarea.evaluate((el: HTMLTextAreaElement) => {
-      el.setSelectionRange(el.value.length, el.value.length);
-    });
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ArrowRight");
     await page.keyboard.type("\n/code-");
 
     const slashMenu = issueTaskDialog.getByTestId("slash-autocomplete");
@@ -673,39 +673,20 @@ test.describe("task from a Git issue", () => {
     const codeReviewRow = slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/code-review" });
     await expect(codeReviewRow).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
-    // Click the row directly rather than pressing Enter (which inserts
-    // whichever row is "active" — index 0 by default): claude-code's user-
-    // level discovery reads the REAL machine's `~/.claude/skills`
-    // (commands.ts has no way to fake `os.homedir()`, same limitation
-    // commands.test.ts documents), and a real installed skill can
-    // legitimately mention "code-review" in its own description (e.g. a
-    // parenthetical "(code-review)") and so also match the `code-` query —
-    // sorting ahead of `/code-review` alphabetically would make Enter
-    // non-deterministic across machines. Clicking the exact row keeps this
-    // assertion about the autocomplete's matching/inserting behavior
-    // regardless of what else is installed locally.
+    // Other skills can match the same description. Pick the exact command.
     await codeReviewRow.click();
-    await expect(async () => {
-      expect(await promptTextarea.inputValue()).toContain("/code-review ");
-    }).toPass({ timeout: CONVERGE_TIMEOUT });
+    await expect(promptTextarea).toHaveValue(`${seed}\n/code-review `);
 
-    // Reopen the menu, then Escape it — regression guard for the
-    // dialog.tsx `data-popover-open` fix: Escape must close the popover,
-    // not the dialog underneath it. Trailing filler text (typed first, then
-    // the caret is moved back before it) is deliberate: SlashAutocomplete's
-    // own Escape handler exits the query slice by moving the caret to
-    // `el.value.length` (the document's absolute end) — a no-op when the
-    // `/query` is already sitting at that exact position, which it would be
-    // if we typed it with nothing after it. With real trailing content, the
-    // same handler genuinely exits the slice, so this exercises the popover
-    // actually closing (not just the dialog surviving the keypress).
+    // Escape dismisses just the current slice, preserving the dialog and caret.
     await page.keyboard.type(" x");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.type("/co");
     await expect(slashMenu).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(promptTextarea).toHaveValue(`${seed}\n/code-review /co x`);
     await page.keyboard.press("Escape");
     await expect(slashMenu).toBeHidden({ timeout: CONVERGE_TIMEOUT });
+    expect(await promptTextarea.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(`${seed}\n/code-review /co`.length);
     await expect(issueTaskDialog).toBeVisible();
 
     // Extension picker: a project skill inserts as `/name`.
@@ -897,3 +878,123 @@ test.describe("task from a Git issue", () => {
     createdTaskIds.splice(createdTaskIds.indexOf(task.id), 1);
   });
 });
+
+test("slash insertion cannot reset a newer caret on the next animation frame", async ({ page, backend }) => {
+  await gotoApp(page, backend.bootBase);
+  const dialog = await openIssueTaskDialog(page);
+  const input = dialog.getByTestId("prompt-textarea");
+  const menu = dialog.getByTestId("slash-autocomplete");
+  await input.fill("");
+  await page.keyboard.type("/e2e-ski");
+  await expect(menu.getByRole("option", { name: /e2e-skill/ })).toBeVisible();
+
+  // Keep the next animation frame pending until after a real caret move.
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("/e2e-skill ");
+  await page.keyboard.type(" x");
+  await page.keyboard.press("ArrowLeft");
+  const caret = () => input.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]);
+  const position = "/e2e-skill  ".length;
+  expect(await caret()).toEqual([position, position]);
+  await page.clock.runFor(32);
+  expect(await caret()).toEqual([position, position]);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("/co");
+  await expect(input).toHaveValue("/e2e-skill /co x");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(dialog).toBeVisible();
+});
+
+for (const language of ["en", "ru"] as const) {
+  test(`slash menu follows focus, keyboard and mouse selection across delayed results (${language})`, async ({ page, backend }) => {
+    await gotoApp(page, backend.bootBase);
+    const dialog = await openIssueTaskDialog(page);
+    if (language === "ru") await page.keyboard.press("Alt+Shift+L");
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    const input = dialog.getByTestId("prompt-textarea");
+    const menu = dialog.getByTestId("slash-autocomplete");
+    const list = menu.getByRole("listbox", {
+      name: language === "en" ? "Command and prompt suggestions" : "Подсказки команд и промптов",
+    });
+
+    // The issue is already selected. Hold the saved-prompt refresh started by focus.
+    const pending = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route("**/saved-prompts", async route => {
+      pending.resolve();
+      await release.promise;
+      await route.fulfill({ json: [
+        { id: "a", name: "code-late-a", content: "first", createdAt: 1, updatedAt: 1 },
+        { id: "b", name: "code-late-b", content: "second", createdAt: 2, updatedAt: 2 },
+      ] });
+    });
+
+    const draft = "before /code- x\n/code-\nplain";
+    const point = async (line: number) => {
+      // Click past the end of a short line to land at its final character.
+      const position = await input.evaluate((el, line) => {
+        const style = getComputedStyle(el);
+        return { x: el.clientWidth / 2, y: parseFloat(style.paddingTop) + (line + 0.5) * parseFloat(style.lineHeight) };
+      }, line);
+      await input.click({ position });
+    };
+    try {
+      await input.click();
+      await pending.promise;
+      await input.fill(draft);
+      await point(1);
+      await expect(list).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeHidden();
+      const refreshed = page.waitForResponse(response => response.url().endsWith("/saved-prompts"));
+      release.resolve();
+      await (await refreshed).finished();
+      await expect(menu).toBeHidden();
+      await expect(input).toBeFocused();
+      await point(2);
+      await expect(menu).toBeHidden();
+      await point(1);
+      await expect(list.getByText("code-late-a", { exact: true })).toBeVisible();
+      await page.keyboard.press("Shift+ArrowLeft");
+      await expect(menu).toBeHidden();
+      await page.keyboard.press("ArrowRight");
+      await expect(list).toBeVisible();
+      await dialog.getByTestId("task-type-picker").getByRole("button").first().click();
+      await expect(input).not.toBeFocused();
+      await expect(menu).toBeHidden();
+      await point(0);
+      await expect(menu).toBeHidden();
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      await expect(list).toBeVisible();
+      await page.keyboard.press("ArrowRight");
+      await expect(menu).toBeHidden();
+      await page.keyboard.press("ArrowLeft");
+      await expect(list).toBeVisible();
+      await expect(input).toHaveValue(draft);
+      await list.getByRole("option", { name: /code-review/ }).click();
+      await page.keyboard.type("arg");
+      await expect(input).toHaveValue("before /code-review arg x\n/code-\nplain");
+
+      await input.fill("path/code-late-");
+      await page.keyboard.press("ArrowLeft");
+      await expect(menu).toBeHidden();
+      await input.fill("/code-late-");
+      await expect(list.getByRole("option")).toHaveCount(2);
+      await page.keyboard.press("ArrowDown");
+      await expect(list.getByRole("option", { selected: true })).toContainText("code-late-b");
+      await page.keyboard.press("Tab");
+      await expect(input).toHaveValue("second ");
+      await expect(input).toBeFocused();
+      await expect(menu).toBeHidden();
+    } finally {
+      release.resolve();
+      if (language === "ru") await page.keyboard.press("Alt+Shift+L");
+    }
+  });
+}

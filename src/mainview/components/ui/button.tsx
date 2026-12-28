@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 // accent text colour is left alone: it matches the foreground, and pinning
 // it would fight a caller's own text colour.)
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 max-w-full min-w-0 whitespace-normal break-words rounded-md text-sm font-medium ring-offset-background transition-[background-color,border-color,color,box-shadow,opacity] duration-fast ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0",
+  "inline-flex items-center justify-center gap-2 max-w-full min-w-0 whitespace-normal break-words rounded-full text-sm font-medium ring-offset-background transition-[background-color,border-color,color,box-shadow,opacity,transform] duration-fast ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 active:translate-y-px motion-reduce:active:translate-y-0 [&_svg]:shrink-0",
   {
     // FO-UX-VISUAL01: the primary action is the ForgeOrbit purple fill
     // (--brand-solid); everything else stays neutral so one page carries at
@@ -27,8 +27,8 @@ const buttonVariants = cva(
       },
       size: {
         default: "min-h-control h-auto px-4 py-2",
-        sm: "min-h-control-sm h-auto rounded-md px-3 py-1 text-xs",
-        lg: "min-h-control-lg h-auto rounded-md px-8",
+        sm: "min-h-control-sm h-auto px-3 py-1 text-xs",
+        lg: "min-h-control-lg h-auto px-8",
         icon: "h-control w-control shrink-0",
       },
     },

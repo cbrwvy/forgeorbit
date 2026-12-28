@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { localeStore } from "../i18n/core";
 import { authorizationNeedsAction, authorizationTone, blockerText, canSubmitForWork, eventText, handsoffHeadline, handsoffNeedsYou, renewalReasonsText } from "./handsoff";
 import { policyEnabledFor, runForTask } from "./handsoff-events";
 import { ownerActions } from "./owner-actions";
@@ -11,6 +12,18 @@ const run = (patch: Partial<HandsoffRun>): HandsoffRun => ({
 });
 
 describe("what the Owner reads", () => {
+  test("a partial publication warns about changes already made in both languages", () => {
+    const locale = localeStore.getSnapshot();
+    const partial = { code: "apply-partial", message: "raw" } as const;
+    try {
+      localeStore.reconcile("en");
+      expect(blockerText(partial)).toContain("Some changes were applied");
+      localeStore.reconcile("ru");
+      expect(blockerText(partial)).toContain("Часть изменений уже внесена");
+    } finally {
+      localeStore.reconcile(locale);
+    }
+  });
   test("work in progress, a wait and a stop are never 'needs you'", () => {
     for (const status of ["active", "waiting", "stopped", "done", "ready-to-apply", "awaiting-accept", "failed", "cancelled"] as const) {
       expect(handsoffNeedsYou(run({ status }))).toBe(false);

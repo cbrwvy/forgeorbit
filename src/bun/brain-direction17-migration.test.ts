@@ -13,6 +13,30 @@ const originalColumns = (db: Database, table: string): string[] =>
 const projectRows = (rows: Record<string, unknown>[], cols: string[]) =>
   rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c]])));
 
+test("158 retains a contradictory legacy rejection as historical evidence only", () => {
+  const app = new Database(":memory:");
+  try {
+    const before = migrations.findIndex(m => m.id === "158_brain_decisions");
+    expect(before).toBeGreaterThan(0);
+    migrate(app, migrations.slice(0, before));
+    app.run(`INSERT INTO brain_extraction_candidates (
+      id, status, source_event_kind, source_event_id, source_record_ids_json, scope_kind, scope_id,
+      title, kind, content, confidence, extraction_method, provenance_json, quality_json,
+      related_memory_ids_json, memory_id, decision_reason, created_at, updated_at)
+      VALUES ('candidate', 'approved', 'completed_task', 'event', '[]', 'company', 'company', 'Guide', 'fact',
+      'Original', 0.9, 'heuristic', '{}', '{}', '[]', 'memory', 'Rejected by Owner', 1, 2)`);
+    migrate(app, migrations);
+    expect(migrate(app, migrations)).toEqual([]);
+    expect(app.query("SELECT * FROM brain_extraction_candidates").get()).toMatchObject({
+      status: "approved", memory_id: "memory", content: "Original", decision_reason: null,
+      superseded_decision_reason: "Rejected by Owner",
+    });
+    expect(app.query("SELECT * FROM brain_approval_publications").all()).toEqual([]);
+  } finally {
+    app.close();
+  }
+});
+
 /**
  * Direction 17: a disposable schema-142 profile (core database plus Brain store)
  * upgrades to migration 143 without changing a Brain record. Nothing here is the

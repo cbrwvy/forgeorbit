@@ -638,7 +638,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
                     {tr(`d6.wait.${task.waitingOn}` as TranslationKey)}
                   </p>
                 )}
-                {task.phaseReason && !task.accountLimit && <div className="text-[11px] text-muted-foreground">{task.phaseReason}</div>}
+                {task.phaseReason && !task.accountLimit && <div className="text-[11px] text-muted-foreground">{task.phase === "blocked" && task.reviewerRecovery === "manual-review" ? tr("missions.review_budget") : task.phaseReason}</div>}
                 {task.blockers && task.blockers.length > 0 && (
                   <div className="text-[11px] text-danger font-medium">
                     {tr("mc.blockers", { list: task.blockers.join("; ") })}

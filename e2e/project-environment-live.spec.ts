@@ -160,9 +160,13 @@ test("the environment page starts, restarts, and stops a real loopback service",
 
     const firstPid = ownedPid;
     await page.getByTestId("environment-restart").click();
-    await expect.poll(async () => (await environmentIndex(request, backend, projectDir)).profiles[0]?.status.pid, {
-      timeout: 25_000,
-    }).not.toBe(firstPid);
+    // The intermediate Stopped event also changes the PID (to null). Require
+    // the new process and its health signal before reading the refreshed UI.
+    await expect.poll(async () => {
+      const status = (await environmentIndex(request, backend, projectDir)).profiles[0]?.status;
+      return !!status?.pid && status.pid > 1 && status.pid !== firstPid
+        && status.recordedPhase === "running" && await serviceUp(port);
+    }, { timeout: 25_000 }).toBe(true);
     await expect(page.getByTestId("environment-phase")).toHaveAttribute("data-phase", "running");
     ownedPid = (await environmentIndex(request, backend, projectDir)).profiles[0]?.status.pid ?? null;
     expect(processExists(firstPid)).toBe(false);

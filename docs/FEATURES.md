@@ -200,11 +200,12 @@ A deterministic, explainable routing service:
 - Account/harness/model allowlists, permission limits, spending constraints, concurrency caps, and Owner restrictions.
 - Explicit options, exclusions, provenance, approvals, and unknowns.
 - Read-only preview endpoints; routing never starts a harness or selects the actual execution account.
+- Head execution plans record the reviewed harness, model and mode. The Router evaluates the exact resource when available and marks unmatched proposals as unevaluated. Historical plans with placeholder scores show an unverified warning. The original records are preserved.
 
 ### Limitations
 
 - The Router is **advisory**. A recommendation is not an execution grant; the final launch still passes Owner Trust, policy, account, sandbox, concurrency, and budget checks.
-- There are no built-in model quality tables, prices, or speed claims. Missing evidence stays Unknown and cannot become a zero or a confident winner.
+- Configured model tiers guide cold starts. Measured latency requires at least three qualifying observed durations. Missing evidence stays Unknown.
 - Real login/model/effort/billing verification sources are limited; many real candidates remain conditional.
 - Portfolio previews are calculations; they do not reserve capacity.
 
@@ -223,7 +224,8 @@ A deterministic, explainable routing service:
 ### Limitations
 
 - The embedding model is packaged into the app and increases bundle size.
-- If the model is missing or fails to load, semantic search reports `lexical-fallback` and returns lexical results rather than inventing vectors.
+- If the model cannot load, semantic-only search returns `semantic-unavailable` with no matches. Hybrid search can still match words and reports `lexical`.
+- Approval saves the reviewed document before publishing a memory. Interrupted publications resume on reopen. See [Brain storage and retrieval](architecture/brain-embeddings.md).
 - Retrieval is bounded; source material can be excluded by budget.
 - Knowledge text is data. It cannot grant permissions, alter policies, or override Owner/system rules.
 
@@ -378,7 +380,7 @@ Both are intended to be explicit, scoped, and cancellable.
 
 - Loopback API bound to `127.0.0.1` by default with a per-launch bearer token compared in constant time.
 - Project permissions, access modes, filesystem limits, worktree isolation, and provider-specific sandbox contracts.
-- Secret handling: tokens are not written to public artifacts, logs, or model context; credentials are excluded from backups.
+- Use local provider sign-in for authentication. See [Backup and recovery](#18-backup-and-recovery) for the scope of snapshot exclusions.
 - The headless core can bind a wildcard address only with an explicit environment override and a startup warning; the desktop app always uses loopback.
 
 ### Limitations
@@ -395,9 +397,9 @@ Both are intended to be explicit, scoped, and cancellable.
 **Status: Implemented**
 
 - Portable profile snapshot export with preview, integrity verification, and restore.
-- Project relinking after restore.
+- Relinking moves the registered project, its notes, inheritance, preferences and verified task folders. The Activity Journal retains the original event paths and includes those events when filtering by the new project. Resolve missing task folders or conflicting project registrations before retrying. Review and approve operations again for the new location.
 - SQLite database, migrations, Brain index, knowledge, and application state coverage.
-- Credentials excluded from the backup.
+- Profile-root credential files and provider sessions stay local. Export and import filter saved provider environment overrides. Only standard locale values for `LANG`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `LC_TIME`, `LC_NUMERIC`, and boolean `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` are portable. Check local sign-in and set up any other required variables on the destination.
 - Owner Trust state sealed on restore; restored public keys cannot sign.
 - Rollback guidance for failed upgrades, including the rule that a newer database must not be opened by an older bundle.
 
@@ -406,6 +408,8 @@ Both are intended to be explicit, scoped, and cancellable.
 - A restore is not a merge; it replaces profile state in the destination.
 - Private keys are not in the snapshot because they were never in SQLite.
 - External provider state (quotas, remote repositories, subscriptions) is not backed up.
+- Snapshots are unencrypted. Earlier exports can contain saved provider environment values, including credentials. Keep them private. Arbitrary notes, task text, files and custom CLI arguments are outside the environment filter.
+- If an earlier import fails the database digest check, leave it inactive. In Backup and recovery, verify the original trusted snapshot again, preview it and import it into a new managed folder. Inspect the replacement before preparing activation. Never change the existing copy or its integrity records to make it pass.
 - Always close ForgeOrbit and verify all owned processes have exited before copying a profile.
 
 ---

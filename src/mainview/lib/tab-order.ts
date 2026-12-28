@@ -15,13 +15,24 @@ export const FOCUSABLE_SELECTOR = [
   "details > summary:first-of-type",
 ].join(",");
 
+/** A collapsed disclosure can still report layout boxes for controls it
+ * refuses to focus. Only its first summary remains interactive. */
+function insideClosedDetails(el: HTMLElement): boolean {
+  for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+    if (parent instanceof HTMLDetailsElement && !parent.open
+      && !parent.querySelector(":scope > summary:first-of-type")?.contains(el)) return true;
+  }
+  return false;
+}
+
 /** A form control disabled by an ancestor `<fieldset disabled>` carries no
  *  `disabled` attribute of its own, so the selector alone would trap focus
  *  onto it. `:disabled` is the browser's own answer, and it already exempts
  *  controls in the fieldset's first `<legend>`. */
 export function tabbables(root: ParentNode): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) =>
-    !el.matches(":disabled") && el.tabIndex >= 0 && el.getClientRects().length > 0
+    !el.matches(":disabled") && el.tabIndex >= 0 && !el.closest("[inert]") && !insideClosedDetails(el)
+    && el.getClientRects().length > 0
     && getComputedStyle(el).visibility !== "hidden",
   );
 }

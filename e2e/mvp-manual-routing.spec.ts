@@ -31,7 +31,16 @@ async function until<T>(read: () => Promise<T>, ready: (value: T) => boolean, ti
 async function boardColumn(page: Page, title: string): Promise<string> {
   const card = page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
   await expect(card).toBeVisible();
-  return (await card.locator("xpath=ancestor::div[contains(@class,'glass-column')][1]").locator("h2").innerText()).trim().toLowerCase();
+  const column = card.locator("xpath=ancestor::div[contains(@class,'glass-column')][1]");
+  const heading = column.getByRole("heading", { level: 2 });
+  const label = heading.locator("span[title]");
+  await expect(label).toBeVisible();
+  const text = (await label.innerText()).trim();
+  await expect(heading).toHaveAccessibleName(text);
+  const counter = heading.locator("span").last();
+  await expect(counter).toBeVisible();
+  await expect(counter).toHaveText(String(await column.getByTestId("task-card").count()));
+  return text.toLowerCase();
 }
 
 /**
@@ -41,7 +50,7 @@ async function boardColumn(page: Page, title: string): Promise<string> {
  */
 async function revealTechnical(page: Page) {
   const details = page.getByTestId("manager-task-details");
-  if (!(await details.isVisible().catch(() => false))) return;
+  await expect(details).toBeVisible();
   if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
   await expect(details).toHaveAttribute("aria-expanded", "true");
 }

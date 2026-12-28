@@ -72,7 +72,7 @@ function StepNodeImpl({ data, selected }: NodeProps<StepFlowNodeType>) {
       data-visual={visual}
       data-attention={attention?.kind}
       className={cn(
-        "relative w-[240px] rounded-lg border bg-card p-3 text-card-foreground shadow-sm transition-colors",
+        "ds-card relative w-[240px] rounded-2xl border border-border/50 bg-card p-3 text-card-foreground transition-shadow",
         // Attention wins over the lifecycle look — a step asking mid-turn
         // is still `active`, but reads amber like the board card, not blue.
         attention ? cn("border-warning", AWAITING_RING_CLASS) : VISUAL_CLASSES[visual],

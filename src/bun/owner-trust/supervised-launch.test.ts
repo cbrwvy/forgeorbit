@@ -265,10 +265,41 @@ async function waitForRunEnd(runId: string): Promise<void> {
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline) {
     const run = dbMod.runs.get(runId);
-    if (run && run.status !== "running" && run.endedAt != null) return;
+    // The exit record is written before the async Reviewer settlement callback.
+    if (run && run.status !== "running" && run.endedAt != null &&
+      (!run.qcReviewId || dbMod.taskQualityReviews.get(run.qcReviewId)?.status === "complete")) return;
     await Bun.sleep(25);
   }
   throw new Error(`Run ${runId} did not finish within timeout`);
+}
+
+function holdApprovalDialog(operations: OwnerOperation[]) {
+  const opened = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const expectedEnrollment = enrollmentId;
+  gateMod.setOwnerTrustLaunchGateForTest({
+    trust,
+    nativeApprove: async ({ operation, nonce, enrollmentId: challengeEnrollment }) => {
+      if (challengeEnrollment !== expectedEnrollment) throw new Error("Unexpected Owner enrollment");
+      operations.push(operation);
+      opened.resolve();
+      await released.promise;
+      const payload = serviceMod.buildProofPayload(operation, {
+        nonce,
+        enrollmentId: challengeEnrollment,
+        applicationIdentity: PRODUCTION_BUNDLE_ID,
+        issuedAt: Date.now(),
+      });
+      return { decision: "signed", payload, signature: signer.sign(payload) };
+    },
+  });
+  return {
+    waitForOpen: (start: Promise<unknown>) => Promise.race([
+      opened.promise,
+      start.then(() => { throw new Error("Start finished without showing the approval dialog"); }),
+    ]),
+    release: released.resolve,
+  };
 }
 
 beforeAll(async () => {
@@ -592,29 +623,13 @@ test("4. Valid Developer proof reaches exactly one inert spawn, enforces single-
   const { task, attempt } = await prepareDevAttempt(repo);
 
   const seenOperations: OwnerOperation[] = [];
-  let releaseDialog!: () => void;
-  const dialogGate = new Promise<void>((resolve) => { releaseDialog = resolve; });
-
-  gateMod.setOwnerTrustLaunchGateForTest({
-    trust,
-    nativeApprove: async ({ operation, nonce }) => {
-      seenOperations.push(operation);
-      await dialogGate;
-      const payload = serviceMod.buildProofPayload(operation, {
-        nonce,
-        enrollmentId,
-        applicationIdentity: PRODUCTION_BUNDLE_ID,
-        issuedAt: Date.now(),
-      });
-      return { decision: "signed", payload, signature: signer.sign(payload) };
-    },
-  });
+  const dialog = holdApprovalDialog(seenOperations);
 
   // Launch two concurrent Start requests while macOS dialog is open.
   const req1 = employeeRun.startEmployeeExecution(attempt.id, { revision: attempt.revision, confirm: true });
-  await Bun.sleep(30);
+  await dialog.waitForOpen(req1);
   const req2 = employeeRun.startEmployeeExecution(attempt.id, { revision: attempt.revision, confirm: true });
-  releaseDialog();
+  dialog.release();
 
   const [res1, res2] = await Promise.all([req1, req2]);
   const primary = res1.replayed ? res2 : res1;
@@ -650,18 +665,7 @@ test("4. Valid Developer proof reaches exactly one inert spawn, enforces single-
   // Interrupted startup after approval consumption: never automatically replays and refuses second Start.
   clearSpawnRecords();
   const secondTaskSetup = await prepareDevAttempt(repo);
-  gateMod.setOwnerTrustLaunchGateForTest({
-    trust,
-    nativeApprove: async ({ operation, nonce }) => {
-      const payload = serviceMod.buildProofPayload(operation, {
-        nonce,
-        enrollmentId,
-        applicationIdentity: PRODUCTION_BUNDLE_ID,
-        issuedAt: Date.now(),
-      });
-      return { decision: "signed", payload, signature: signer.sign(payload) };
-    },
-  });
+  // The same dialog is already released. Never replace another test's gate after an async wait.
   const interrupted = await employeeRun.startEmployeeExecution(
     secondTaskSetup.attempt.id,
     { revision: secondTaskSetup.attempt.revision, confirm: true },
@@ -670,11 +674,13 @@ test("4. Valid Developer proof reaches exactly one inert spawn, enforces single-
     },
   );
   expect(interrupted.attempt.status).toBe("rejected");
+  expect(seenOperations).toHaveLength(2);
   expect(readSpawnRecords()).toHaveLength(0);
   await expect(employeeRun.startEmployeeExecution(
     secondTaskSetup.attempt.id,
     { revision: secondTaskSetup.attempt.revision, confirm: true },
   )).rejects.toThrow("This review is rejected");
+  expect(seenOperations).toHaveLength(2);
   expect(readSpawnRecords()).toHaveLength(0);
 });
 
@@ -729,29 +735,13 @@ test("5. Independent read-only Reviewer enforces exact read-only operation, bloc
   if (!badContract.ok) expect(badContract.code).toBe("owner-sandbox");
 
   const seenReviewerOps: OwnerOperation[] = [];
-  let releaseReviewerDialog!: () => void;
-  const reviewerDialogGate = new Promise<void>((resolve) => { releaseReviewerDialog = resolve; });
-
-  gateMod.setOwnerTrustLaunchGateForTest({
-    trust,
-    nativeApprove: async ({ operation, nonce, enrollmentId: challEnrollmentId }) => {
-      seenReviewerOps.push(operation);
-      await reviewerDialogGate;
-      const payload = serviceMod.buildProofPayload(operation, {
-        nonce,
-        enrollmentId: challEnrollmentId,
-        applicationIdentity: PRODUCTION_BUNDLE_ID,
-        issuedAt: Date.now(),
-      });
-      return { decision: "signed", payload, signature: signer.sign(payload) };
-    },
-  });
+  const dialog = holdApprovalDialog(seenReviewerOps);
 
   // Concurrent QC review Start calls: second must fail while first awaits native confirmation.
   const firstCall = qc.startQcReview(prepared.review.id);
-  await Bun.sleep(25);
+  await dialog.waitForOpen(firstCall);
   const concurrentSecond = qc.startQcReview(prepared.review.id);
-  releaseReviewerDialog();
+  dialog.release();
 
   await expect(concurrentSecond).rejects.toMatchObject({ code: "already-starting" });
   const started = await firstCall;

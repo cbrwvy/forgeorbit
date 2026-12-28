@@ -1281,10 +1281,17 @@ async function spawnAgentOrFail(
     // runner, the UI's toasts — gets for a spawn that never started; without
     // it a pipeline step whose spawn threw sat `running` forever.
     const wasCurrentRun = tasks.get(taskId)?.runId === runId;
-    runs.update(runId, { status: "failed", endedAt: Date.now(), exitCode: -1 });
-    tasks.update(taskId, { column: "ready", runId: null });
+    // Revocation of a queued submission can reject the spawn itself. A stop
+    // already recorded for that exact run still owns its terminal outcome.
+    const status = pendingCancelRunIds.has(runId) ? "cancelled" : "failed";
+    runs.update(runId, { status, endedAt: Date.now(), exitCode: -1 });
     if (wasCurrentRun) {
-      emitGlobal({ kind: "run-status", taskId, runId, status: "failed", ts: Date.now() });
+      if (status === "cancelled" && runs.get(runId)?.qcReviewId) {
+        await (await import("./task-quality-control-settle.ts")).settleQcReviewRun(runId, status);
+      } else {
+        tasks.update(taskId, { column: "ready", runId: null });
+      }
+      emitGlobal({ kind: "run-status", taskId, runId, status, ts: Date.now() });
     }
     return { agent: null, message };
   }
@@ -2387,7 +2394,11 @@ async function startTaskInner(
           // handler would for a cancelled run (`ready`, this run stays its
           // latest) and say why nothing ran.
           spawnArgs.onChunk("status", "cancelled by user before the agent launched");
-          updateColumn(taskId, runId, "ready");
+          if (options?.qcReviewId) {
+            await (await import("./task-quality-control-settle.ts")).settleQcReviewRun(runId, "cancelled");
+          } else {
+            updateColumn(taskId, runId, "ready");
+          }
         }
         // H1: this run never registers, so no done handler will ever emit
         // its terminal transition — do it here whenever the run is still the

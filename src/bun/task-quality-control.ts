@@ -13,6 +13,7 @@ import { noteOrchestratedLaunchCommitted } from "./pm-orchestrated-workflow.ts";
 import { supplementalCoveringRecordedLaunch, supplementalRecoveryAuthIfNeeded } from "./pm-provider-recovery.ts";
 import { effectiveLaunchesRemaining } from "../shared/pm-provider-recovery.ts";
 import { db } from "./db.ts";
+import { stagingFingerprint } from "./handsoff/evidence.ts";
 import { randomUUID } from "node:crypto";
 import type { Task, AgentProfileSnapshot } from "../shared/types.ts";
 import {
@@ -412,7 +413,9 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
   expectedEvidenceBundle?: ReviewEvidenceBundle | null;
   verify: (committed?: boolean) => string | null;
   onRunRecorded: (runId: string) => void;
-}, ownerOptions?: { ownerProof?: unknown; locale?: "en" | "ru"; recoveryGrantId?: string; handsoffLaunch?: import("./owner-trust/launch-gate.ts").ProjectGrantClaim }): Promise<{ runId: string } | { error: string; code?: string }> {
+}, ownerOptions?: { ownerProof?: unknown; locale?: "en" | "ru"; recoveryGrantId?: string; handsoffLaunch?: import("./owner-trust/launch-gate.ts").ProjectGrantClaim },
+  mission?: { verify: () => string | null; onRunRecorded: (runId: string) => void },
+): Promise<{ runId: string } | { error: string; code?: string }> {
   if (startingQcReviewIds.has(reviewId)) {
     throw new QcError("This QC review is already starting.", 409, "already-starting");
   }
@@ -440,6 +443,9 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
     throw new QcError("Corrupt review record.", 500, "corrupt");
   }
 
+  // Capture the candidate before assembling the review, never from the files at acceptance.
+  const staged = recovery && getTaskWorkspace(review.taskId)?.developerRunId === review.implementationRunId
+    ? stagingFingerprint(review.taskId) : null;
   const prior = taskQualityReviews.listForTask(review.taskId).filter((r) => r.status === "complete" && r.id !== reviewId);
   const rulesSnap = snapshotProjectRules(review.projectPath, projectRules.list(review.projectPath));
   const knowledgeBundle = await loadEffectiveKnowledgeForProject(review.projectPath);
@@ -476,6 +482,8 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
 
   const workflow = orchestratedWorkflowId ? (await import("./pm-orchestrated-workflow.ts")).getWorkflow(orchestratedWorkflowId) : null;
   const verify = (committed = false) => {
+    const missionProblem = mission?.verify();
+    if (missionProblem) return missionProblem;
     if (!orchestratedWorkflowId) return null;
     // Read the durable grant again at each existing runtime gate.
     const row = db.query<{status: string; grant_json: string; data_json: string}, [string]>("SELECT status, grant_json, data_json FROM pm_orchestrated_workflows WHERE id = ?").get(orchestratedWorkflowId);
@@ -622,6 +630,9 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
   });
   tasks.setAgentProfile(review.taskId, null, null);
 
+  if (staged) {
+    db.run("UPDATE task_quality_reviews SET staged_fingerprint = ? WHERE id = ? AND status = 'pending'", [staged, reviewId]);
+  }
   taskQualityReviews.markRunning(reviewId, Date.now());
 
   let started: Awaited<ReturnType<typeof startTask>>;
@@ -632,10 +643,15 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
       ...(ownerLaunchGrantId ? { ownerLaunchGrantId } : {}),
       // An Owner-started review is supervised; one started by an orchestrated workflow is not.
       supervisedRun: !orchestratedWorkflowId,
-      verifyBeforeRun: () => (recovery?.verify ?? verify)(),
+      verifyBeforeRun: () => staged && stagingFingerprint(review.taskId) !== staged
+        ? "The working copy changed while the review was being prepared."
+        : (recovery?.verify ?? verify)(),
       authorizeSubmission: () => (recovery?.verify ?? verify)(true) === null,
       onRunRecorded: (runId) => {
+        // Persist both directions before the first submission await, including a stopped pending spawn.
+        taskQualityReviews.linkReviewRun(reviewId, runId);
         recovery?.onRunRecorded(runId);
+        mission?.onRunRecorded(runId);
         if (orchestratedWorkflowId && workflow) noteOrchestratedLaunchCommitted(workflow, "review", runId);
       },
     });
@@ -647,13 +663,13 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
   }
 
   if ("error" in started) {
+    if (taskQualityReviews.get(reviewId)?.status === "complete") return { error: started.error };
     restoreConfig(review.taskId, saved);
     taskQualityReviews.markCancelled(reviewId, Date.now());
     closeCancelledReview(review);
     return { error: started.error };
   }
 
-  taskQualityReviews.linkReviewRun(reviewId, started.runId);
   return { runId: started.runId };
   } finally {
     discardUnconsumedLaunchTicket(ownerLaunchGrantId);

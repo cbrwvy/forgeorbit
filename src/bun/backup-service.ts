@@ -83,7 +83,6 @@ import type {
   BackupVerifySummary,
 } from "../shared/backup.ts";
 import { isBackupStateTerminal } from "../shared/backup.ts";
-import { sealRestoredOwnerTrustFile } from "./owner-trust/store.ts";
 
 /** Minimal runner surface so a test can substitute a deterministic fake. */
 export interface BackupRunnerLike {
@@ -1158,7 +1157,6 @@ export class BackupService {
     };
     operation.view.restore = summary;
     operation.view.destinationPath = summary.destinationPath;
-    sealRestoredOwnerTrustFile(path.join(summary.destinationPath, result.dbFilename || "agetor.sqlite"));
     operation.view.snapshotPath = operation.view.snapshotPath ?? null;
     operation.view.phase = "restored";
     const integrity: BackupIntegrity =

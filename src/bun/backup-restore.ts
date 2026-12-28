@@ -103,6 +103,8 @@ import {
   type SnapshotVerificationResult,
 } from "./backup-manager.ts";
 import { verifyPackagedBrain } from "./brain-snapshot.ts";
+import { sealOwnerTrustDatabase } from "./owner-trust/store.ts";
+import { sanitizePortableHarnesses } from "./backup-harness-environment.ts";
 import { resolveDataDir } from "./data-dir.ts";
 import { activationControlDir } from "./profile-paths.ts";
 import { resolveActiveDataDir } from "./profile-activation-state.ts";
@@ -2172,6 +2174,26 @@ export class BackupRestore {
         };
       }
 
+      // A confirmed directory must be immutable until activation. Seal the
+      // private copy, including any old grants, before hashing or publishing.
+      try {
+        const candidate = new Database(stagingDbPath, { readwrite: true, create: false });
+        try {
+          candidate.run("PRAGMA foreign_keys = ON");
+          // Older, verified snapshots can contain arbitrary
+          // harness environment values. Remove them only from this copy.
+          sanitizePortableHarnesses(candidate);
+          sealOwnerTrustDatabase(candidate);
+          const checkpoint = candidate.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get();
+          if (checkpoint?.busy !== 0) throw new Error("Could not checkpoint the restored database.");
+        } finally {
+          candidate.close();
+        }
+        syncFileFn(stagingDbPath);
+      } catch (error) {
+        throw new RestoreError("Could not safely seal the restored database.", "IO_ERROR", error);
+      }
+
       // Determine activation readiness
       let activationReadiness: ActivationReadiness;
       if (manifest.manifestVersion !== 4) {
@@ -2192,9 +2214,9 @@ export class BackupRestore {
         activationReadiness = "ready";
       }
 
-      const finalDbSha256 = rebindRes.databaseSha256;
-      const finalDbBytes = rebindRes.databaseBytes;
-      const databaseTransformed = rebindRes.databaseTransformed;
+      const finalDbSha256 = await computeFileSha256(stagingDbPath);
+      const finalDbBytes = lstatSync(stagingDbPath).size;
+      const databaseTransformed = rebindRes.databaseTransformed || finalDbSha256 !== originalDatabaseSha256;
 
       // 11. Optional hook before atomic publication
       await options.beforePublish?.(stagingDir);
@@ -2255,16 +2277,12 @@ export class BackupRestore {
         writeFileSync(
           stagedRecoveryPath,
           JSON.stringify(recoverySummary, null, 2),
-          { mode: 0o600 },
+          { mode: 0o600, flag: "wx" },
         );
-      } catch {
-        /* best effort */
-      }
-
-      try {
+        syncFileFn(stagedRecoveryPath);
         syncDirFn(stagingDir);
-      } catch {
-        /* best effort */
+      } catch (error) {
+        throw new RestoreError("Could not persist the recovery report.", "IO_ERROR", error);
       }
 
       const publishFn = options.publishDir ?? publishDirectoryExclusive;

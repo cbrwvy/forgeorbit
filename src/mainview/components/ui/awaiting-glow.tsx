@@ -20,7 +20,7 @@ export function AwaitingGlow() {
     <span
       aria-hidden
       className="pointer-events-none absolute inset-0 rounded-[inherit] animate-awaiting-pulse motion-reduce:animate-none"
-      style={{ boxShadow: "0 0 14px hsl(var(--warning) / 0.85)" }}
+      style={{ boxShadow: "inset 3px 0 0 hsl(var(--warning) / 0.8)" }}
     />
   );
 }

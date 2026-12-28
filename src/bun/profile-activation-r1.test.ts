@@ -28,7 +28,7 @@ import {
   ensureDir,
   isolatedProbeEnv,
   makeRoot,
-  parseProbeLines,
+  pinnedPhaseReader,
   PROBE_PATH,
   restoreCandidate,
   runProbeSync,
@@ -98,25 +98,6 @@ function expectOk(result: ReturnType<typeof runProbeSync>): Record<string, unkno
   return result.json as Record<string, unknown>;
 }
 
-async function readPinnedProbeStdout(
-  proc: ReturnType<typeof Bun.spawn>,
-): Promise<{ initial: Record<string, unknown>; after: Record<string, unknown> }> {
-  const stream = proc.stdout;
-  const stdout =
-    stream && typeof stream !== "number"
-      ? new TextDecoder().decode(await new Response(stream).arrayBuffer())
-      : "";
-  const lines = parseProbeLines(stdout);
-  const initial = lines.find((l) => (l as { phase?: string }).phase === "initial") as
-    | Record<string, unknown>
-    | undefined;
-  const after = lines.find((l) => (l as { phase?: string }).phase === "after-selection-change") as
-    | Record<string, unknown>
-    | undefined;
-  if (!initial || !after) throw new Error(`expected two probe phases, got ${lines.length}`);
-  return { initial, after };
-}
-
 async function splitBrainOnce(root: string): Promise<void> {
   const scope = path.join(root, crypto.randomUUID().slice(0, 8));
   ensureDir(scope);
@@ -132,7 +113,8 @@ async function splitBrainOnce(root: string): Promise<void> {
     stderr: "pipe",
   });
   try {
-    await Bun.sleep(500);
+    const readPhase = pinnedPhaseReader(proc.stdout);
+    const initial = await readPhase("initial");
     const controlDir = activationControlDir(base);
     ensureDir(controlDir);
     const canonicalB = canonicalizeProfilePath(candidate);
@@ -145,8 +127,8 @@ async function splitBrainOnce(root: string): Promise<void> {
     });
     writePrivateJsonAtomic(selectionFilePath(controlDir), next);
     writeFileSync(trigger, "1", { mode: 0o600 });
-    await proc.exited;
-    const { initial, after } = await readPinnedProbeStdout(proc);
+    const after = await readPhase("after-selection-change");
+    expect(await proc.exited).toBe(0);
     samePath(String(initial.dataDir), base);
     samePath(String(after.dataDir), base);
     samePath(String(after.resolver), base);

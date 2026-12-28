@@ -254,10 +254,7 @@ test("Owner → Portfolio delegation → PM proposal → Employee → real fake 
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
   // FO-UX02-D: the execution section is in the run panel's technical area.
   const execPanel = page.locator("aside").last();
-  if (!(await execPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
-    const details = execPanel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
+  await revealRunDetails(execPanel);
   const execution = page.getByTestId("employee-execution");
   await execution.locator(":scope > summary").click();
   await page.getByTestId("employee-execution-harness").selectOption("claude-code");
@@ -377,10 +374,7 @@ test.describe("restart during Running", () => {
     await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
     // FO-UX02-D: the execution section is in the run panel's technical area.
     const runPanel = page.locator("aside").last();
-    if (!(await runPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
-      const details = runPanel.getByTestId("manager-task-details");
-      if (await details.isVisible().catch(() => false)) await details.click();
-    }
+    await revealRunDetails(runPanel);
     await page.getByTestId("employee-execution").locator(":scope > summary").click();
     await page.getByTestId("employee-execution-harness").selectOption("claude-code");
     await page.getByTestId("employee-execution-prepare").click();
@@ -400,10 +394,7 @@ test.describe("restart during Running", () => {
     await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
     // FO-UX02-D: the execution section is in the run panel's technical area.
     const restoredPanel = page.locator("aside").last();
-    if (!(await restoredPanel.getByTestId("employee-execution").isVisible().catch(() => false))) {
-      const details = restoredPanel.getByTestId("manager-task-details");
-      if (await details.isVisible().catch(() => false)) await details.click();
-    }
+    await revealRunDetails(restoredPanel);
     await page.getByTestId("employee-execution").locator(":scope > summary").click();
     const status = page.getByTestId("employee-run-status");
     await expect(status.getByTestId("employee-run-phase")).toHaveAttribute("data-phase", "unknown-outcome");

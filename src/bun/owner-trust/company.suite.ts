@@ -32,7 +32,7 @@ const { ClaudeProfiles, __setClaudeAuthProbeForTest } = await import("../claude-
 const { createTask } = await import("../orchestrator.ts");
 const { missionStore } = await import("../orchestration/mission-store.ts");
 const { missionScheduler } = await import("../orchestration/mission-scheduler.ts");
-const { createAutonomyPolicy, activateAutonomyPolicy, revokeAutonomyPolicy } = await import("../autonomy/policy-engine.ts");
+const { createAutonomyPolicy, activateAutonomyPolicy, revokeAutonomyPolicy, authorizeAutonomyAction, cancelAutonomyReservation } = await import("../autonomy/policy-engine.ts");
 const { autonomyPolicyStore } = await import("../autonomy/policy-store.ts");
 const { prepareMissionResourceProposal, settleMissionResourceProposal } = await import("../orchestration/mission-replan.ts");
 const { stopProjectLifecycle } = await import("../project-lifecycle.ts");
@@ -165,6 +165,7 @@ test("a disposable company consumes one exact Owner proof and does not start a p
     fixture: async () => { seen.push(operation); },
   });
   expect(launched).toMatchObject({ processStarted: false, code: "verified-fixture" });
+  expect(autonomyPolicyStore.countLaunches(activation.id)).toEqual({ used: 0, inFlight: 0 });
   expect(seen[0]).toMatchObject({ accountId: codexA.accountId, modelId: model, role: "developer" });
   expect(runs.listForTask(dev.id)).toEqual([]);
   expect(trust.admit(proof, operation, { trustClasses: ["synthetic-test"] }).code).toBe("owner-already-consumed");
@@ -212,7 +213,24 @@ test("a disposable company consumes one exact Owner proof and does not start a p
     service: trust, operation: reviewerOperation, proof: sign(trust, signer, enrollment.id, reviewerOperation), fixture: async () => {},
   });
   expect(reviewerLaunch).toMatchObject({ processStarted: false, code: "verified-fixture" });
+  expect(autonomyPolicyStore.countLaunches(activation.id)).toEqual({ used: 0, inFlight: 0 });
   expect(reviewerOperation.filesystem).toBe("read-only");
+
+  // A proof preview takes no slot, but must still see both existing workers.
+  const held = [operation, reviewerOperation].map(op => authorizeAutonomyAction({
+    missionId: current.id,
+    requiredActivationId: activation.id,
+    targetKey: `held:${op.requestId}`,
+    target: {
+      projectPath: projectA, taskId: op.taskId, role: op.role, provider: op.providerId,
+      model: op.modelId, accountId: op.accountId, action: op.role === "reviewer" ? "run_qc" : "launch_task",
+    },
+  }));
+  expect(held.map(row => row.launch)).toEqual([true, true]);
+  const capacityCheck = { ...reviewerOperation, requestId: "company-capacity", attemptId: "company-capacity", runId: "run-capacity" };
+  expect(trust.admit(sign(trust, signer, enrollment.id, capacityCheck), capacityCheck, { trustClasses: ["synthetic-test"], consume: false }).code).toBe("owner-concurrency");
+  expect(autonomyPolicyStore.countLaunches(activation.id)).toEqual({ used: 1, inFlight: 2 });
+  for (const row of held) cancelAutonomyReservation(row.reservationId!);
 
   const expiredOperation = operationFor({
     requestId: "company-expired", projectPath: projectA, task: dev, missionId: current.id, missionRevision: current.planDigest,

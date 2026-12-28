@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedReviewerFinding } from "./qc-fixture.ts";
 
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "fo-self-improve-"));
 process.env.AGETOR_USAGE_OFFLINE = "1";
@@ -54,17 +55,8 @@ function policy(project: string, mode: "supervised" | "autonomous" | "full-auton
 }
 
 function seedQc(db: Awaited<ReturnType<typeof load>>["db"], project: string, summary: string) {
-  const key = project.replaceAll(/[^a-z0-9]+/gi, "-");
-  for (const id of ["1", "2"]) {
-    db.db.run(
-      `INSERT INTO task_quality_reviews (
-        id, task_id, project_path, round, status, verdict, summary, reviewer_harness, reviewer_model, saved_task_json, requested_at
-      ) VALUES (?, ?, ?, 1, 'completed', 'CHANGES_REQUESTED', ?, 'claude-code', 'haiku-4.5', '{}', ?)`,
-      [`qc-${key}-${id}`, `task-${key}-${id}`, project, summary, Date.now()],
-    );
-  }
+  for (let i = 0; i < 2; i++) seedReviewerFinding(db.db, project, summary);
 }
-
 test("discovery, evaluation, activation, runtime use, and rollback stay inside one project", async () => {
   const { engine, db, autonomy, orchestrator } = await load();
   engine.setImprovementControl({ enabled: true, paused: false, stopped: false });

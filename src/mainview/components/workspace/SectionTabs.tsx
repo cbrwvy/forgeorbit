@@ -31,7 +31,7 @@ export function SectionTabs({ model, onSelect, lead }: Props) {
   return (
     <nav
       aria-label={tr(`nav.group.${model.group}` as TranslationKey)}
-      className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-1.5 sm:px-page"
+      className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-1 pt-4 sm:px-page"
       data-testid="section-tabs"
       data-group={model.group}
       onKeyDown={onKeyDown}

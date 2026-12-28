@@ -36,6 +36,7 @@ const policyApi = await import("../handsoff/policy.ts");
 const { EmployeeCore } = await import("../employee-core.ts");
 const { AssignmentCore } = await import("../assignment-core.ts");
 const { stopProjectLifecycle, startProjectLifecycle } = await import("../project-lifecycle.ts");
+const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { emergencyStopAutonomy, clearEmergencyStop } = await import("../autonomy/coordinator.ts");
 const { setTaskAvailabilityClockForTest } = await import("../task-availability.ts");
 const { reorderTask } = await import("../kanban-order.ts");
@@ -375,8 +376,19 @@ test("20-27. Overlap prevention, permitted overlap + cap, missed policies (skip/
   expect(duringPause.generatedTaskIds).toEqual([]);
 
   // Resume project: activeTpl reconciles via run_once (1 task), pausedTpl stays paused (0 tasks)
-  await startProjectLifecycle(projectPath);
-  await Bun.sleep(60);
+  // Resume schedules reconciliation in the background. Observe its own
+  // committed occurrence without requesting a second scheduler tick.
+  const materialized = Promise.withResolvers<void>();
+  const unsubscribe = subscribeAppEvents(event => {
+    if (event.type === "recurring" && event.action === "materialized" &&
+        event.projectPath === projectPath && event.templateId === activeTpl.id) materialized.resolve();
+  });
+  try {
+    expect((await startProjectLifecycle(projectPath)).changed).toBe(true);
+    await materialized.promise;
+  } finally {
+    unsubscribe();
+  }
   const activeHist = recurringStore.listOccurrenceHistory(activeTpl.id);
   expect(activeHist.filter((h) => h.status === "generated").length).toBe(1);
   expect(recurringStore.getTemplate(pausedTpl.id)!.status).toBe("paused");

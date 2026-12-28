@@ -1084,6 +1084,9 @@ test.describe("pipelines run: executing a run", () => {
     const cardIn = (label: string, title: string) =>
       column(label).locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
     await expect(cardIn("Done", viewTitle)).toBeVisible();
+    const doneHeading = column("Done").getByRole("heading", { name: "Done", exact: true });
+    await expect(doneHeading).toBeVisible();
+    await expect(doneHeading.locator("span").last()).toHaveText(String(await column("Done").getByTestId("task-card").count()));
 
     // The compact card no longer carries a "Done" button (accepting is done
     // from the run panel's manager flow, or by dragging the card). This test is
@@ -1712,10 +1715,12 @@ test.describe("pipelines run: step attention — the shared look and its lifecyc
     await startTaskRest(backend, task.id);
     await waitForPendingCount(backend, task.id, 1);
 
-    // Board card: the amber ring plus a pulsing glow overlay.
+    // The redesigned card uses an inset warning stripe. The step node keeps its ring.
     const card = boardCard(page, title);
     await expect(card.getByTestId("task-card-primary")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-    await expect(card).toHaveClass(AMBER_RING);
+    await expect(card).toHaveClass(/shadow-\[inset_3px_0_0_hsl\(var\(--warning\)\)\]/);
+    await expect(glowIn(card)).toBeVisible();
+    await expect(glowIn(card)).toHaveCSS("box-shadow", /inset.*3px|3px.*inset/);
     await expect(glowIn(card)).toHaveCount(1);
     expect(await animationName(glowIn(card))).toBe("awaiting-pulse");
     await page.emulateMedia({ reducedMotion: "reduce" });

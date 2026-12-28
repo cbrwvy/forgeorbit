@@ -18,6 +18,7 @@ import {
   CODEX_MODEL_REJECTION_TTL_MS,
 } from "../shared/codex-model-rejection.ts";
 import { recoveryGrantIdForReview } from "./qc-recovery-link.ts";
+import { missionRunStopped } from "./orchestration/mission-stop.ts";
 import { runTerminations } from "./run-terminations.ts";
 import { stoppedReviewSummary } from "../shared/run-termination.ts";
 
@@ -100,9 +101,12 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
   const task = tasks.get(review.taskId);
   if (!task) return;
 
+  // A stop can arrive after the child exits but before the async QC callback runs.
+  const missionStopped = missionRunStopped(runId);
+  if (missionStopped) runStatus = "cancelled";
   if (runStatus !== "succeeded") {
     // A reviewer the Owner stopped, or that hit its time limit, did not fail: say so, and never invent a verdict.
-    const summary = stoppedReviewSummary(runTerminations.get(runId), runStatus)
+    const summary = missionStopped ? "The mission stopped before the review settled. No verdict was accepted." : stoppedReviewSummary(runTerminations.get(runId), runStatus)
       ?? reviewerProcessFailure(review.reviewerHarness, review.reviewerModel, runId);
     taskQualityReviews.complete(reviewId, {
       verdict: null,
@@ -179,6 +183,10 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
   // Brain 2.0 automatic knowledge extraction hook
   void (async () => {
     try {
+      // A blocked review or bare summary does not establish a rework finding.
+      if (verdict === "BLOCKED" || (verdict === "CHANGES_REQUESTED" &&
+          (review.evidenceState === "missing-source" || review.evidenceState === "missing-test" ||
+            !parsed.findings.some(finding => finding.severity === "blocker")))) return;
       const { ingestExtractionEvent } = await import("./brain-extractor.ts");
       await ingestExtractionEvent({
         kind: "qc_review",

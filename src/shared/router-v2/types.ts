@@ -186,7 +186,9 @@ export interface RoutingDecisionRecord {
   /** recommendation is read-only. approval changes a saved plan. fallback-proposal is not execution. */
   authority?: "recommendation" | "approval" | "fallback-proposal";
   planDigest: string | null;
-  evaluation: CandidateEvaluation;
+  /** A reviewed proposal can be absent from the catalog. Old Head placeholders carry no usable evidence. */
+  evaluationStatus: "evaluated" | "unevaluated" | "legacy-unverified";
+  evaluation: CandidateEvaluation | null;
   actualAttribution: {
     runId?: string | null;
     actualHarnessId?: string;

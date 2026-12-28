@@ -203,13 +203,13 @@ test("task cards lead with title, status and the next action — project board a
     // The full path is no longer printed on the card; it is a tooltip on the short folder name.
     await expect(backlog.getByTestId("task-card-folder")).toHaveAttribute("title", new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     expect(await backlog.getByText(dir, { exact: true }).count()).toBe(0);
-    // Title comes before status, status before the primary action.
+    // The current tag row sits above the title, followed by the primary action.
     const order = await backlog.evaluate((el) => {
       const top = (sel: string) => el.querySelector(sel)!.getBoundingClientRect().top;
       return [top("[aria-label='Backlog item'] , button[aria-label='Backlog item']"), top("[data-testid=task-card-status]"), top("[data-testid=task-card-primary]")];
     });
-    expect(order[0]!).toBeLessThanOrEqual(order[1]!);
-    expect(order[1]!).toBeLessThan(order[2]!);
+    expect(order[1]!).toBeLessThan(order[0]!);
+    expect(order[0]!).toBeLessThan(order[2]!);
   };
   await check();
   await openAllTasks(page);

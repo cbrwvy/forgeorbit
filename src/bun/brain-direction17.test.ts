@@ -449,14 +449,14 @@ describe("Direction 17: find it later, and keep it across a restart", () => {
       expect(semantic.json.results.map((r: any) => r.id)).toContain(memoryId);
     }
 
-    // The model unavailable: the answer says lexical and never scores words as meaning.
+    // An unavailable model permits lexical fallback only in hybrid mode.
     emb.setForceLexicalEmbeddingsForTest(true);
     try {
       const fallbackStatus = (await call("GET", "/brain/embeddings/status")).json;
       expect(fallbackStatus.engine).toBe("lexical-fallback");
       expect(fallbackStatus.enabled).toBe(false);
       const sem = await call("GET", `/brain/memories/search?${scope}&q=busy%20timeout&mode=semantic`);
-      expect(sem.json.mode).toBe("lexical");
+      expect(sem.json.mode).toBe("semantic-unavailable");
       expect(sem.json.results).toHaveLength(0);
       const hybrid = await call("GET", `/brain/memories/search?${scope}&q=busy%20timeout&mode=hybrid`);
       expect(hybrid.json.mode).toBe("lexical");

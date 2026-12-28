@@ -24,7 +24,10 @@ test("a compact Russian project keeps next steps and assignment reachable by key
   await expect(page.getByTestId("project-header-name")).toHaveText(name);
   await expect(page.getByTestId("project-breadcrumb-page")).toHaveAttribute("aria-current", "page");
   const open = page.getByRole("button", { name: title, exact: true });
-  await open.focus();
+  for (let i = 0; i < 80 && !(await open.evaluate(el => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(open).toBeFocused();
   await page.keyboard.press("Enter");
   const taskPanel = page.getByRole("complementary", { name: title });
   await expect(taskPanel).toBeFocused();
@@ -35,6 +38,7 @@ test("a compact Russian project keeps next steps and assignment reachable by key
   await expect(taskPanel.getByTestId("task-assignment-current")).toContainText(employee.name);
   await page.keyboard.press("Escape");
   await expect(open).toBeFocused();
+  await expect(page.getByTestId("task-card-assignee")).toBeVisible();
   await expect(page.getByTestId("task-card-assignee")).toHaveText(employee.name);
   expect(await call("GET", `/tasks/${task.id}/runs`)).toEqual([]);
 });

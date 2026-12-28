@@ -6,6 +6,7 @@
  * A write lands in a temporary file, is fsynced, then renamed.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -49,10 +50,17 @@ export function memoryFilePath(layout: BrainLayout, id: string): string {
 }
 
 export function writeMemoryFile(layout: BrainLayout, id: string, text: string): void {
-  const target = memoryFilePath(layout, id);
+  writeDurable(layout, memoryFilePath(layout, id), text);
+}
+
+function writeDurable(layout: BrainLayout, target: string, text: string): void {
+  const directory = path.dirname(target);
+  if ((directory !== layout.rootReal && !isInside(layout.rootReal, realpathSync(directory))) || lstatSync(directory).isSymbolicLink()) {
+    throw new BrainError("Brain storage rejected the path.", 500, "path_rejected");
+  }
   const existing = statOrNull(target);
-  if (existing?.isSymbolicLink()) throw new BrainError("Brain storage rejected the path.", 500, "path_rejected");
-  const temp = path.join(layout.memoriesDir, `.${id}.${process.pid}.tmp`);
+  if (existing && !existing.isFile()) throw new BrainError("Brain storage rejected the path.", 500, "path_rejected");
+  const temp = path.join(directory, `.${randomUUID()}.tmp`);
   let fd: number | null = null;
   try {
     fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
@@ -69,7 +77,7 @@ export function writeMemoryFile(layout: BrainLayout, id: string, text: string): 
     assertRegularInside(temp, layout.rootReal);
     renameSync(temp, target);
     assertRegularInside(target, layout.rootReal);
-    syncDirectory(layout.memoriesDir);
+    syncDirectory(directory);
   } catch (error) {
     if (fd != null) {
       try { closeSync(fd); } catch { /* already closed */ }
@@ -100,27 +108,74 @@ export function copyRevision(layout: BrainLayout, id: string, revision: number, 
   }
   const directory = ensureChild(layout.revisionsDir, id);
   const target = path.join(directory, `${revision}.md`);
-  if (statOrNull(target)?.isSymbolicLink()) throw new BrainError("Brain storage rejected the path.", 500, "path_rejected");
-  if (statOrNull(target)?.isFile()) return;
-  const temp = path.join(directory, `.${revision}.tmp`);
-  let fd: number | null = null;
-  try {
-    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
-    const payload = Buffer.from(text, "utf8");
-    writeSync(fd, payload);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = null;
-    renameSync(temp, target);
+  if (statOrNull(target)) {
     assertRegularInside(target, layout.rootReal);
-  } catch (error) {
-    if (fd != null) {
-      try { closeSync(fd); } catch { /* already closed */ }
-    }
-    unlinkIfRegular(temp, layout.rootReal);
-    if (error instanceof BrainError) throw error;
-    throw new BrainError("Brain storage rejected the write.", 500, "path_rejected");
+    if (readFileSync(target, "utf8") !== text) throw new BrainError("The saved revision has different content.", 409, "integrity");
+    return;
   }
+  writeDurable(layout, target, text);
+}
+
+// The index writer owns these undo records. They are outside the Markdown
+// inventory, so an incomplete operation never becomes a snapshot revision.
+function journalPath(layout: BrainLayout, id: string): string {
+  assertId(id);
+  return path.join(layout.rootReal, `.replace-${id}.json`);
+}
+
+export function replacementIds(layout: BrainLayout): string[] {
+  return readdirSync(layout.rootReal)
+    .filter(name => name.startsWith(".replace-") && name.endsWith(".json"))
+    .map(name => name.slice(9, -5)).filter(isBrainMemoryId);
+}
+
+export interface Replacement {
+  previous: string;
+  nextHash: string;
+  history: { revision: number; previous: string; nextHash: string }[];
+}
+
+export function revisionFile(layout: BrainLayout, id: string, revision: number, text?: string): string | null {
+  assertId(id);
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new BrainError("Invalid revision.", 409, "integrity");
+  if (!statOrNull(path.join(layout.revisionsDir, id))) return null;
+  const target = path.join(ensureChild(layout.revisionsDir, id), revision + ".md");
+  if (!statOrNull(target)) return null;
+  assertRegularInside(target, layout.rootReal);
+  if (text != null) writeDurable(layout, target, text);
+  return readFileSync(target, "utf8");
+}
+
+export function preserveInterruptedFile(layout: BrainLayout, id: string, hash: string, text: string): void {
+  assertId(id);
+  if (!/^[a-f0-9]{64}$/.test(hash)) throw new BrainError("Invalid digest.", 409, "integrity");
+  const file = path.join(ensureChild(layout.revisionsDir, id), "interrupted-" + hash + ".md");
+  if (!statOrNull(file)) writeDurable(layout, file, text);
+  assertRegularInside(file, layout.rootReal);
+  if (readFileSync(file, "utf8") !== text) throw new BrainError("Recovery copy differs.", 409, "integrity");
+}
+
+export function saveReplacement(layout: BrainLayout, id: string, entry: Replacement): void {
+  const file = journalPath(layout, id);
+  if (statOrNull(file)) throw new BrainError("An interrupted replacement still needs recovery.", 409, "integrity");
+  writeDurable(layout, file, JSON.stringify(entry));
+}
+
+export function readReplacement(layout: BrainLayout, id: string): Replacement {
+  const file = journalPath(layout, id);
+  assertRegularInside(file, layout.rootReal);
+  const entry = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof entry?.previous !== "string" || typeof entry.nextHash !== "string" || !Array.isArray(entry.history)) {
+    throw new BrainError("The replacement journal is damaged.", 409, "integrity");
+  }
+  return entry;
+}
+
+export function clearReplacement(layout: BrainLayout, id: string): void {
+  const file = journalPath(layout, id);
+  assertRegularInside(file, layout.rootReal);
+  unlinkSync(file);
+  syncDirectory(layout.rootReal);
 }
 
 export function listMemoryNames(layout: BrainLayout): string[] {

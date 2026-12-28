@@ -582,11 +582,15 @@ export function AiRouterDashboard({ projectPath, onOpenAccount }: { projectPath?
                     <td className="p-2 font-mono">{h.taskId?.slice(0, 8) ?? "—"}</td>
                     <td className="p-2">{Object.hasOwn(en, `router.role.${h.role}`) ? tr(`router.role.${h.role}` as TranslationKey) : h.role}</td>
                     <td className="p-2 font-medium">
-                      {h.selectedHarnessId} / {h.selectedModelId}
+                      {h.selectedHarnessId} / {h.evaluationStatus === "legacy-unverified"
+                        ? <span className="text-warning">{tr("router.history.legacy_unverified")}</span>
+                        : h.selectedModelId}
                       {h.selectedAccountId && <span className="text-muted-foreground ml-1">({h.selectedAccountId})</span>}
                     </td>
                     <td className="p-2">{tr(`routing_v2.preset.${h.policyPreset.replace("-", "_")}` as TranslationKey)}</td>
-                    <td className="p-2">{tr(`router.decision.${h.decisionType}` as TranslationKey)}</td>
+                    <td className="p-2">{h.evaluationStatus === "unevaluated"
+                      ? tr("router.history.unevaluated")
+                      : tr(`router.decision.${h.decisionType}` as TranslationKey)}</td>
                     <td className="p-2 text-muted-foreground">
                       {h.actualAttribution ? (
                         <span>

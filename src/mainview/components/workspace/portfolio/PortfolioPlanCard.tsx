@@ -49,7 +49,7 @@ export function PortfolioPlanCard({ plan, onChanged, onOpenProject }: Props) {
   };
 
   return (
-    <section className="space-y-2 rounded-xl border border-border px-3 py-2.5 text-xs" aria-label={tr("common.portfolio_plan", { p0: String(plan.title) })} data-testid="portfolio-plan" data-status={plan.status}>
+    <section className="ds-panel space-y-2 px-3.5 py-3 text-xs" aria-label={tr("common.portfolio_plan", { p0: String(plan.title) })} data-testid="portfolio-plan" data-status={plan.status}>
       <header className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h4 className="text-sm font-semibold">{plan.title}</h4>

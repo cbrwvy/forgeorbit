@@ -60,6 +60,7 @@ describe("collectSseStream", () => {
 
   it("reads a synthetic server that stays open after one frame", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch() {
         const body = new ReadableStream<Uint8Array>({

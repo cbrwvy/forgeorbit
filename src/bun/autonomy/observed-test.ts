@@ -50,6 +50,11 @@ export function setPracticalBoundaryFactoryForTest(factory: BoundaryFactory | nu
   boundaryFactory = factory ?? createOfflineMacosBoundary;
 }
 
+/** sandbox-exec's own refusal (EX_OSERR, 71): the boundary was never applied, so no test ran. */
+export function sandboxNotApplied(observed: { exitCode: number | null; stderr: string }): boolean {
+  return observed.exitCode === 71 && /sandbox-exec: sandbox_apply|sandbox_apply: Operation not permitted/.test(observed.stderr);
+}
+
 export interface SeatbeltTestResult {
   isolation: "macos-offline-seatbelt" | "blocked";
   reason: string | null;
@@ -164,6 +169,10 @@ export async function runSeatbeltBunTest(input: {
       finishedAt: Date.now(),
     };
   }
+  const diagnostic = stderr.join("");
+  if (sandboxNotApplied({ exitCode: exit.code, stderr: diagnostic })) {
+    return empty("The offline sandbox could not be applied. The test did not run. Check Seatbelt availability before retrying.");
+  }
   const interrupted = !timedOut && exit.signal != null && exit.code == null;
   return {
     isolation: "macos-offline-seatbelt",
@@ -174,7 +183,7 @@ export async function runSeatbeltBunTest(input: {
         : null,
     exitCode: timedOut || interrupted ? null : exit.code,
     stdout: stdout.join(""),
-    stderr: stderr.join(""),
+    stderr: diagnostic,
     timedOut,
     outputExceeded: false,
     interrupted,
@@ -512,9 +521,7 @@ export async function considerPracticalTest(missionId: string, task: {
     ? null
     : observed.isolation === "blocked"
       ? "workspace_conflict"
-      : observed.outputExceeded
-        ? "test_failed"
-        : "test_failed";
+      : "test_failed";
   const status = passed ? "passed" : observed.interrupted ? "interrupted" : observed.isolation === "blocked" ? "blocked" : "failed";
   const summary = observed.reason ?? testSummary(observed.stdout, observed.stderr, observed.exitCode);
   const digest = passed || observed.exitCode != null
@@ -551,6 +558,9 @@ export async function considerPracticalTest(missionId: string, task: {
     }
   } catch {
     // The attempt row is the durable record if the journal rejects a duplicate key.
+  }
+  if (observed.isolation === "blocked") {
+    return decisionFromExisting(db.query<AttemptRow, [string]>("SELECT * FROM practical_test_attempts WHERE id = ?").get(id)!);
   }
   await noteBrain({
     taskId: task.taskId,

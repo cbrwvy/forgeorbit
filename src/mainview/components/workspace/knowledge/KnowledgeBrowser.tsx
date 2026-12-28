@@ -115,11 +115,23 @@ function draftFrom(document: KnowledgeDocument, content: string): Draft {
  * Markdown notes for one owner. The same browser is the company library,
  * a cluster's Knowledge tab, and a project's Knowledge page.
  */
-export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page", onDirtyChange }: Props) {
+export function KnowledgeBrowser(props: Props) {
+  return <OwnerNotes key={JSON.stringify([props.owner.kind, props.owner.id])} {...props} />;
+}
+
+function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChange }: Props) {
   const { locale: uiLocale } = useUILocale();
   const confirm = useConfirm();
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [draft, setDraft] = useState<Draft>(EMPTY);
+  // Invalidate synchronously, including edits made while discard confirmation or history is pending.
+  const selection = useRef(0);
+  const edits = useRef(0);
+  const editDraft = useCallback((change: (current: Draft) => Draft) => {
+    ++edits.current;
+    setDraft(change);
+    setStatus(null);
+  }, []);
   const [saved, setSaved] = useState(snapshot(EMPTY));
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -135,6 +147,7 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
   const [scope, setScope] = useState<KnowledgeScope | null>(null);
   const [editing, setEditing] = useState(false);
   const requestRef = useRef(0);
+  useEffect(() => () => { ++selection.current; ++requestRef.current; }, []);
   const titleRef = useRef<HTMLInputElement>(null);
   const dirty = editing && snapshot(draft) !== saved;
   const dirtyRef = useRef(dirty);
@@ -217,9 +230,13 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
   }, [confirm]);
 
   const openDocument = useCallback(async (id: string) => {
-    if (!(await discardConfirmed())) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
+    if (!(await discardConfirmed()) || intent !== selection.current || revision !== edits.current) return;
     try {
       const [full, history] = await Promise.all([api.readKnowledge(id), api.knowledgeRevisions(id)]);
+      if (intent !== selection.current || revision !== edits.current || full.id !== id
+          || full.owner.kind !== owner.kind || full.owner.id !== owner.id) return;
       const next = draftFrom(full, full.content);
       setDraft(next);
       setSaved(snapshot(next));
@@ -229,12 +246,14 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
       setStatus(null);
       setError(null);
     } catch (err) {
-      setError(knowledgeErrorText(err));
+      if (intent === selection.current && revision === edits.current) setError(knowledgeErrorText(err));
     }
-  }, [discardConfirmed]);
+  }, [discardConfirmed, owner.id, owner.kind]);
 
   const startNew = useCallback(async () => {
-    if (!(await discardConfirmed())) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
+    if (!(await discardConfirmed()) || intent !== selection.current || revision !== edits.current) return;
     setDraft(EMPTY);
     setSaved(snapshot(EMPTY));
     setEditing(true);
@@ -246,6 +265,9 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
   }, [discardConfirmed]);
 
   const save = useCallback(async () => {
+    if (saving) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
     setSaving(true);
     setStatus(null);
     try {
@@ -261,39 +283,51 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
       const savedDocument = draft.id == null
         ? await api.createKnowledge({ ownerKind: owner.kind, ownerId: owner.id, ...body })
         : await api.updateKnowledge(draft.id, { expectedRevision: draft.revision ?? 0, ...body });
-      const full = await api.readKnowledge(savedDocument.id);
-      const next = draftFrom(full, full.content);
-      setDraft(next);
+      if (intent !== selection.current) return;
+      const next = draftFrom(savedDocument, draft.content);
+      // Preserve edits made during the write, including the new ID on the first save.
+      setDraft(current => revision === edits.current ? next : {
+        ...current, id: next.id, revision: next.revision, createdAt: next.createdAt, updatedAt: next.updatedAt,
+      });
       setSaved(snapshot(next));
       setEditing(true);
       setConflict(null);
-      setStatus("Saved");
-      setRevisions((await api.knowledgeRevisions(savedDocument.id)).revisions);
+      if (revision === edits.current) setStatus("Saved");
+      const history = await api.knowledgeRevisions(savedDocument.id);
+      if (intent !== selection.current) return;
+      setRevisions(history.revisions);
       await load();
     } catch (err) {
+      if (intent !== selection.current || revision !== edits.current) return;
       if (err instanceof ApiError && err.status === 409) setConflict(err.message);
       else setError(knowledgeErrorText(err));
     } finally {
       setSaving(false);
     }
-  }, [draft, load, owner.id, owner.kind]);
+  }, [draft, load, owner.id, owner.kind, saving]);
 
   const reloadSaved = useCallback(async () => {
     if (!draft.id) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
     try {
       const full = await api.readKnowledge(draft.id);
+      if (intent !== selection.current || revision !== edits.current) return;
       const next = draftFrom(full, full.content);
       setDraft(next);
       setSaved(snapshot(next));
       setConflict(null);
       setStatus("Reloaded the saved note");
     } catch (err) {
+      if (intent !== selection.current || revision !== edits.current) return;
       setError(knowledgeErrorText(err));
     }
   }, [draft.id]);
 
   const archive = useCallback(async () => {
     if (!draft.id || draft.revision == null) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
     if (dirtyRef.current) {
       const ok = await confirm(() => ({
         title: tr("common.discard_unsaved_note_changes"),
@@ -301,23 +335,25 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
         confirmLabel: tr("common.discard_and_archive"),
         variant: "destructive",
       }));
-      if (!ok) return;
+      if (!ok || intent !== selection.current || revision !== edits.current) return;
     }
     const ok = await confirm(() => ({
       title: tr("common.archive_this_note"),
       description: tr("common.the_note_leaves_the_active_list_restore_brings"),
       confirmLabel: tr("common.archive_note"),
     }));
-    if (!ok) return;
+    if (!ok || intent !== selection.current || revision !== edits.current) return;
     try {
       const next = await api.archiveKnowledge(draft.id, draft.revision);
       const full = await api.readKnowledge(next.id);
+      if (intent !== selection.current || revision !== edits.current) return;
       const archived = draftFrom(full, full.content);
       setDraft(archived);
       setSaved(snapshot(archived));
       setStatus("Archived");
       await load();
     } catch (err) {
+      if (intent !== selection.current || revision !== edits.current) return;
       if (err instanceof ApiError && err.status === 409) setConflict(err.message);
       else setError(knowledgeErrorText(err));
     }
@@ -325,30 +361,37 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
 
   const restore = useCallback(async () => {
     if (!draft.id || draft.revision == null) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
     try {
       const next = await api.restoreKnowledge(draft.id, draft.revision);
       const full = await api.readKnowledge(next.id);
+      if (intent !== selection.current || revision !== edits.current) return;
       const restored = draftFrom(full, full.content);
       setDraft(restored);
       setSaved(snapshot(restored));
       setStatus("Restored");
       await load();
     } catch (err) {
+      if (intent !== selection.current || revision !== edits.current) return;
       setError(knowledgeErrorText(err));
     }
   }, [draft.id, draft.revision, load]);
 
   const remove = useCallback(async () => {
     if (!draft.id || draft.revision == null) return;
+    const intent = ++selection.current;
+    const revision = edits.current;
     const ok = await confirm(() => ({
       title: tr("common.delete_this_note_permanently"),
       description: tr("common.the_saved_markdown_is_removed_from_forgeorbit_this"),
       confirmLabel: tr("common.delete_note"),
       variant: "destructive",
     }));
-    if (!ok) return;
+    if (!ok || intent !== selection.current || revision !== edits.current) return;
     try {
       await api.deleteKnowledge(draft.id, draft.revision);
+      if (intent !== selection.current || revision !== edits.current) return;
       setDraft(EMPTY);
       setSaved(snapshot(EMPTY));
       setEditing(false);
@@ -356,6 +399,7 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
       setStatus("Deleted");
       await load();
     } catch (err) {
+      if (intent !== selection.current || revision !== edits.current) return;
       setError(knowledgeErrorText(err));
     }
   }, [confirm, draft.id, draft.revision, load]);
@@ -405,6 +449,8 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
   };
 
   const applyTemplate = async (id: string) => {
+    const intent = ++selection.current;
+    const revision = edits.current;
     const template = KNOWLEDGE_TEMPLATES.find((item) => item.id === id);
     if (!template || template.id === "blank") return;
     if (draft.content.trim()) {
@@ -415,7 +461,8 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
       }));
       if (!ok) return;
     }
-    setDraft((current) => ({
+    if (intent !== selection.current || revision !== edits.current) return;
+    editDraft((current) => ({
       ...current,
       title: current.title.trim() ? current.title : template.title,
       category: template.category,
@@ -434,7 +481,7 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
 
   return (
     <div
-      className={cn("glass-surface flex min-w-0 flex-col overflow-x-hidden [container-type:inline-size] [container-name:knowledge]", layout === "page" ? "min-h-0 flex-1" : "min-h-[28rem]")}
+      className={cn("glass-surface flex min-w-0 flex-col overflow-x-hidden pb-[calc(1.25rem+var(--shell-dock-clearance))] [container-type:inline-size] [container-name:knowledge]", layout === "page" ? "min-h-0 flex-1" : "min-h-[28rem]")}
       data-testid="knowledge-page"
       data-owner-kind={owner.kind}
       onKeyDown={onEditorKey}
@@ -585,8 +632,8 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
                 <KnowledgeMarkdown text={draft.content} />
               ) : (
                 <div className="flex flex-col gap-2">
-                  <Input ref={titleRef} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} placeholder={tr("common.title")} aria-label={tr("common.title")} data-testid="knowledge-title" />
-                  <Input value={draft.description} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} placeholder={tr("common.description")} aria-label={tr("common.description")} data-testid="knowledge-description" />
+                  <Input ref={titleRef} value={draft.title} onChange={(event) => editDraft((current) => ({ ...current, title: event.target.value }))} placeholder={tr("common.title")} aria-label={tr("common.title")} data-testid="knowledge-title" />
+                  <Input value={draft.description} onChange={(event) => editDraft((current) => ({ ...current, description: event.target.value }))} placeholder={tr("common.description")} aria-label={tr("common.description")} data-testid="knowledge-description" />
                   <div className="flex flex-wrap gap-2">
                     <select
                       className="h-9 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 text-sm"
@@ -595,7 +642,7 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
                       value={knownCategory ? draft.category : "other"}
                       onChange={(event) => {
                         const value = event.target.value;
-                        setDraft((current) => ({ ...current, category: value === "other" ? "" : value }));
+                        editDraft((current) => ({ ...current, category: value === "other" ? "" : value }));
                       }}
                     >
                       {KNOWLEDGE_CATEGORIES.map((category) => <option key={category} value={category}>{codeLabel(category)}</option>)}
@@ -604,7 +651,7 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
                     {!knownCategory && (
                       <Input
                         value={draft.category}
-                        onChange={(event) => setDraft((current) => ({ ...current, category: event.target.value }))}
+                        onChange={(event) => editDraft((current) => ({ ...current, category: event.target.value }))}
                         placeholder="custom-category"
                         aria-label={tr("knowledge.custom_category_315f56")}
                         data-testid="knowledge-category-custom"
@@ -613,7 +660,7 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
                     )}
                     <Input
                       value={draft.tags}
-                      onChange={(event) => setDraft((current) => ({ ...current, tags: event.target.value }))}
+                      onChange={(event) => editDraft((current) => ({ ...current, tags: event.target.value }))}
                       placeholder={tr("knowledge.tags_separated_by_commas")}
                       aria-label={tr("knowledge.tags")}
                       data-testid="knowledge-tags"
@@ -621,10 +668,10 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
                     />
                   </div>
                   <label className="flex items-center gap-2 text-xs">
-                    <input type="checkbox" checked={draft.sensitive} onChange={(event) => setDraft((current) => ({ ...current, sensitive: event.target.checked }))} data-testid="knowledge-sensitive" /><I18nText id="knowledge.sensitive_hide_search_excerpts_this_does_not_make" />{" "}</label>
+                    <input type="checkbox" checked={draft.sensitive} onChange={(event) => editDraft((current) => ({ ...current, sensitive: event.target.checked }))} data-testid="knowledge-sensitive" /><I18nText id="knowledge.sensitive_hide_search_excerpts_this_does_not_make" />{" "}</label>
                   <textarea
                     value={draft.content}
-                    onChange={(event) => setDraft((current) => ({ ...current, content: event.target.value }))}
+                    onChange={(event) => editDraft((current) => ({ ...current, content: event.target.value }))}
                     aria-label={tr("knowledge.markdown")}
                     data-testid="knowledge-body"
                     className="max-h-[50vh] min-h-48 w-full resize-y overflow-auto rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -658,11 +705,16 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
                           type="button"
                           className="glass-nav-item rounded border px-1.5 py-0.5"
                           onClick={() => {
+                            const intent = ++selection.current;
+                            const edit = edits.current;
                             void api.readKnowledge(draft.id!, revision.revision).then((full) => {
+                              if (intent !== selection.current || edit !== edits.current) return;
                               setMode("preview");
-                              setDraft((current) => ({ ...current, content: full.content }));
+                              editDraft((current) => ({ ...current, content: full.content }));
                               setStatus(`Showing revision ${revision.revision}. Save stores it as a new revision.`);
-                            }).catch((err: unknown) => setError(knowledgeErrorText(err)));
+                            }).catch((err: unknown) => {
+                              if (intent === selection.current && edit === edits.current) setError(knowledgeErrorText(err));
+                            });
                           }}
                         ><I18nText id="knowledge.r" />{revision.revision}
                         </button>
@@ -680,7 +732,8 @@ export function KnowledgeBrowser({ owner, heading, contextNote, layout = "page",
             </div>
           )}
           {error && <p role="alert" className="text-sm text-destructive" data-testid="knowledge-error">{error}</p>}
-          {status && <p role="status" className="text-sm text-muted-foreground" data-testid="knowledge-status">{status}</p>}
+          {dirty && <p className="text-sm text-muted-foreground" data-testid="knowledge-dirty"><I18nText id="queue.unsaved" /></p>}
+          {status && !dirty && <p role="status" className="text-sm text-muted-foreground" data-testid="knowledge-status">{status}</p>}
         </section>
       </div>
     </div>

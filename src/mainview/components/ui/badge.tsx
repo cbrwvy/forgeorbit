@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 export const badgeVariants = cva(
-  "inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium leading-4 transition-colors",
+  "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium leading-4 transition-colors",
   {
     // FO-UX-VISUAL01: quiet labels. Status variants are tinted (token at
     // 12-15% with token-coloured text), never a saturated fill, and callers

@@ -223,11 +223,15 @@ export const improvementStore = {
   listObservations(): Array<{
     id: string; role: string; projectPath: string; fingerprint: string; summary: string;
     verified: boolean; synthetic: boolean; origin: "production" | "evaluation"; source: string; sourceId: string | null;
+    evidenceKind: string | null;
   }> {
     const rows = db.query<{
       id: string; role: string; project_path: string; fingerprint: string; summary: string;
       verified: number; synthetic: number; origin: "production" | "evaluation"; source: string; source_id: string | null;
-    }, []>("SELECT id, role, project_path, fingerprint, summary, verified, synthetic, origin, source, source_id FROM improvement_observations").all();
+      evidence_kind: string | null;
+    }, []>(`SELECT id, role, project_path, fingerprint, summary, verified, synthetic, origin, source, source_id,
+             CASE WHEN json_valid(evidence_json) THEN json_extract(evidence_json,'$.kind') END AS evidence_kind
+             FROM improvement_observations`).all();
     return rows.map((row) => ({
       id: row.id,
       role: row.role,
@@ -239,6 +243,7 @@ export const improvementStore = {
       origin: row.origin,
       source: row.source,
       sourceId: row.source_id,
+      evidenceKind: row.evidence_kind,
     }));
   },
   maxVersion(artifactKey: string): number {

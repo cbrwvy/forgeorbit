@@ -1,4 +1,6 @@
 import { Database } from "bun:sqlite";
+import { invalidateRegistry, registryVersion } from "./project-registry-version.ts";
+import { recoverProjectRelink } from "./project-relink.ts";
 import { normalizeCustomCliConfig } from "../shared/custom-cli.ts";
 import { DEEPSEEK_INSTALLATION_ID } from "../shared/harness-installation.ts";
 import { randomUUID } from "node:crypto";
@@ -154,6 +156,7 @@ db.exec("PRAGMA foreign_keys = ON;");
 let applied: string[];
 try {
   applied = migrate(db, migrations);
+  recoverProjectRelink(db, DATA_DIR);
 } catch (error) {
   // Schema incompatibility is an activation failure, not a permanent brick:
   // record it durably and let the next startup roll back to the original.
@@ -1562,8 +1565,6 @@ const toProject = (r: ProjectRow): Project => ({
   workspaceDevelopment: r.workspace_development !== 0,
 });
 
-let projectsVersion = 0;
-
 export const projects = {
   list(): Project[] {
     return db.query<ProjectRow, []>(
@@ -1589,7 +1590,7 @@ export const projects = {
        ON CONFLICT(path) DO UPDATE SET added_at = excluded.added_at`,
       [path, name, now],
     );
-    projectsVersion += 1;
+    invalidateRegistry(db);
     return this.get(path)!;
   },
   /**
@@ -1618,11 +1619,11 @@ export const projects = {
   delete(path: string) {
     db.run(`DELETE FROM project_rules WHERE project_path = ?`, [path]);
     db.run(`DELETE FROM projects WHERE path = ?`, [path]);
-    projectsVersion += 1;
+    invalidateRegistry(db);
   },
   /** Bumped on every registry write, so cached task ownership is dropped. */
   version(): number {
-    return projectsVersion;
+    return registryVersion(db);
   },
   getLifecycleRaw(path: string): ProjectLifecycleRow | null {
     const row = db.query<ProjectRow, [string]>(

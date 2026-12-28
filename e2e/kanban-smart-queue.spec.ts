@@ -195,7 +195,14 @@ test.describe("Live queue ordering & drag reorder while a worker holds the slot"
     await page.screenshot({ path: path.join(SHOTS, "01-smart-queue-board-en.png") });
 
     // Drag "Fix payment webhook" ABOVE "Optimize DB queries" -> queue summary & badge update LIVE!
+    // The queue reserves its slot before the Developer changes columns. Wait for
+    // that actual change so a departing Ready card cannot become a drop anchor.
+    await expect(page.locator('[data-column="running"]').getByTestId("task-card")
+      .filter({ hasText: "Active Indexing Job" })).toHaveCount(1);
+    const reordered = page.waitForResponse(r => r.url().endsWith(`/tasks/${candB.id}/reorder`));
     await dragHandleAbove(page, "Fix payment webhook", "Optimize DB queries");
+    const response = await reordered;
+    expect(response.ok(), await response.text()).toBe(true);
     await expect(page.getByTestId("queue-next-task")).toContainText("Fix payment webhook", { timeout: 15_000 });
     await expect(card(page, "Fix payment webhook").getByTestId("task-card-handsoff")).toHaveAttribute("data-queue-state", "next");
     await expect(card(page, "Optimize DB queries").getByTestId("task-card-handsoff")).toContainText("Queued");

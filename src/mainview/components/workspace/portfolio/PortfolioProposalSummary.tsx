@@ -54,7 +54,7 @@ export function PortfolioProposalSummary({ onOpenProject }: Props) {
   }
   if (!summary || summary.pendingTotal === 0) return null;
   return (
-    <section className="surface-solid min-w-0 rounded-xl border px-4 py-3" aria-label={tr("portfolio.assignment_proposals_waiting_for_review")} data-testid="portfolio-proposals">
+    <section className="ds-panel min-w-0 px-4 py-3" aria-label={tr("portfolio.assignment_proposals_waiting_for_review")} data-testid="portfolio-proposals">
       <h2 className="text-sm font-medium"><I18nText id="portfolio.assignment_proposals_waiting_for_your_review" />{" "}<span className="ml-2 text-xs font-normal text-muted-foreground" data-testid="portfolio-proposals-total">
           {summary.pendingTotal}{" "}<I18nText id="common.in" />{" "}{summary.projects.length} {summary.projects.length === 1 ? "project" : "projects"}
         </span>

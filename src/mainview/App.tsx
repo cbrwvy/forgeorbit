@@ -2187,10 +2187,10 @@ function AppInner() {
   }, [refreshProjects, commitWorkspace]);
   const onProjectRelinked = useCallback((newPath: string) => {
     void (async () => {
-      await refreshProjects();
+      await Promise.all([refreshProjects(), refresh()]);
       commitWorkspace({ scope: "project", path: newPath, page: workspacePage });
     })();
-  }, [refreshProjects, commitWorkspace, workspacePage]);
+  }, [refreshProjects, refresh, commitWorkspace, workspacePage]);
   // Every handler below is wrapped in `useCallback` so it keeps a stable
   // identity across App re-renders (poll ticks, unrelated state changes,
   // etc.) — they're passed straight down to `Column`/`TaskCard`, both
@@ -2954,7 +2954,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task) =
             }
           }}
         />
-        <main inert={compactLayout && compactPanel !== null} className="shell-island mb-1.5 mr-1.5 flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="shell-island">
+        <main inert={compactLayout && compactPanel !== null} className="shell-island flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="shell-island">
           {/* Chrome that stays mounted regardless of `view` (D5,
               docs/plans/pipelines.md): update/tmux banners and the global
               error toast + Toaster are cross-cutting concerns, not
@@ -3533,10 +3533,14 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task) =
                     horizontally can't carry the card off-screen with it (an
                     abs-positioned descendant of a scrolling containing block
                     scrolls along with it — the previous bug). */}
-                <div className="relative flex-1">
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  {boardEmptyKind && (
+                    <BoardEmptyNotice kind={boardEmptyKind} onCreateTask={onFocusNewTask} onAddProject={addProjectFolder} onClearFilters={clearBoardFilters} />
+                  )}
+                  <div className="relative min-h-0 flex-1">
                   <div className="kanban-scroll absolute inset-0 overflow-x-scroll">
                     <DndContext sensors={sensors} collisionDetection={boardCollisionDetection} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
-                      <div className="flex gap-3 px-4 pt-4 pb-[calc(1rem+var(--shell-dock-clearance))]">
+                      <div className="flex gap-4 px-4 pt-3 pb-[calc(1rem+var(--shell-dock-clearance))]">
                         {visibleColumns.map((c) => (
                           <Column
                             key={c.id}
@@ -3564,9 +3568,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task) =
                       <ReorderLive />
                     </DndContext>
                   </div>
-                  {boardEmptyKind && (
-                    <BoardEmptyNotice kind={boardEmptyKind} onCreateTask={onFocusNewTask} onAddProject={addProjectFolder} onClearFilters={clearBoardFilters} />
-                  )}
+                  </div>
                 </div>
               </motion.div>
             )}

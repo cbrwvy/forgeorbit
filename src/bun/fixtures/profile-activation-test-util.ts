@@ -266,6 +266,26 @@ export interface ProbeResult {
   error: { code: string; message: string } | null;
 }
 
+/** Wait for the child to confirm its pinned paths before changing its selection file. */
+export function pinnedPhaseReader(stdout: ReadableStream<Uint8Array>) {
+  const reader = stdout.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  return async (phase: "initial" | "after-selection-change") => {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error(`Profile probe exited before phase ${phase}`);
+      pending += decoder.decode(value, { stream: true });
+      const end = pending.lastIndexOf("\n") + 1;
+      const lines = parseProbeLines(pending.slice(0, end));
+      pending = pending.slice(end);
+      for (const row of lines as Record<string, unknown>[]) {
+        if (row.phase === phase) return row;
+      }
+    }
+  };
+}
+
 export function parseProbeLines(stdout: string): unknown[] {
   const out: unknown[] = [];
   for (const line of stdout.split("\n")) {

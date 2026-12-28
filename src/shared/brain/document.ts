@@ -231,6 +231,7 @@ export interface BrainIntegrityIssue {
     | "metadata_mismatch"
     | "path_rejected"
     | "pending_missing_file"
+    | "unapproved_extraction"
     | "unindexed_file"
     | "unexpected_file"
     | "orphaned_project";

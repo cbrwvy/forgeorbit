@@ -656,6 +656,10 @@ test.describe("@ file references", () => {
     await textarea.click();
     await page.keyboard.type("@REA");
     await expect(atRow(panel, "README.md")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    // A cached row can render during the focus refresh. The empty state
+    // requires a settled listing, so wait for it before changing the disk.
+    await textarea.fill("@fres");
+    await expect(panel.getByTestId("at-file-empty")).toBeVisible();
     await textarea.fill("");
 
     // "The agent creates a file mid-session" — the fake driver writes no

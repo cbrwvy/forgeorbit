@@ -126,6 +126,9 @@ export function HandsoffSettings({ projectPath }: Props) {
         </div>
       </details>
 
+      {draft.requireTest && !draft.runOfflineTests && (
+        <p className="text-xs text-warning" role="alert">{tr("handsoff.test_conflict")}</p>
+      )}
       <HandsoffAuthorizationPanel
         projectPath={projectPath}
         authorization={view.authorization}

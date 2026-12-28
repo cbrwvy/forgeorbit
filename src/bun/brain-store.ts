@@ -23,6 +23,7 @@ import {
   decodeMemoryFile,
   encodeMemoryFile,
   isBrainMemoryId,
+  parseBrainCreate,
   snippetOf,
   type BrainCreateInput,
   type BrainFileHeader,
@@ -53,14 +54,20 @@ import {
 import type {
   EmbeddingEngineStatus,
   RelatedMemoryItem,
-  SearchMode,
+  ServedSearchMode,
   SemanticSearchQuery,
   SemanticSearchResult,
 } from "../shared/brain/embeddings.ts";
 import {
+  clearReplacement,
   copyRevision,
+  readReplacement,
+  replacementIds,
+  revisionFile,
+  saveReplacement,
   listMemoryNames,
   openBrainLayout,
+  preserveInterruptedFile,
   readMemoryFile,
   writeMemoryFile,
   type BrainLayout,
@@ -73,6 +80,12 @@ export interface BrainProjects {
 export interface BrainHooks {
   afterPendingInsert?: () => void;
   afterFileWrite?: () => void;
+  beforeRename?: () => void;
+  afterRename?: () => void;
+  beforeIndexCommit?: () => void;
+  afterIndexCommit?: () => void;
+  afterApprovalDecision?: () => void;
+  afterPublication?: () => void;
 }
 
 export interface BrainCreateResult {
@@ -80,7 +93,7 @@ export interface BrainCreateResult {
   replayed: boolean;
 }
 
-interface MemoryRow {
+export interface MemoryRow {
   id: string;
   scope_kind: string;
   scope_id: string;
@@ -152,6 +165,8 @@ CREATE TABLE brain_requests (
 
 export interface BrainStore {
   create(input: BrainCreateInput): BrainCreateResult;
+  /** Materialize only a committed, still unpublished application decision. */
+  publishApproval(decisions: Database, candidateId: string): BrainMemory | null;
   /** Owner-approved proposal. Provenance is not owner-authored. */
   createFromProposal(input: BrainCreateInput, provenance: BrainProposalProvenance): BrainCreateResult;
   /** Owner-approved or policy-granted extraction candidate. */
@@ -163,14 +178,15 @@ export interface BrainStore {
   list(query: BrainListQuery): { memories: BrainMemorySummary[]; truncated: boolean };
   searchSemantic(query: SemanticSearchQuery): Promise<SemanticSearchResult[]>;
   /** Same retrieval, plus the mode that was actually served. */
-  searchReport(query: SemanticSearchQuery): Promise<{ results: SemanticSearchResult[]; mode: SearchMode; total: number }>;
+  searchReport(query: SemanticSearchQuery): Promise<{ results: SemanticSearchResult[]; mode: ServedSearchMode; total: number }>;
   getEmbeddingStatus(): EmbeddingEngineStatus;
   rebuildEmbeddings(): Promise<{ total: number; embedded: number; failed: number }>;
   findRelated(memoryId: string): RelatedMemoryItem[];
   read(id: string): BrainMemory;
   update(id: string, input: BrainUpdateInput): BrainMemory;
   archive(id: string, expectedRevision: number): BrainMemory;
-  rebindProjectScope(oldProjectPath: string, newProjectPath: string): { reboundCount: number; memoryIds: string[] };
+  /** Run the project commit only after staging all changes under the Brain writer lock. */
+  rebindProjectScope(oldProjectPath: string, newProjectPath: string, onPrepared?: (ids: readonly string[]) => void): { reboundCount: number; memoryIds: string[] };
   status(): BrainIndexStatus;
   /** Whether a project path is a registered project in this profile. */
   isProjectRegistered(projectPath: string): boolean;
@@ -186,7 +202,7 @@ export function brainDirectory(dataDir: string): string {
 export function openBrainStore(
   rootDir: string,
   projects: BrainProjects,
-  options: { now?: () => number; hooks?: BrainHooks } = {},
+  options: { now?: () => number; hooks?: BrainHooks; decisions?: Database } = {},
 ): BrainStore {
   const layout = openBrainLayout(rootDir);
   const db = new Database(layout.databasePath, { create: true });
@@ -195,6 +211,18 @@ export function openBrainStore(
   ensureSchema(db);
   const now = options.now ?? (() => Date.now());
   const hooks = options.hooks ?? {};
+  // A request digest identifies the original submission, even after a move.
+  // Keep the current scope check and read under the same lock as a relink.
+  function replayRequest(requestId: string, payloadHash: string, scope: BrainScope): BrainMemory | null {
+    return db.transaction(() => {
+      const prior = requestRow(db, requestId);
+      if (!prior) return null;
+      if (prior.payload_sha256 !== payloadHash || !sameScope(mustRow(db, prior.memory_id), scope)) {
+        throw new BrainError("That submission was already used for a different memory.", 409, "duplicate_request");
+      }
+      return finishPending(db, layout, prior.memory_id, hooks);
+    }).immediate();
+  }
   const createWith = (input: BrainCreateInput, provenance: BrainProvenance): BrainCreateResult => {
     if (containsCredentialMaterial(`${input.title}\n${input.content}`)) {
       throw new BrainError("Brain refused text that looks like a secret or credential.", 400, "credential_refused");
@@ -202,13 +230,8 @@ export function openBrainStore(
     const scope = resolveScope(input.scopeKind, input.projectPath, projects);
     const payloadHash = sha256Text(canonicalPayload(input, scope.id));
     if (input.requestId) {
-      const prior = requestRow(db, input.requestId);
-      if (prior) {
-        if (prior.payload_sha256 !== payloadHash) {
-          throw new BrainError("That submission was already used for a different memory.", 409, "duplicate_request");
-        }
-        return { memory: finishPending(db, layout, prior.memory_id, hooks), replayed: true };
-      }
+      const memory = replayRequest(input.requestId, payloadHash, scope);
+      if (memory) return { memory, replayed: true };
     }
     const id = randomUUID();
     const createdAt = now();
@@ -224,6 +247,102 @@ export function openBrainStore(
     void storeEmbedding(db, id, 1, hash, input.title, input.content).catch(() => {});
     return { memory: createdMemory, replayed: false };
   };
+  // The index write reservation covers validation, rename and SQL commit.
+  // A durable undo record survives a killed writer.
+  function replace<T>(operation: (write: (row: MemoryRow, next: string, newScope?: string) => void) => T): T {
+    let wrote = false;
+    let result: T;
+    try {
+      result = db.transaction(() => {
+        recoverReplacements(db, layout);
+        const value = operation((row, next, newScope) => {
+          const current = readMemoryFile(layout, row.id);
+          if (!("text" in current) || !verifyText(row, current.text).ok) throw integrityError("content_mismatch");
+          const history = newScope ? movedHistory(db, layout, row, newScope) : [];
+          saveReplacement(layout, row.id, {
+            previous: current.text, nextHash: sha256Text(next),
+            history: history.map(({ revision, previous, nextHash }) => ({ revision, previous, nextHash })),
+          });
+          wrote = true;
+          if (!newScope) copyRevision(layout, row.id, row.revision, current.text);
+          hooks.beforeRename?.();
+          writeMemoryFile(layout, row.id, next);
+          for (const h of history) {
+            if (revisionFile(layout, row.id, h.revision, h.next) !== h.next) throw integrityError("missing_file");
+          }
+          hooks.afterRename?.();
+        });
+        hooks.beforeIndexCommit?.();
+        return value;
+      }).immediate();
+    } catch (error) {
+      if (wrote) reconcileReplacements(db, layout);
+      throw error;
+    }
+    hooks.afterIndexCommit?.();
+    if (wrote) reconcileReplacements(db, layout);
+    return result;
+  }
+
+  function revise(id: string, input: BrainUpdateInput, archive: boolean): BrainMemory {
+    assertId(id);
+    const memory = replace(write => {
+      const row = mustRow(db, id);
+      if (row.durability !== "committed") throw new BrainError("That memory is not ready.", 409, "integrity");
+      if (row.status !== "active") {
+        throw archive ? new BrainError("This memory is already archived.", 409, "already_archived")
+          : new BrainError("Archived memories cannot be edited.", 409, "archived");
+      }
+      if (row.revision !== input.expectedRevision) throw revisionConflict();
+      const verified = verifyRow(layout, row);
+      if (!verified.ok) throw integrityError(verified.code);
+      const title = input.title ?? row.title;
+      const kind = (input.kind ?? row.kind) as BrainKind;
+      const content = input.content ?? verified.body;
+      if (!archive && containsCredentialMaterial(`${title}\n${content}`)) {
+        throw new BrainError("Brain refused text that looks like a secret or credential.", 400, "credential_refused");
+      }
+      const updatedAt = now();
+      const revision = row.revision + 1;
+      const hash = sha256Text(content);
+      const status: BrainStatusValue = archive ? "archived" : "active";
+      const archivedAt = archive ? updatedAt : null;
+      const header = { ...headerFromRow(row), title, kind, revision, status, updatedAt, archivedAt, contentSha256: hash };
+      const changed = db.run(
+        `UPDATE brain_memories
+         SET title=?, kind=?, content_sha256=?, byte_length=?, body=?, revision=?, updated_at=?, status=?, archived_at=?
+         WHERE id=? AND revision=? AND status='active' AND durability='committed'`,
+        [title, kind, hash, byteLength(content), content, revision, updatedAt, status, archivedAt, id, row.revision],
+      ).changes;
+      if (changed !== 1) throw revisionConflict();
+      db.run(
+        `INSERT INTO brain_revisions (memory_id, revision, content_sha256, byte_length, title, kind, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, revision, hash, byteLength(content), title, kind, status, updatedAt],
+      );
+      write(row, encodeMemoryFile(header, content));
+      return readCommitted(db, layout, id);
+    });
+    if (!archive) void storeEmbedding(db, id, memory.revision, memory.contentSha256, memory.title, memory.content);
+    return memory;
+  }
+
+  // Search and index counts use the same checked file as an Owner read.
+  // Orphaned projects stay available for explicit recovery by ID only.
+  function eligible(row: MemoryRow): boolean {
+    if (row.durability !== "committed" || !isBrainMemoryId(row.id)) return false;
+    const bound = row.scope_kind === "company" ? row.scope_id === brainCompanyScope().id
+      : row.scope_kind === "project" && projects.isRegistered(row.scope_id);
+    if (!bound || !verifyRow(layout, row).ok) return false;
+    if (options.decisions && parseProvenance(row.provenance_json).source === "automatic-extraction") {
+      const link = db.query<{ request_id: string }, [string]>("SELECT request_id FROM brain_requests WHERE memory_id=?").get(row.id);
+      if (link && !options.decisions.query(
+        "SELECT 1 FROM brain_extraction_candidates WHERE id=? AND status='approved' AND memory_id=?",
+      ).get(link.request_id, row.id)) return false;
+    }
+    return true;
+  }
+
   const store: BrainStore = {
     get db() {
       return db;
@@ -233,6 +352,49 @@ export function openBrainStore(
     },
     create(input) {
       return createWith(input, PROVENANCE);
+    },
+    publishApproval(decisions, candidateId) {
+      const reserved = db.transaction(() => {
+        const record = decisions.query<Publication, [string]>(
+          `SELECT c.* FROM brain_approval_publications p
+           JOIN brain_extraction_candidates c ON c.id=p.candidate_id AND c.memory_id=p.memory_id AND c.decided_at=p.decided_at
+           WHERE p.candidate_id=? AND p.published_at IS NULL AND c.status='approved' AND c.decision_reason IS NULL`,
+        ).get(candidateId);
+        if (!record) return null;
+        hooks.afterApprovalDecision?.();
+        const parsed = parseBrainCreate({
+          scopeKind: record.scope_kind,
+          ...(record.scope_kind === "project" ? { projectPath: record.scope_id } : {}),
+          title: record.title, kind: record.kind, content: record.content,
+        });
+        if (!parsed.ok) throw new BrainError(parsed.error, parsed.status, parsed.code);
+        const input = parsed.value;
+        const scope = resolveScope(input.scopeKind, input.projectPath, projects);
+        const payload = sha256Text(canonicalPayload(input, scope.id));
+        const prior = requestRow(db, candidateId);
+        if (prior) {
+          if (prior.memory_id !== record.memory_id || prior.payload_sha256 !== payload) throw integrityError("metadata_mismatch");
+          return record.memory_id;
+        }
+        const hash = sha256Text(input.content);
+        const header = headerFrom(record.memory_id, scope, input.title, input.kind, "active", 1, record.decided_at, record.decided_at, null, hash);
+        const provenance: BrainExtractionProvenance = {
+          source: "automatic-extraction", approval: "explicit", approvedBy: "owner",
+          sourceEventKind: record.source_event_kind, sourceRecordIds: JSON.parse(record.source_record_ids_json),
+          extractionMethod: record.extraction_method, confidence: record.confidence, supersedesMemoryId: record.supersedes_memory_id,
+          note: `Extracted from ${record.source_event_kind}. Approved by Owner.`,
+        };
+        insertPending(db, header, input.content, hash, record.decided_at, candidateId, payload, provenance);
+        return record.memory_id;
+      }).immediate();
+      if (!reserved) return null;
+      const memory = db.transaction(() => finishPending(db, layout, reserved, hooks)).immediate();
+      hooks.afterPublication?.();
+      const acknowledged = decisions.run(
+        "UPDATE brain_approval_publications SET published_at=? WHERE candidate_id=? AND memory_id=? AND published_at IS NULL",
+        [now(), candidateId, reserved],
+      ).changes;
+      return acknowledged === 1 ? memory : null;
     },
     createFromProposal(input, provenance) {
       if (
@@ -268,12 +430,7 @@ export function openBrainStore(
       }
       const scope = resolveScope(input.scopeKind, input.projectPath, projects);
       const payloadHash = sha256Text(canonicalPayload(input, scope.id));
-      const prior = requestRow(db, requestId);
-      if (!prior) return null;
-      if (prior.payload_sha256 !== payloadHash) {
-        throw new BrainError("That submission was already used for a different memory.", 409, "duplicate_request");
-      }
-      return finishPending(db, layout, prior.memory_id, hooks);
+      return replayRequest(requestId, payloadHash, scope);
     },
     likelyDuplicate(input) {
       const scope = resolveScope(input.scopeKind, input.projectPath, projects);
@@ -321,10 +478,9 @@ export function openBrainStore(
       const memories: BrainMemorySummary[] = [];
       for (const row of rows) {
         if (memories.length > query.limit) break;
-        const verified = verifyRow(layout, row);
-        if (!verified.ok) continue;
+        if (!eligible(row)) continue;
         if (!sameScope(row, scope) && !(query.inheritCompany && row.scope_kind === "company" && row.scope_id === company.id)) continue;
-        memories.push(toSummary(row, verified.body));
+        memories.push(toSummary(row, row.body));
       }
       const truncated = memories.length > query.limit;
       return { memories: memories.slice(0, query.limit), truncated };
@@ -335,128 +491,35 @@ export function openBrainStore(
       return readCommitted(db, layout, id);
     },
     update(id, input) {
-      assertId(id);
-      const row = mustRow(db, id);
-      if (row.durability !== "committed") throw new BrainError("That memory is not ready.", 409, "integrity");
-      if (row.status !== "active") throw new BrainError("Archived memories cannot be edited.", 409, "archived");
-      if (row.revision !== input.expectedRevision) {
-        throw new BrainError("This memory changed. Reload it and try again.", 409, "revision_conflict");
-      }
-      const verified = verifyRow(layout, row);
-      if (!verified.ok) throw integrityError(verified.code);
-      const title = input.title ?? row.title;
-      const kind = (input.kind ?? row.kind) as BrainKind;
-      const content = input.content ?? verified.body;
-      if (containsCredentialMaterial(`${title}\n${content}`)) {
-        throw new BrainError("Brain refused text that looks like a secret or credential.", 400, "credential_refused");
-      }
-      const updatedAt = now();
-      const revision = row.revision + 1;
-      const hash = sha256Text(content);
-      const scope = { kind: row.scope_kind as BrainScope["kind"], id: row.scope_id };
-      const header = headerFrom(id, scope, title, kind, "active", revision, row.created_at, updatedAt, null, hash);
-      const nextFile = encodeMemoryFile(header, content);
-      const currentFile = readMemoryFile(layout, id);
-      if ("text" in currentFile) copyRevision(layout, id, row.revision, currentFile.text);
-      writeMemoryFile(layout, id, nextFile);
-      const tx = db.transaction(() => {
-        const changed = db.run(
-          `UPDATE brain_memories
-           SET title = ?, kind = ?, content_sha256 = ?, byte_length = ?, body = ?, revision = ?, updated_at = ?
-           WHERE id = ? AND revision = ? AND status = 'active' AND durability = 'committed'`,
-          [title, kind, hash, byteLength(content), content, revision, updatedAt, id, row.revision],
-        ).changes;
-        if (changed !== 1) throw new BrainError("This memory changed. Reload it and try again.", 409, "revision_conflict");
-        db.run(
-          `INSERT INTO brain_revisions (memory_id, revision, content_sha256, byte_length, title, kind, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`,
-          [id, revision, hash, byteLength(content), title, kind, updatedAt],
-        );
-      });
-      tx();
-      const updatedMemory = readCommitted(db, layout, id);
-      void storeEmbedding(db, id, revision, hash, title, content).catch(() => {});
-      return updatedMemory;
+      return revise(id, input, false);
     },
     archive(id, expectedRevision) {
-      assertId(id);
-      const row = mustRow(db, id);
-      if (row.status === "archived") throw new BrainError("This memory is already archived.", 409, "already_archived");
-      if (row.durability !== "committed") throw new BrainError("That memory is not ready.", 409, "integrity");
-      if (row.revision !== expectedRevision) {
-        throw new BrainError("This memory changed. Reload it and try again.", 409, "revision_conflict");
-      }
-      const verified = verifyRow(layout, row);
-      if (!verified.ok) throw integrityError(verified.code);
-      const archivedAt = now();
-      const revision = row.revision + 1;
-      const scope = { kind: row.scope_kind as BrainScope["kind"], id: row.scope_id };
-      const header = headerFrom(
-        id,
-        scope,
-        row.title,
-        row.kind as BrainKind,
-        "archived",
-        revision,
-        row.created_at,
-        archivedAt,
-        archivedAt,
-        row.content_sha256,
-      );
-      const currentFile = readMemoryFile(layout, id);
-      if ("text" in currentFile) copyRevision(layout, id, row.revision, currentFile.text);
-      writeMemoryFile(layout, id, encodeMemoryFile(header, verified.body));
-      const tx = db.transaction(() => {
-        const changed = db.run(
-          `UPDATE brain_memories
-           SET status = 'archived', archived_at = ?, revision = ?, updated_at = ?
-           WHERE id = ? AND revision = ? AND status = 'active' AND durability = 'committed'`,
-          [archivedAt, revision, archivedAt, id, row.revision],
-        ).changes;
-        if (changed !== 1) throw new BrainError("This memory changed. Reload it and try again.", 409, "revision_conflict");
-        db.run(
-          `INSERT INTO brain_revisions (memory_id, revision, content_sha256, byte_length, title, kind, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'archived', ?)`,
-          [id, revision, row.content_sha256, row.byte_length, row.title, row.kind, archivedAt],
-        );
-      });
-      tx();
-      return readCommitted(db, layout, id);
+      return revise(id, { expectedRevision }, true);
     },
-    rebindProjectScope(oldProjectPath, newProjectPath) {
-      if (oldProjectPath === newProjectPath) {
-        return { reboundCount: 0, memoryIds: [] };
-      }
+    rebindProjectScope(oldProjectPath, newProjectPath, onPrepared) {
+      if (oldProjectPath === newProjectPath) return { reboundCount: 0, memoryIds: [] };
       reconcilePending(db, layout);
-      const rows = db.query(
-        "SELECT * FROM brain_memories WHERE scope_kind = 'project' AND scope_id = ?",
-      ).all(oldProjectPath) as MemoryRow[];
-      const memoryIds: string[] = [];
-      for (const row of rows) {
-        const file = readMemoryFile(layout, row.id);
-        if ("text" in file) {
-          const decoded = decodeMemoryFile(file.text);
-          if (decoded.ok) {
-            const nextHeader = {
-              ...decoded.header,
-              scopeId: newProjectPath,
-            };
-            const nextText = encodeMemoryFile(nextHeader, decoded.body);
-            writeMemoryFile(layout, row.id, nextText);
-          }
+      return replace(write => {
+        if (db.query("SELECT 1 FROM brain_memories WHERE scope_kind='project' AND scope_id=? LIMIT 1").get(newProjectPath)) {
+          throw new BrainError("The destination already owns Brain memories.", 409, "scope_conflict");
         }
-        memoryIds.push(row.id);
-      }
-      if (memoryIds.length > 0) {
-        const tx = db.transaction(() => {
-          db.run(
-            "UPDATE brain_memories SET scope_id = ? WHERE scope_kind = 'project' AND scope_id = ?",
-            [newProjectPath, oldProjectPath],
-          );
-        });
-        tx();
-      }
-      return { reboundCount: memoryIds.length, memoryIds };
+        const rows = db.query("SELECT * FROM brain_memories WHERE scope_kind='project' AND scope_id=?").all(oldProjectPath) as MemoryRow[];
+        for (const row of rows) {
+          if (row.durability !== "committed") throw new BrainError("A memory is still pending.", 409, "integrity");
+          const verified = verifyRow(layout, row);
+          if (!verified.ok) throw integrityError(verified.code);
+          const header = { ...headerFromRow(row), scopeId: newProjectPath };
+          write(row, encodeMemoryFile(header, verified.body), newProjectPath);
+        }
+        const changed = db.run(
+          "UPDATE brain_memories SET scope_id=? WHERE scope_kind='project' AND scope_id=?",
+          [newProjectPath, oldProjectPath],
+        ).changes;
+        if (changed !== rows.length) throw revisionConflict();
+        const memoryIds = rows.map(row => row.id);
+        onPrepared?.(memoryIds);
+        return { reboundCount: rows.length, memoryIds };
+      });
     },
     status() {
       reconcilePending(db, layout);
@@ -471,6 +534,10 @@ export function openBrainStore(
         indexed.add(row.id);
         if (row.durability === "pending") {
           pending += 1;
+          if (db.query("SELECT 1 FROM brain_requests WHERE memory_id=? AND request_id LIKE 'quarantine/%'").get(row.id)) {
+            issues.push({ memoryId: row.id, code: "unapproved_extraction", detail: "The candidate lacks matching approval. Its bytes are retained outside retrieval." });
+            continue;
+          }
           const verified = verifyRow(layout, row);
           issues.push(verified.ok
             ? { memoryId: row.id, code: "pending_missing_file", detail: "Pending row still has a matching file and was not promoted." }
@@ -539,19 +606,22 @@ export function openBrainStore(
     },
     async searchReport(query) {
       reconcilePending(db, layout);
-      return searchMemories(db, query);
+      const validate = () => resolveScope(query.scopeKind, query.projectPath, projects);
+      const scope = validate();
+      return searchMemories(db, { ...query, projectPath: scope.kind === "project" ? scope.id : undefined }, eligible, validate);
     },
     getEmbeddingStatus() {
-      return getEmbeddingStatus(db);
+      reconcilePending(db, layout);
+      return getEmbeddingStatus(db, eligible);
     },
     async rebuildEmbeddings() {
       reconcilePending(db, layout);
-      return rebuildEmbeddings(db);
+      return rebuildEmbeddings(db, eligible);
     },
     findRelated(memoryId) {
       assertId(memoryId);
       const row = mustRow(db, memoryId);
-      return findRelatedMemories(db, memoryId, row.scope_kind as BrainScopeKind, row.scope_id);
+      return findRelatedMemories(db, memoryId, row.scope_kind as BrainScopeKind, row.scope_id, eligible);
     },
     isProjectRegistered(projectPath) {
       return projects.isRegistered(projectPath);
@@ -561,8 +631,70 @@ export function openBrainStore(
       db.close();
     },
   };
-  reconcilePending(db, layout);
-  return store;
+  try {
+    if (options.decisions) {
+      const app = options.decisions;
+      quarantineUnapproved(db, app);
+      const pending = app.query<{ candidate_id: string }, []>(
+        "SELECT candidate_id FROM brain_approval_publications WHERE published_at IS NULL",
+      ).all();
+      for (const { candidate_id } of pending) {
+        try {
+          const m = store.publishApproval(app, candidate_id);
+          if (m) void storeEmbedding(db, m.id, m.revision, m.contentSha256, m.title, m.content);
+        } catch (error) {
+          // Unregistered projects may return later. Leave the receipt open.
+          if (!(error instanceof BrainError && error.code === "project_not_registered")) throw error;
+        }
+      }
+    }
+    reconcilePending(db, layout);
+    recoverLegacyReplacements(db, layout);
+    return store;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+interface Publication {
+  memory_id: string;
+  decided_at: number;
+  scope_kind: string;
+  scope_id: string;
+  title: string;
+  kind: string;
+  content: string;
+  source_event_kind: string;
+  source_record_ids_json: string;
+  extraction_method: BrainExtractionProvenance["extractionMethod"];
+  confidence: number;
+  supersedes_memory_id: string | null;
+}
+
+// A pre-158 failure could expose a file while its candidate was pending or
+// rejected. Keep those bytes and the request identity for manual recovery.
+// The slash prevents an Owner request from accidentally replaying this row.
+function quarantineUnapproved(index: Database, app: Database) {
+  const requests = index.query<{ id: string; request_id: string; provenance_json: string }, []>(
+    `SELECT m.id,r.request_id,m.provenance_json FROM brain_requests r JOIN brain_memories m ON m.id=r.memory_id
+     WHERE r.request_id NOT LIKE 'quarantine/%'`,
+  ).all();
+  const approved = (id: string, candidate: string) => !!app.query(
+    "SELECT 1 FROM brain_extraction_candidates WHERE id=? AND status='approved' AND memory_id=?",
+  ).get(candidate, id);
+  for (const row of requests) {
+    if (!isBrainMemoryId(row.request_id) || parseProvenance(row.provenance_json).source !== "automatic-extraction") continue;
+    if (approved(row.id, row.request_id)) continue;
+    index.transaction(() => {
+      if (approved(row.id, row.request_id)) return;
+      const changed = index.run(
+        "UPDATE brain_requests SET request_id=? WHERE request_id=? AND memory_id=?",
+        [`quarantine/${row.request_id}/${row.id}`, row.request_id, row.id],
+      ).changes;
+      if (changed) index.run("UPDATE brain_memories SET durability='pending' WHERE id=?", [row.id]);
+    }).immediate();
+  }
 }
 
 function ensureSchema(db: Database): void {
@@ -676,8 +808,94 @@ function finishPending(db: Database, layout: BrainLayout, id: string, hooks: Bra
   return readCommitted(db, layout, id);
 }
 
+function revisionConflict(): BrainError {
+  return new BrainError("This memory changed. Reload it and try again.", 409, "revision_conflict");
+}
+
+function movedHistory(db: Database, layout: BrainLayout, row: MemoryRow, newScope: string) {
+  const revisions = db.query<{ revision: number; content_sha256: string }, [string]>(
+    "SELECT revision, content_sha256 FROM brain_revisions WHERE memory_id=? ORDER BY revision",
+  ).all(row.id);
+  if (revisions.length !== row.revision) throw integrityError("metadata_mismatch");
+  return revisions.flatMap(({ revision, content_sha256 }, index) => {
+    if (revision !== index + 1) throw integrityError("metadata_mismatch");
+    const previous = revisionFile(layout, row.id, revision);
+    // A rolled-back edit may have already saved a copy of the current revision.
+    if (previous == null && revision === row.revision) return [];
+    if (previous == null) throw integrityError("missing_file");
+    const file = decodeMemoryFile(previous);
+    if (!file.ok || file.header.id !== row.id || file.header.scopeKind !== "project" || file.header.scopeId !== row.scope_id ||
+        file.header.revision !== revision || file.header.contentSha256 !== content_sha256 || sha256Text(file.body) !== content_sha256) {
+      throw integrityError("metadata_mismatch");
+    }
+    const next = encodeMemoryFile({ ...file.header, scopeId: newScope }, file.body);
+    return [{ revision, previous, next, nextHash: sha256Text(next) }];
+  });
+}
+
+function reconcileReplacements(db: Database, layout: BrainLayout) {
+  if (replacementIds(layout).length) db.transaction(() => recoverReplacements(db, layout)).immediate();
+}
+
+// Older writers copied the current revision immediately before replacing it.
+// This extra copy plus a canonical, same-scope successor identifies the old
+// interrupted-write shape. A missing, unfamiliar or edited file stays put.
+function recoverLegacyReplacements(db: Database, layout: BrainLayout) {
+  const rows = db.query<{ id: string; revision: number }, []>(
+    "SELECT id,revision FROM brain_memories WHERE status='active' AND durability='committed'",
+  ).all();
+  for (const { id, revision } of rows) {
+    if (!revisionFile(layout, id, revision)) continue;
+    db.transaction(() => {
+      const row = mustRow(db, id);
+      if (row.revision !== revision || row.status !== "active" || row.durability !== "committed") return;
+      const previous = revisionFile(layout, id, revision);
+      const current = readMemoryFile(layout, id);
+      if (!previous || !verifyText(row, previous).ok || !("text" in current) || current.text === previous) return;
+      const next = decodeMemoryFile(current.text);
+      if (!next.ok) return;
+      const h = next.header;
+      if (h.id !== id || h.revision !== revision + 1 || h.createdAt !== row.created_at ||
+          h.scopeKind !== row.scope_kind || h.scopeId !== row.scope_id || h.contentSha256 !== sha256Text(next.body) ||
+          encodeMemoryFile(h, next.body) !== current.text) return;
+      if (h.status === "archived" && (next.body !== row.body || h.title !== row.title || h.kind !== row.kind || h.archivedAt !== h.updatedAt)) return;
+      preserveInterruptedFile(layout, id, sha256Text(current.text), current.text);
+      writeMemoryFile(layout, id, previous);
+    }).immediate();
+  }
+}
+
+function recoverReplacements(db: Database, layout: BrainLayout) {
+  for (const id of replacementIds(layout)) {
+    const row = mustRow(db, id);
+    const entry = readReplacement(layout, id);
+    const file = readMemoryFile(layout, id);
+    if (!("text" in file)) continue;
+    if (verifyText(row, entry.previous).ok) {
+      // SQLite rolled back. Only undo bytes known to be ours.
+      if (file.text !== entry.previous && sha256Text(file.text) !== entry.nextHash) continue;
+      for (const item of entry.history) {
+        const text = revisionFile(layout, id, item.revision);
+        if (text === item.previous) continue;
+        const old = decodeMemoryFile(item.previous);
+        if (!old.ok || old.header.id !== id || old.header.scopeId !== row.scope_id || old.header.revision !== item.revision ||
+            !text || sha256Text(text) !== item.nextHash) throw integrityError("metadata_mismatch");
+        revisionFile(layout, id, item.revision, item.previous);
+      }
+      if (file.text !== entry.previous) writeMemoryFile(layout, id, entry.previous);
+    } else if (sha256Text(file.text) !== entry.nextHash || !verifyText(row, file.text).ok) {
+      continue;
+    }
+    clearReplacement(layout, id);
+  }
+}
+
 function reconcilePending(db: Database, layout: BrainLayout): void {
-  const rows = db.query("SELECT * FROM brain_memories WHERE durability = 'pending'").all() as MemoryRow[];
+  reconcileReplacements(db, layout);
+  const rows = db.query(
+    `SELECT * FROM brain_memories m WHERE durability='pending'
+     AND NOT EXISTS (SELECT 1 FROM brain_requests WHERE memory_id=m.id AND request_id LIKE 'quarantine/%')`,
+  ).all() as MemoryRow[];
   for (const row of rows) {
     const verified = verifyRow(layout, row);
     if (verified.ok) markCommitted(db, row.id);
@@ -699,7 +917,11 @@ function verifyRow(layout: BrainLayout, row: MemoryRow): { ok: true; body: strin
   const file = readMemoryFile(layout, row.id);
   if ("missing" in file) return { ok: false, code: "missing_file" };
   if ("rejected" in file) return { ok: false, code: "path_rejected" };
-  const decoded = decodeMemoryFile(file.text);
+  return verifyText(row, file.text);
+}
+
+function verifyText(row: MemoryRow, text: string): { ok: true; body: string } | { ok: false; code: BrainIntegrityIssue["code"] } {
+  const decoded = decodeMemoryFile(text);
   if (!decoded.ok) return { ok: false, code: "metadata_mismatch" };
   const header = decoded.header;
   const hash = sha256Text(decoded.body);

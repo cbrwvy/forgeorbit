@@ -1267,16 +1267,36 @@ export class ActivityJournalCore {
       const seq = typeof idOrSequence === "number" ? idOrSequence : parseInt(idOrSequence, 10);
       const row = this.db
         .query<ActivityEventRecord, [number, string]>(
-          `SELECT * FROM activity_events WHERE sequence_id = ? OR id = ? LIMIT 1`,
+          `${this.readEvents()} WHERE sequence_id = ? OR id = ? LIMIT 1`,
         )
         .get(seq, String(idOrSequence));
       return row ? this.mapRow(row) : null;
     }
 
     const row = this.db
-      .query<ActivityEventRecord, [string]>(`SELECT * FROM activity_events WHERE id = ? LIMIT 1`)
+      .query<ActivityEventRecord, [string]>(`${this.readEvents()} WHERE id = ? LIMIT 1`)
       .get(String(idOrSequence));
     return row ? this.mapRow(row) : null;
+  }
+
+  private hasRelinkHistory(): boolean {
+    // Older read-only profiles can be inspected before the relink migration.
+    return !!this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_relinked_activity'").get();
+  }
+
+  private readEvents(): string {
+    if (!this.hasRelinkHistory()) return "SELECT * FROM activity_events";
+    return `SELECT * FROM activity_events LEFT JOIN
+      (SELECT sequence_id AS mapped_sequence, project_path AS current_path FROM project_relinked_activity)
+      ON mapped_sequence = activity_events.sequence_id`;
+  }
+
+  private projectFilter(projectPath: string, params: (string | number)[]): string {
+    params.push(projectPath);
+    if (!this.hasRelinkHistory()) return "project_path = ?";
+    params.push(projectPath);
+    return `((project_path = ? AND sequence_id NOT IN (SELECT sequence_id FROM project_relinked_activity))
+      OR sequence_id IN (SELECT sequence_id FROM project_relinked_activity WHERE project_path = ?))`;
   }
 
   /**
@@ -1312,8 +1332,7 @@ export class ActivityJournalCore {
       if (typeof filter.projectPath !== "string" || !filter.projectPath.trim()) {
         throw new ActivityJournalError("Invalid projectPath.", 400);
       }
-      conditions.push("project_path = ?");
-      params.push(filter.projectPath);
+      conditions.push(this.projectFilter(filter.projectPath, params));
     }
 
     if (filter.actorType !== undefined) {
@@ -1471,7 +1490,7 @@ export class ActivityJournalCore {
     const orderClause = direction === "backward" ? "ORDER BY sequence_id DESC" : "ORDER BY sequence_id ASC";
 
     // Fetch limit + 1 to reliably determine hasMore without a separate COUNT query
-    const sql = `SELECT * FROM activity_events ${whereClause} ${orderClause} LIMIT ?`;
+    const sql = `${this.readEvents()} ${whereClause} ${orderClause} LIMIT ?`;
     params.push(limit + 1);
 
     const rows = this.db.query<ActivityEventRecord, typeof params>(sql).all(...params);
@@ -1496,8 +1515,7 @@ export class ActivityJournalCore {
     const params: (string | number)[] = [];
 
     if (filter.projectPath) {
-      conditions.push("project_path = ?");
-      params.push(filter.projectPath);
+      conditions.push(this.projectFilter(filter.projectPath, params));
     }
     if (filter.actorType) {
       conditions.push("actor_type = ?");
@@ -1521,7 +1539,7 @@ export class ActivityJournalCore {
     return row?.count ?? 0;
   }
 
-  private mapRow(row: ActivityEventRecord): ActivityEvent {
+  private mapRow(row: ActivityEventRecord & { mapped_sequence?: number | null; current_path?: string | null }): ActivityEvent {
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(row.payload_json);
@@ -1535,6 +1553,7 @@ export class ActivityJournalCore {
       eventType: row.event_type,
       schemaVersion: row.schema_version,
       projectPath: row.project_path,
+      ...(row.mapped_sequence != null ? { currentProjectPath: row.current_path ?? null } : {}),
       actorType: row.actor_type,
       actorId: row.actor_id,
       targetType: row.target_type,

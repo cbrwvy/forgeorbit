@@ -58,6 +58,18 @@ function parseBody(raw: string): AutonomyPolicyBody {
   return JSON.parse(raw) as AutonomyPolicyBody;
 }
 
+/** Allow a concurrent admission to finish its short write transaction. Restore
+ * the connection's original wait policy before returning to other services. */
+export function policyTransaction<T>(commit: () => T): T {
+  const prior = db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()!.timeout;
+  if (prior < 500) db.exec("PRAGMA busy_timeout = 500");
+  try {
+    return db.transaction(commit).immediate();
+  } finally {
+    if (prior < 500) db.exec(`PRAGMA busy_timeout = ${prior}`);
+  }
+}
+
 export class AutonomyPolicyStore {
   insertPolicy(row: Omit<PolicyRow, "createdAt" | "updatedAt"> & { createdAt?: number }): PolicyRow {
     const at = row.createdAt ?? Date.now();
@@ -136,7 +148,7 @@ export class AutonomyPolicyStore {
       `SELECT p.id, p.revision, p.status, p.mode, p.body_json, p.digest, p.created_at, p.updated_at
        FROM autonomy_policies p
        JOIN (SELECT id, MAX(revision) AS revision FROM autonomy_policies GROUP BY id) latest
-         ON latest.id = p.id AND latest.revision = p.revision
+         ON latest.id = p.id AND (latest.revision = p.revision OR p.status IN ('active', 'paused'))
        ORDER BY p.updated_at DESC`,
     ).all();
     return rows.map((row) => ({
@@ -206,7 +218,7 @@ export class AutonomyPolicyStore {
   }
 
   listActivations(): ActivationRow[] {
-    const rows = db.query<{ id: string }, []>(`SELECT id FROM autonomy_activations ORDER BY activated_at DESC`).all();
+    const rows = db.query<{ id: string }, []>(`SELECT id FROM autonomy_activations ORDER BY activated_at DESC, revision DESC`).all();
     return rows.map((row) => this.getActivation(row.id)!).filter(Boolean);
   }
 
@@ -214,7 +226,20 @@ export class AutonomyPolicyStore {
     return this.listActivations().filter((row) => row.status === "active" || row.status === "paused");
   }
 
-  insertReservation(row: Omit<ReservationRow, "id"> & { id?: string }): ReservationRow {
+  openForPolicy(id: string): ActivationRow[] {
+    return this.activeActivations().filter(row => row.policyId === id).sort((a, b) => b.revision - a.revision);
+  }
+
+  carryUsage(activation: ActivationRow): void {
+    db.run(`INSERT OR IGNORE INTO autonomy_action_coverage (reservation_id, activation_id)
+      SELECT c.reservation_id, ? FROM autonomy_action_coverage c
+      JOIN autonomy_action_reservations r ON r.id = c.reservation_id
+      JOIN autonomy_activations a ON a.id = c.activation_id
+      WHERE a.policy_id = ? AND a.revision < ? AND r.status IN ('consumed','released')
+        AND r.action IN ('launch_task','run_qc')`, [activation.id, activation.policyId, activation.revision]);
+  }
+
+  insertReservation(row: Omit<ReservationRow, "id"> & { id?: string }, covering: string[] = [row.activationId]): ReservationRow {
     const id = row.id ?? randomUUID();
     const at = Date.now();
     db.run(
@@ -236,6 +261,9 @@ export class AutonomyPolicyStore {
         at,
       ],
     );
+    for (const activationId of new Set([row.activationId, ...covering])) {
+      db.run("INSERT INTO autonomy_action_coverage (reservation_id, activation_id) VALUES (?, ?)", [id, activationId]);
+    }
     return { ...row, id };
   }
 
@@ -245,7 +273,9 @@ export class AutonomyPolicyStore {
       mission_id: string | null; task_id: string | null; project_path: string | null; status: ReservationRow["status"];
     }, [string, string]>(
       `SELECT id, activation_id, policy_id, revision, action, target_key, mission_id, task_id, project_path, status
-       FROM autonomy_action_reservations WHERE activation_id = ? AND target_key = ?`,
+       FROM autonomy_action_reservations WHERE id IN (
+         SELECT reservation_id FROM autonomy_action_coverage WHERE activation_id = ?
+       ) AND target_key = ? ORDER BY status != 'cancelled' DESC, created_at DESC LIMIT 1`,
     ).get(activationId, targetKey);
     if (!row) return null;
     return {
@@ -263,31 +293,29 @@ export class AutonomyPolicyStore {
   }
 
   setReservationStatus(id: string, status: ReservationRow["status"], outcome?: Record<string, unknown>): void {
-    db.run(
-      `UPDATE autonomy_action_reservations SET status = ?, outcome_json = COALESCE(?, outcome_json), updated_at = ? WHERE id = ?`,
-      [status, outcome ? JSON.stringify(outcome) : null, Date.now(), id],
-    );
+    policyTransaction(() => db.run(
+      `UPDATE autonomy_action_reservations SET status = ?, outcome_json = COALESCE(?, outcome_json), updated_at = ?
+       WHERE id = ? AND status = ?`,
+      [status, outcome ? JSON.stringify(outcome) : null, Date.now(), id, status === "released" ? "consumed" : "reserved"],
+    ));
   }
 
-  countLaunches(activationId: string): { used: number; inFlight: number } {
-    const rows = db.query<{ status: string }, [string]>(
-      `SELECT status FROM autonomy_action_reservations WHERE activation_id = ? AND action = 'launch_task'`,
-    ).all(activationId);
-    let used = 0;
-    let inFlight = 0;
-    for (const row of rows) {
-      if (row.status === "cancelled") continue;
-      used += 1;
-      if (row.status === "reserved" || row.status === "consumed") inFlight += 1;
-    }
-    return { used, inFlight };
+  countLaunches(activationId: string, excludeId: string | null = null): { used: number; inFlight: number } {
+    return db.query<{ used: number; inFlight: number }, [string, string | null]>(
+      `SELECT COUNT(*) FILTER (WHERE r.action = 'launch_task') AS used,
+              COUNT(*) FILTER (WHERE r.status IN ('reserved', 'consumed')) AS inFlight
+       FROM autonomy_action_coverage c JOIN autonomy_action_reservations r ON r.id = c.reservation_id
+       WHERE c.activation_id = ? AND r.id IS NOT ? AND r.status != 'cancelled'
+         AND r.action IN ('launch_task','run_qc')`,
+    ).get(activationId, excludeId)!;
   }
 
   cancelUnclaimed(activationId?: string): number {
     const at = Date.now();
     if (activationId) {
       return db.run(
-        `UPDATE autonomy_action_reservations SET status = 'cancelled', updated_at = ? WHERE activation_id = ? AND status = 'reserved'`,
+        `UPDATE autonomy_action_reservations SET status = 'cancelled', updated_at = ? WHERE status = 'reserved'
+         AND id IN (SELECT reservation_id FROM autonomy_action_coverage WHERE activation_id = ?)`,
         [at, activationId],
       ).changes;
     }
@@ -429,7 +457,8 @@ export class AutonomyPolicyStore {
       active: row.active === 1,
       reason: row.reason,
       activatedAt: row.activated_at,
-      outstanding: JSON.parse(row.outstanding_json) as string[],
+      outstanding: (JSON.parse(row.outstanding_json) as string[]).filter(id =>
+        !db.query("SELECT 1 FROM autonomy_run_stops WHERE run_id = ? AND settled_at IS NOT NULL").get(id)),
     };
   }
 

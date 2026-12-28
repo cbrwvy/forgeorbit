@@ -80,7 +80,7 @@ export function ProjectSidebar({
       className={cn(
         "shell-sidebar relative flex h-full shrink-0 flex-col",
         "transition-[width] duration-200 ease-out motion-reduce:transition-none",
-        collapsed ? "w-14" : "w-60",
+        collapsed ? "w-14" : "w-52",
         compact && !collapsed && "absolute inset-y-0 left-0 z-40",
       )}
       data-testid="project-sidebar"
@@ -153,7 +153,7 @@ export function ProjectSidebar({
                 title={project.path}
                 onClick={() => onOpenProject(project.path)}
                 className={cn(
-                  "glass-nav-item flex min-h-control-sm w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-sm",
+                  "glass-nav-item flex min-h-control-sm w-full items-center gap-2 rounded-2xl px-2.5 py-1.5 text-left text-sm",
                   collapsed && "justify-center px-0",
                 )}
               >
@@ -176,7 +176,17 @@ export function ProjectSidebar({
                 </span>
                 {!collapsed && (
                   <>
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{label}</span>
+                      <span className="mt-1 block h-1 overflow-hidden rounded-full bg-foreground/10" aria-hidden>
+                        {(running > 0 || blocked > 0) && (
+                          <span className="flex h-full">
+                            {blocked > 0 && <span className="h-full bg-warning-solid" style={{ width: `${Math.min(100, blocked * 20)}%` }} />}
+                            {running > 0 && <span className="h-full bg-success-solid" style={{ width: `${Math.min(100, running * 20)}%` }} />}
+                          </span>
+                        )}
+                      </span>
+                    </span>
                     {nonRunningState && (
                       <span
                         className={cn(
@@ -292,7 +302,7 @@ function SidebarItem({
       title={badge > 0 ? `${label}, ${badge}` : label}
       onClick={onClick}
       className={cn(
-        "glass-nav-item shell-nav-item relative flex min-h-control-sm w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left text-sm text-foreground/85 hover:text-foreground aria-[current=page]:text-foreground [&>svg]:text-muted-foreground aria-[current=page]:[&>svg]:text-primary",
+        "glass-nav-item shell-nav-item relative flex min-h-control-sm w-full items-center gap-2.5 rounded-2xl px-2.5 py-1.5 text-left text-sm text-foreground/85 hover:text-foreground aria-[current=page]:text-foreground [&>svg]:text-muted-foreground aria-[current=page]:[&>svg]:text-primary",
         collapsed && "justify-center px-0",
       )}
     >

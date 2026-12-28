@@ -923,3 +923,30 @@ test("company analytics keeps lifecycle, money, quota and rankings distinct", ()
   expect(json.body).toContain("forgeorbit-analytics");
   expect(JSON.parse(json.body).coverage.timezone).toBe("UTC");
 });
+
+test("manual pool freshness is independent of attribution, verification and truncation", async () => {
+  const { quotaFor } = await import("./resources.ts");
+  const now = Date.now();
+  const accounts = new AccountCore(db, () => now);
+  const a = accounts.createAccount({ provider: "openai", displayName: "Manual freshness" });
+  const q = accounts.createDefinition({ accountId: a.id, scope: "account", unit: { kind: "requests" }, window: "weekly" });
+  const read = () => quotaConsumption({ accountId: a.id }, now, []).pools[0]!;
+  const add = (used: number, observedAt: number) => accounts.recordObservation(q.id, {
+    observedAt, limit: 100, used, remaining: 100 - used, resetAt: now + 1800000, expiresAt: now + 1200000,
+  });
+  expect(read()).toMatchObject({ freshness: "unknown", ownerReported: false, poolDelta: null });
+  add(20, now - 2000);
+  expect(read()).toMatchObject({ freshness: "current", ownerReported: true, poolDelta: null });
+  add(30, now - 1000);
+  expect(read()).toMatchObject({ freshness: "current", ownerReported: true, poolDelta: 10, unattributed: 10, attributed: null });
+  const quota = quotaFor(a.id, accounts, true, now)[0]!;
+  expect(quota.current).toBeNull();
+  expect(compareQuotaDemand(quota, { kind: "unknown", money: null, pricingId: null, source: null }, now, 100).fit).toBe("unknown");
+  expect(quotaConsumption({ accountId: a.id }, now + 1300000, []).pools[0]).toMatchObject({ freshness: "stale" });
+  for (let i = 0; i < 198; i++) add(30, now - 999 + i);
+  expect(read()).toMatchObject({ freshness: "current", truncated: false });
+  add(30, now - 50);
+  expect(read()).toMatchObject({ freshness: "current", truncated: true });
+  add(10, now - 50);
+  expect(read()).toMatchObject({ freshness: "conflict", truncated: true });
+});

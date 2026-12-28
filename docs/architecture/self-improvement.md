@@ -34,7 +34,7 @@ Version rows are insert-only. The first use of the engine installs a SQLite trig
 
 ## Discovery and evaluation
 
-Discovery reads verified production observations and repeated QC reviews (`CHANGES_REQUESTED` or `BLOCKED`). Synthetic rows and evaluation rows are ignored. No observations means no candidate. The built-in preparer is a deterministic draft for the repeated validation-step pattern. It remains the offline fallback.
+Discovery groups independently measured production results separately from reviewer observations. Repeated matching blocking findings from completed `CHANGES_REQUESTED` reviews can suggest a change when the implementation and review runs both succeeded for the same task. Such suggestions and their pending Brain drafts remain unverified. A summary, missing verdict, `BLOCKED` review, unavailable evidence, interrupted run, synthetic run or evaluation result cannot establish a developer failure. Without qualifying observations discovery produces no candidate. The built-in preparer is a deterministic offline draft for the repeated validation-step pattern.
 
 A provider-backed draft uses the existing specialist harness. The fake driver is labeled `synthetic-driver` and `inferenceCompleted: false`. A production driver is not started unless `AGETOR_ALLOW_REAL_IMPROVEMENT_INFERENCE=1`. Without that flag the deterministic preparer runs and no provider request is sent. Cursor and DeepSeek are refused before any spawn. Generated skill text still passes the existing validator. It cannot grant permissions or change policy.
 
@@ -56,7 +56,7 @@ The engine cannot edit the autonomy policy, sandbox, credential store, or these 
 
 ## Brain, journal, and router
 
-Verified QC patterns and measured evaluation results are stored as Brain extraction candidates. A generated hypothesis is labeled as a hypothesis and is not marked as an established fact. Activity Journal records propose, evaluate, activate, and roll back. Head answers for the week, the skill change, the error delta, rollbacks, and repeated QC roles are read from those rows.
+Brain stores reviewer observations and measured evaluation results as separate extraction candidates. A generated hypothesis remains a hypothesis until tested. Activity Journal records proposals, evaluations, activations and rollbacks. Head reports repeated reviewer findings by role and labels them as awaiting independent confirmation.
 
 ## Owner UI
 

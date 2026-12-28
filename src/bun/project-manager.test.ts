@@ -475,10 +475,9 @@ describe("proposals", () => {
   });
 
   test("Git projects retain worktree isolation before canonical creation without creating a development worktree", async () => {
-    // Read-only Git probe against the existing checkout; capture the creation
-    // input instead of persisting or launching any task in the developer repo.
-    const dir = realpathSync(path.resolve(import.meta.dir, "../.."));
-    db.projects.upsert(dir, "Read-only Git capability fixture");
+    // Keep the capability probe independent of how the source tree was packaged.
+    const dir = newProject("Git capability fixture");
+    expect(Bun.spawnSync(["git", "init", "-q"], { cwd: dir }).exitCode).toBe(0);
     try {
       await configure(dir);
       const proposal = await propose(dir);

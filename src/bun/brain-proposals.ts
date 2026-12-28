@@ -76,7 +76,7 @@ export function brainProposalStore(): BrainStore {
       isRegistered(projectPath) {
         return projects.get(projectPath) != null;
       },
-    });
+    }, { decisions: db });
   }
   return storeSingleton;
 }

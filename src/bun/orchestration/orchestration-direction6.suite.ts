@@ -223,11 +223,14 @@ describe("Direction 6: shared slots across projects", () => {
     expect(slots().map((r) => r.taskId)).toEqual([other]);
     expect(runCount(t1)).toBe(0);
     expect(phase(m.id, t1).phaseReason).toContain("slot");
+    const activation = autonomyPolicyStore.getBinding(m.id)!.activationId;
+    expect(autonomyPolicyStore.countLaunches(activation)).toEqual({ used: 0, inFlight: 0 });
     // The refused task is still queued, not failed, and starts once the slot is really free.
     missionStore.releaseTaskReservation(other);
     await tick(m.id);
     expect(runCount(t1)).toBe(1);
     expect(slots().length).toBe(1);
+    expect(autonomyPolicyStore.countLaunches(activation)).toEqual({ used: 1, inFlight: 1 });
     await stopAllRuns();
     await missionScheduler.cancelMission(m.id);
   }, 60000);

@@ -362,7 +362,8 @@ export function createOwnerTrust(options: OwnerTrustOptions = {}): OwnerTrustSer
       if (challenge.consumed_at) {
         return refuse("owner-already-consumed", "This authorization was already used.", { trustClass: enrollment.trust_class, operationDigest: parsedOperation.digest });
       }
-      const facts = factsFor(operation);
+      // Checking a proof or consuming one for an inert fixture never dispatches a worker.
+      const facts = factsFor(operation, consume && readyFor(enrollment));
       const denied = admissionCode(operation, facts);
       if (denied) {
         const burn = denied.code === "owner-policy-stale" || denied.code === "owner-mission-stale" || denied.code === "owner-task-stale" || denied.code === "owner-revoked" || denied.code === "owner-policy-revoked";
@@ -450,7 +451,7 @@ export function createOwnerTrust(options: OwnerTrustOptions = {}): OwnerTrustSer
       if (!parent.ok) return refuse("owner-proof-invalid", "The stored grant is unreadable.");
       const outside = childInsideEnvelope(parent.operation, parsed.operation);
       if (outside) return refuse("owner-envelope", outside, { operationDigest: parsed.digest });
-      const facts = factsFor(parsed.operation);
+      const facts = factsFor(parsed.operation, false);
       if (facts.policyStatus !== "active") return refuse("owner-envelope", "The child operation is not covered by the active policy.", { operationDigest: parsed.digest });
       const denied = admissionCode(parsed.operation, facts);
       if (denied) return refuse(denied.code, denied.reason, { operationDigest: parsed.digest });

@@ -136,7 +136,7 @@ export function HomePage({ tasks, projects, summaries, homeDir, attentionCount, 
         <GettingStarted {...gettingStarted} onChooseTarget={() => targetRef.current?.focus()} />
       )}
 
-      <section className="surface-solid flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3" data-testid="home-head" aria-labelledby="home-head-heading">
+      <section className="home-ask flex flex-wrap items-center justify-between gap-3 rounded-[1.25rem] px-4 py-4" data-testid="home-head" aria-labelledby="home-head-heading">
         <div className="min-w-0 flex-1 basis-56">
           <h2 id="home-head-heading" className="text-sm font-semibold">{tr("home.head_title")}</h2>
           <p className="text-[length:var(--text-secondary)] text-muted-foreground">{tr("home.head_hint")}</p>

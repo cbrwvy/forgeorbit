@@ -34,6 +34,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { sanitizePortableHarnesses } from "./backup-harness-environment.ts";
 import { dlopen, FFIType, toArrayBuffer } from "bun:ffi";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1738,11 +1739,17 @@ export class BackupCore {
       const prevUmask = isIsolated ? process.umask(0o077) : null;
       try {
         this.db.run("VACUUM INTO ?", [tempDbPath]);
+        const copy = new Database(tempDbPath, { readwrite: true, create: false });
+        try {
+          sanitizePortableHarnesses(copy);
+        } finally {
+          copy.close();
+        }
       } catch (err) {
         metadata.state = "failed";
         writeStagingOwnershipMetadata(stagingDir, metadata, false);
         throw new BackupCoreError(
-          `SQLite VACUUM INTO failed: ${(err as Error).message}`,
+          "Could not create the portable SQLite copy.",
           "SQLITE_ERROR",
           err,
         );

@@ -5,7 +5,8 @@
  * (Xenova/paraphrase-multilingual-MiniLM-L12-v2, 384 dimensions, Apache 2.0)
  * executing locally on Apple Silicon / macOS via @xenova/transformers.
  * The model is resolved from the app bundle, then a profile or developer cache.
- * If that model cannot run, search stays lexical and the status says so.
+ * Hybrid can fall back to lexical matching. Semantic-only requests report
+ * that the model is unavailable if they cannot produce a query vector.
  * Apple NLEmbedding is not used: its vectors are a different width and would
  * be reported as this multilingual model.
  *
@@ -20,12 +21,13 @@ import type {
   EmbeddingEngineStatus,
   RelatedMemoryItem,
   SearchMode,
+  ServedSearchMode,
   SemanticSearchQuery,
   SemanticSearchResult,
 } from "../shared/brain/embeddings.ts";
-import type { BrainMemory, BrainScopeKind, BrainStatusValue } from "../shared/brain/document.ts";
+import type { BrainScopeKind, BrainStatusValue } from "../shared/brain/document.ts";
 import { brainCompanyScope, snippetOf } from "../shared/brain/document.ts";
-import type { BrainLayout } from "./brain-files.ts";
+import type { MemoryRow } from "./brain-store.ts";
 
 export const DEFAULT_EMBEDDING_MODEL = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
 export const EMBEDDING_DIMENSION = 384;
@@ -123,9 +125,10 @@ let extractorLoading: Promise<ExtractorFn | null> | null = null;
 let loadFailed = false;
 let forceLexical = false;
 let lastRebuiltTimestamp: number | null = null;
-let testMockVectorGenerator: ((text: string) => number[]) | null = null;
+type MockGenerator = (text: string) => number[] | Promise<number[]>;
+let testMockVectorGenerator: MockGenerator | null = null;
 
-export function setTestMockEmbeddingGenerator(fn: ((text: string) => number[]) | null): void {
+export function setTestMockEmbeddingGenerator(fn: MockGenerator | null): void {
   testMockVectorGenerator = fn;
 }
 
@@ -177,7 +180,7 @@ export async function generateEmbedding(text: string): Promise<{ vector: number[
   if (cleanText.length === 0) return null;
 
   if (testMockVectorGenerator) {
-    const vec = testMockVectorGenerator(cleanText);
+    const vec = await testMockVectorGenerator(cleanText);
     return { vector: vec, dimension: vec.length, model: "test-mock-driver" };
   }
 
@@ -211,7 +214,7 @@ export async function storeEmbedding(
     const textToEmbed = `${title}\n${content}`.trim();
     const embedded = await generateEmbedding(textToEmbed);
     if (!embedded) return false;
-    if (embedded.model !== "test-mock-driver" && embedded.dimension !== EMBEDDING_DIMENSION) return false;
+    if (!validVector(embedded.vector)) return false;
 
     const now = Date.now();
     db.run(
@@ -244,22 +247,34 @@ export function readEmbedding(db: Database, memoryId: string, revision: number):
   }
 }
 
-interface MemorySearchRow {
-  id: string;
-  scope_kind: string;
-  scope_id: string;
-  title: string;
-  kind: string;
-  status: string;
-  origin: string;
-  provenance_json: string;
-  revision: number;
-  content_sha256: string;
-  body: string;
-  created_at: number;
-  updated_at: number;
-  archived_at: number | null;
+type Eligible = (row: MemoryRow) => boolean;
+
+interface MemorySearchRow extends MemoryRow {
   vector_json: string | null;
+  dimension: number | null;
+  model: string | null;
+}
+
+const CURRENT_EMBEDDINGS = `
+  SELECT m.*, e.model, e.dimension, e.vector_json
+  FROM brain_memories m
+  LEFT JOIN brain_embeddings e ON
+    e.memory_id=m.id AND e.revision=m.revision AND e.content_sha256=m.content_sha256
+  WHERE m.durability='committed'`;
+
+function validVector(vector: unknown): vector is number[] {
+  return Array.isArray(vector) && vector.length === EMBEDDING_DIMENSION && vector.every(Number.isFinite) && normL2(vector) > 0;
+}
+
+function compatibleVector(row: MemorySearchRow): number[] | null {
+  if (row.dimension !== EMBEDDING_DIMENSION || !row.vector_json ||
+      row.model !== (testMockVectorGenerator ? "test-mock-driver" : DEFAULT_EMBEDDING_MODEL)) return null;
+  try {
+    const vector: unknown = JSON.parse(row.vector_json);
+    return validVector(vector) ? vector : null;
+  } catch {
+    return null;
+  }
 }
 
 function calculateLexicalScore(needle: string, title: string, body: string): number {
@@ -289,7 +304,9 @@ function calculateLexicalScore(needle: string, title: string, body: string): num
 export async function searchMemories(
   db: Database,
   query: SemanticSearchQuery,
-): Promise<{ results: SemanticSearchResult[]; mode: SearchMode; total: number }> {
+  eligible: Eligible,
+  checkScope: () => void,
+): Promise<{ results: SemanticSearchResult[]; mode: ServedSearchMode; total: number }> {
   ensureEmbeddingsSchema(db);
   const mode: SearchMode = query.mode ?? "hybrid";
   const status: BrainStatusValue = query.status ?? "active";
@@ -299,56 +316,48 @@ export async function searchMemories(
   let queryVector: number[] | null = null;
   if (mode !== "lexical" && query.text.trim().length > 0) {
     const embedded = await generateEmbedding(query.text);
-    if (embedded) queryVector = embedded.vector;
+    checkScope();
+    if (embedded && validVector(embedded.vector)) queryVector = embedded.vector;
   }
   // A semantic request with no vector is not answered by lexical overlap.
   if (mode === "semantic" && !queryVector) {
-    return { results: [], mode: "lexical", total: 0 };
+    return { results: [], mode: "semantic-unavailable", total: 0 };
   }
 
   const companyScope = brainCompanyScope();
   const inherit = query.inheritCompany && query.scopeKind === "project";
   const scopeId = query.scopeKind === "company" ? companyScope.id : (query.projectPath ?? "");
 
-  const rows = db.query<MemorySearchRow, [string, string, string, number, string]>(`
-    SELECT m.*, e.vector_json
-    FROM brain_memories m
-    LEFT JOIN brain_embeddings e
-      ON e.memory_id = m.id AND e.revision = m.revision
-    WHERE m.durability = 'committed' AND m.status = ?
-      AND (
-        (m.scope_kind = ? AND m.scope_id = ?)
-        OR (? = 1 AND m.scope_kind = 'company' AND m.scope_id = ?)
-      )
-    ORDER BY m.updated_at DESC
-  `).all(status, query.scopeKind, scopeId, inherit ? 1 : 0, companyScope.id);
+  const visibleRows = () => {
+    checkScope();
+    return db.query<MemorySearchRow, [string, string, string, number, string]>(`
+      ${CURRENT_EMBEDDINGS} AND m.status=? AND (
+        (m.scope_kind=? AND m.scope_id=?) OR (?=1 AND m.scope_kind='company' AND m.scope_id=?)
+      ) ORDER BY m.updated_at DESC, m.id
+    `).all(status, query.scopeKind, scopeId, inherit ? 1 : 0, companyScope.id).filter(eligible);
+  };
 
-  const scoredResults: SemanticSearchResult[] = [];
-
-  for (const row of rows) {
-    if (!row.vector_json && queryVector) {
+  let rows = visibleRows();
+  if (queryVector) {
+    const missing = rows.filter(row => !compatibleVector(row));
+    for (const row of missing) {
       await storeEmbedding(db, row.id, row.revision, row.content_sha256, row.title, row.body);
-      const reRead = readEmbedding(db, row.id, row.revision);
-      if (reRead) {
-        row.vector_json = JSON.stringify(reRead);
-      }
+      checkScope();
     }
-
-    let semanticScore = 0;
-    if (queryVector && row.vector_json) {
-      try {
-        const memVector = JSON.parse(row.vector_json) as number[];
-        semanticScore = Math.max(0, cosineSimilarity(queryVector, memVector));
-      } catch {
-        semanticScore = 0;
-      }
-    }
-
+    // Each embedding can yield to an edit, archive or project move.
+    // Rank and count only a fresh, synchronously verified snapshot.
+    if (missing.length) rows = visibleRows();
+  }
+  const scoredResults: SemanticSearchResult[] = [];
+  for (const row of rows) {
+    const vector = queryVector && compatibleVector(row);
+    if (mode === "semantic" && !vector) continue;
+    const semanticScore = queryVector && vector ? Math.max(0, cosineSimilarity(queryVector, vector)) : 0;
     const lexicalScore = calculateLexicalScore(query.text, row.title, row.body);
 
     let finalScore = 0;
     if (mode === "semantic") {
-      finalScore = queryVector ? semanticScore : lexicalScore;
+      finalScore = semanticScore;
     } else if (mode === "lexical") {
       finalScore = lexicalScore;
     } else {
@@ -360,7 +369,7 @@ export async function searchMemories(
       }
     }
 
-    if (query.text.trim().length > 0 && finalScore < minSimilarity && lexicalScore === 0) {
+    if (query.text.trim().length > 0 && finalScore < minSimilarity && (mode === "semantic" || lexicalScore === 0)) {
       continue;
     }
 
@@ -404,69 +413,48 @@ export function findRelatedMemories(
   memoryId: string,
   scopeKind: BrainScopeKind,
   scopeId: string,
+  eligible: Eligible,
   limit = 5,
 ): RelatedMemoryItem[] {
   ensureEmbeddingsSchema(db);
-  const targetRow = db.query<MemorySearchRow, [string]>(`
-    SELECT m.*, e.vector_json
-    FROM brain_memories m
-    LEFT JOIN brain_embeddings e ON e.memory_id = m.id AND e.revision = m.revision
-    WHERE m.id = ? AND m.durability = 'committed'
-  `).get(memoryId);
-
-  if (!targetRow || !targetRow.vector_json) return [];
-
-  let targetVector: number[];
-  try {
-    targetVector = JSON.parse(targetRow.vector_json) as number[];
-  } catch {
-    return [];
-  }
+  const target = db.query<MemorySearchRow, [string]>(CURRENT_EMBEDDINGS + " AND m.id=?").get(memoryId);
+  if (!target || target.scope_kind !== scopeKind || target.scope_id !== scopeId || !eligible(target)) return [];
+  const targetVector = compatibleVector(target);
+  if (!targetVector) return [];
 
   const siblings = db.query<MemorySearchRow, [string, string, string]>(`
-    SELECT m.*, e.vector_json
-    FROM brain_memories m
-    LEFT JOIN brain_embeddings e ON e.memory_id = m.id AND e.revision = m.revision
-    WHERE m.id != ? AND m.status = 'active' AND m.durability = 'committed'
-      AND m.scope_kind = ? AND m.scope_id = ? AND e.vector_json IS NOT NULL
+    ${CURRENT_EMBEDDINGS} AND m.id != ? AND m.status='active'
+    AND m.scope_kind=? AND m.scope_id=? AND e.vector_json IS NOT NULL
   `).all(memoryId, scopeKind, scopeId);
-
   const related: RelatedMemoryItem[] = [];
-
   for (const s of siblings) {
-    if (!s.vector_json) continue;
-    try {
-      const vec = JSON.parse(s.vector_json) as number[];
-      const sim = cosineSimilarity(targetVector, vec);
-      if (sim >= 0.40) {
-        related.push({
-          id: s.id,
-          title: s.title,
-          kind: s.kind as any,
-          similarity: Math.round(sim * 1000) / 1000,
-          scopeKind: s.scope_kind as any,
-          scopeId: s.scope_id,
-        });
-      }
-    } catch {
-      // skip
+    if (!eligible(s)) continue;
+    const vec = compatibleVector(s);
+    if (!vec) continue;
+    const sim = cosineSimilarity(targetVector, vec);
+    if (sim >= 0.40) {
+      related.push({
+        id: s.id,
+        title: s.title,
+        kind: s.kind as RelatedMemoryItem["kind"],
+        similarity: Math.round(sim * 1000) / 1000,
+        scopeKind,
+        scopeId,
+      });
     }
   }
-
   related.sort((a, b) => b.similarity - a.similarity);
   return related.slice(0, limit);
 }
 
 export async function rebuildEmbeddings(
   db: Database,
+  eligible: Eligible,
 ): Promise<{ total: number; embedded: number; failed: number }> {
   ensureEmbeddingsSchema(db);
-  const rows = db.query<{ id: string; revision: number; content_sha256: string; title: string; body: string }, []>(`
-    SELECT id, revision, content_sha256, title, body
-    FROM brain_memories
-    WHERE durability = 'committed' AND status = 'active'
-  `).all();
-
+  const rows = db.query<MemoryRow, []>(
+    "SELECT * FROM brain_memories WHERE durability='committed' AND status='active'",
+  ).all().filter(eligible);
   let embedded = 0;
   let failed = 0;
 
@@ -484,16 +472,11 @@ export async function rebuildEmbeddings(
   return { total: rows.length, embedded, failed };
 }
 
-export function getEmbeddingStatus(db: Database): EmbeddingEngineStatus {
+export function getEmbeddingStatus(db: Database, eligible: Eligible): EmbeddingEngineStatus {
   ensureEmbeddingsSchema(db);
-  const activeCount = db.query<{ count: number }, []>(
-    "SELECT COUNT(*) as count FROM brain_memories WHERE durability = 'committed' AND status = 'active'",
-  ).get()?.count ?? 0;
-
-  const indexedCount = db.query<{ count: number }, []>(
-    "SELECT COUNT(DISTINCT memory_id) as count FROM brain_embeddings",
-  ).get()?.count ?? 0;
-
+  const rows = db.query<MemorySearchRow, []>(CURRENT_EMBEDDINGS + " AND m.status='active'").all().filter(eligible);
+  const activeCount = new Set(rows.map(row => row.id)).size;
+  const indexedCount = new Set(rows.filter(compatibleVector).map(row => row.id)).size;
   const coveragePercent = activeCount > 0 ? Math.round((indexedCount / activeCount) * 100) : 100;
   const engine = reportedEmbeddingEngine();
   const model = engine === "transformers-local"

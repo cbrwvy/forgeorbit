@@ -7,22 +7,20 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { Database } from "bun:sqlite";
 import { db, dataDir, projects } from "./db.ts";
 import { brainDirectory, openBrainStore, type BrainStore } from "./brain-store.ts";
 import { BrainError } from "./brain-error.ts";
 import type {
   BrainExtractionCandidate,
-  CandidateDecisionInput,
   CandidateEditInput,
   CandidateListQuery,
   CandidateQualityAssessment,
   ExtractionEventKind,
 } from "../shared/brain/extraction.ts";
-import type { BrainCreateInput, BrainExtractionProvenance, BrainKind, BrainMemory, BrainScopeKind } from "../shared/brain/document.ts";
+import type { BrainExtractionProvenance, BrainKind, BrainMemory, BrainScopeKind } from "../shared/brain/document.ts";
 import { generateEmbedding, storeEmbedding } from "./brain-embeddings.ts";
 import { ownerProjectOf } from "./project-ownership.ts";
-import { BRAIN_KINDS, containsCredentialMaterial } from "../shared/brain/document.ts";
+import { parseBrainCreate } from "../shared/brain/document.ts";
 import { evaluateCandidateQuality } from "./brain-quality.ts";
 
 export interface TaskCompletedSourceEvent {
@@ -269,13 +267,15 @@ export function setBrainStoreGetter(fn: (() => BrainStore) | null): void {
   storeGetter = fn;
 }
 
+let defaultStore: BrainStore | undefined;
+
 function getStore(): BrainStore {
   if (storeGetter) return storeGetter();
-  return openBrainStore(brainDirectory(dataDir), {
+  return defaultStore ??= openBrainStore(brainDirectory(dataDir), {
     isRegistered(projectPath) {
       return projects.get(projectPath) != null;
     },
-  });
+  }, { decisions: db });
 }
 
 function resolveRegisteredOwner(workdir: string): string | null {
@@ -420,126 +420,99 @@ export function readExtractionCandidate(id: string): BrainExtractionCandidate | 
   return row ? toCandidate(row) : null;
 }
 
+function reviewedDocument(candidate: BrainExtractionCandidate, edit: CandidateEditInput) {
+  if (!edit || typeof edit !== "object" || Array.isArray(edit) ||
+      Object.keys(edit).some(key => !["title", "kind", "content"].includes(key))) {
+    throw new BrainError("Expected an object with optional title, kind or content.", 400, "invalid_request");
+  }
+  const parsed = parseBrainCreate({
+    scopeKind: candidate.scopeKind,
+    ...(candidate.scopeKind === "project" ? { projectPath: candidate.scopeId } : {}),
+    title: edit.title === undefined ? candidate.title : edit.title,
+    kind: edit.kind === undefined ? candidate.kind : edit.kind,
+    content: edit.content === undefined ? candidate.content : edit.content,
+  });
+  if (!parsed.ok) throw new BrainError(parsed.error, parsed.status, parsed.code);
+  return parsed.value;
+}
+
+function currentCandidate(id: string): BrainExtractionCandidate {
+  const candidate = readExtractionCandidate(id);
+  if (!candidate) throw new BrainError("Candidate not found.", 404, "not_found");
+  return candidate;
+}
+
+function requirePendingChange(changes: number) {
+  if (changes !== 1) throw new BrainError("Only pending candidates can be decided or edited.", 409, "invalid_status");
+}
+
 export function editExtractionCandidate(id: string, edit: CandidateEditInput): BrainExtractionCandidate {
-  const existing = readExtractionCandidate(id);
-  if (!existing) {
-    throw new BrainError("Candidate not found.", 404, "not_found");
-  }
-  if (existing.status !== "candidate") {
-    throw new BrainError("Only pending candidates can be edited.", 409, "invalid_status");
-  }
-
-  for (const [name, value] of [["title", edit.title], ["content", edit.content]] as const) {
-    if (value !== undefined && (typeof value !== "string" || value.trim().length === 0)) {
-      throw new BrainError(`Candidate ${name} must be non-empty text.`, 400, "invalid_request");
-    }
-  }
-  if (edit.kind !== undefined && !(BRAIN_KINDS as readonly string[]).includes(edit.kind)) {
-    throw new BrainError("Candidate kind is not valid.", 400, "invalid_request");
-  }
-  const nextTitle = edit.title?.trim() ?? existing.title;
-  const nextKind = edit.kind ?? existing.kind;
-  const nextContent = edit.content?.trim() ?? existing.content;
-  // The candidate row is stored and shown as typed, so a credential is refused
-  // here and not only when the memory file is written.
-  if (containsCredentialMaterial(`${nextTitle}\n${nextContent}`)) {
-    throw new BrainError("Brain refused text that looks like a secret or credential.", 400, "credential_refused");
-  }
-  const now = Date.now();
-
-  db.run(
-    `UPDATE brain_extraction_candidates
-     SET title = ?, kind = ?, content = ?, updated_at = ?
-     WHERE id = ?`,
-    [nextTitle, nextKind, nextContent, now, id],
-  );
-
-  return readExtractionCandidate(id)!;
+  return db.transaction(() => {
+    const input = reviewedDocument(currentCandidate(id), edit);
+    requirePendingChange(db.run(
+      `UPDATE brain_extraction_candidates SET title=?,kind=?,content=?,updated_at=? WHERE id=? AND status='candidate'`,
+      [input.title, input.kind, input.content, Date.now(), id],
+    ).changes);
+    return currentCandidate(id);
+  }).immediate();
 }
 
 export async function approveExtractionCandidate(
   id: string,
-  options?: { title?: string; kind?: BrainKind; content?: string },
+  options: CandidateEditInput = {},
+  store = getStore(),
 ): Promise<{ candidate: BrainExtractionCandidate; memory: BrainMemory }> {
-  const candidate = readExtractionCandidate(id);
-  if (!candidate) {
-    throw new BrainError("Candidate not found.", 404, "not_found");
+  const index = store.db;
+  if (!index || db.inTransaction) throw new BrainError("Approval needs an independent transaction.", 409, "integrity");
+
+  // Take both reservations before deciding. Commit the reviewed payload and
+  // publication identity together. A retry resumes this decision only.
+  const candidate = index.transaction(() => db.transaction(() => {
+    const prior = currentCandidate(id);
+    const input = reviewedDocument(prior, options);
+    if (prior.status === "approved" && prior.memoryId) {
+      if (input.title !== prior.title || input.kind !== prior.kind || input.content !== prior.content) {
+        throw new BrainError("A different edit was already approved.", 409, "duplicate_request");
+      }
+      return prior;
+    }
+    if (prior.status !== "candidate") throw new BrainError("Candidate cannot be approved in current status.", 409, "invalid_status");
+    if (input.projectPath && !store.isProjectRegistered(input.projectPath)) {
+      throw new BrainError("Project is not registered.", 404, "project_not_registered");
+    }
+    if (index.query("SELECT 1 FROM brain_requests WHERE request_id=?").get(id)) {
+      throw new BrainError("This request already belongs to another memory.", 409, "duplicate_request");
+    }
+    const memoryId = randomUUID();
+    const now = Date.now();
+    requirePendingChange(db.run(
+      `UPDATE brain_extraction_candidates
+       SET status='approved', memory_id=?, title=?, kind=?, content=?, decision_reason=NULL, decided_at=?, updated_at=?
+       WHERE id=? AND status='candidate'`,
+      [memoryId, input.title, input.kind, input.content, now, now, id],
+    ).changes);
+    db.run("INSERT INTO brain_approval_publications (candidate_id, memory_id, decided_at) VALUES (?,?,?)", [id, memoryId, now]);
+    return currentCandidate(id);
+  }).immediate()).immediate();
+
+  const publication = store.publishApproval(db, id);
+  const memory = publication ?? store.read(candidate.memoryId!);
+  if (publication) {
+    await storeEmbedding(index, memory.id, memory.revision, memory.contentSha256, memory.title, memory.content);
   }
-  if (candidate.status === "approved" && candidate.memoryId) {
-    const store = getStore();
-    const memory = store.read(candidate.memoryId);
-    return { candidate, memory };
-  }
-  if (candidate.status !== "candidate") {
-    throw new BrainError("Candidate cannot be approved in current status.", 409, "invalid_status");
-  }
-
-  const store = getStore();
-  const finalTitle = options?.title?.trim() ?? candidate.title;
-  const finalKind = options?.kind ?? candidate.kind;
-  const finalContent = options?.content?.trim() ?? candidate.content;
-
-  const input: BrainCreateInput = {
-    scopeKind: candidate.scopeKind,
-    projectPath: candidate.scopeKind === "project" ? candidate.scopeId : undefined,
-    title: finalTitle,
-    kind: finalKind,
-    content: finalContent,
-    requestId: candidate.id,
-  };
-
-  const provenance: BrainExtractionProvenance = {
-    source: "automatic-extraction",
-    approval: "explicit",
-    approvedBy: "owner",
-    sourceEventKind: candidate.sourceEventKind,
-    sourceRecordIds: candidate.sourceRecordIds,
-    extractionMethod: candidate.extractionMethod,
-    confidence: candidate.confidence,
-    note: `Extracted from ${candidate.sourceEventKind}. Approved by Owner.`,
-    supersedesMemoryId: candidate.supersedesMemoryId,
-  };
-
-  const created = (store as any).createFromExtraction
-    ? (store as any).createFromExtraction(input, provenance)
-    : store.create(input);
-
-  const memory: BrainMemory = created.memory;
-
-  // Persist real embedding
-  const layout = (store as any).layout;
-  const dbIndex = (store as any).db;
-  if (dbIndex) {
-    await storeEmbedding(dbIndex, memory.id, memory.revision, memory.contentSha256, memory.title, memory.content);
-  }
-
-  const now = Date.now();
-  db.run(
-    `UPDATE brain_extraction_candidates
-     SET status = 'approved', memory_id = ?, decided_at = ?, updated_at = ?
-     WHERE id = ?`,
-    [memory.id, now, now, id],
-  );
-
-  return { candidate: readExtractionCandidate(id)!, memory };
+  return { candidate, memory };
 }
 
 export function rejectExtractionCandidate(id: string, reason?: string): BrainExtractionCandidate {
-  const candidate = readExtractionCandidate(id);
-  if (!candidate) {
-    throw new BrainError("Candidate not found.", 404, "not_found");
-  }
-  if (candidate.status !== "candidate") {
-    throw new BrainError("Only pending candidates can be rejected.", 409, "invalid_status");
-  }
-
-  const now = Date.now();
-  db.run(
-    `UPDATE brain_extraction_candidates
-     SET status = 'rejected', decision_reason = ?, decided_at = ?, updated_at = ?
-     WHERE id = ?`,
-    [reason?.trim() ?? "Rejected by Owner", now, now, id],
-  );
-
-  return readExtractionCandidate(id)!;
+  return db.transaction(() => {
+    currentCandidate(id);
+    if (reason !== undefined && typeof reason !== "string") throw new BrainError("Invalid rejection reason.", 400, "invalid_request");
+    const now = Date.now();
+    requirePendingChange(db.run(
+      `UPDATE brain_extraction_candidates SET status='rejected', decision_reason=?, decided_at=?, updated_at=?
+       WHERE id=? AND status='candidate'`,
+      [reason?.trim() || "Rejected by Owner", now, now, id],
+    ).changes);
+    return currentCandidate(id);
+  }).immediate();
 }

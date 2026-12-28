@@ -280,7 +280,7 @@ export function EmployeeCard({
           {cardTab === "overview" && (
             <>
               {!archived && (
-                <section aria-label={tr("common.name")} className="flex flex-col gap-2 rounded-xl border p-3" data-testid="employee-name-section">
+                <section aria-label={tr("common.name")} className="flex flex-col gap-2 ds-panel p-3.5" data-testid="employee-name-section">
                   <h3 className="text-sm font-medium"><I18nText id="common.name" /></h3>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="sr-only" htmlFor="employee-card-rename"><I18nText id="common.name" /></label>
@@ -300,7 +300,7 @@ export function EmployeeCard({
                 </div>
               )}
 
-              <section aria-label={tr("employees.organization_path")} className="flex flex-col gap-2 rounded-xl border p-3" data-testid="employee-org-path">
+              <section aria-label={tr("employees.organization_path")} className="flex flex-col gap-2 ds-panel p-3.5" data-testid="employee-org-path">
                 <h3 className="text-sm font-medium"><I18nText id="employees.organization_path" /></h3>
                 <ol aria-label={tr("employees.reports_to")} className="flex flex-wrap items-center gap-1.5" data-testid="employee-reports-to">{path.chain.map(segment)}</ol>
                 <ol aria-label={tr("employees.location")} className="flex flex-wrap items-center gap-1.5 text-muted-foreground" data-testid="employee-location">{path.location.map(segment)}</ol>
@@ -334,7 +334,7 @@ export function EmployeeCard({
               )}
 
               {employee.kind === "worker" && !archived && (
-                <section aria-label={tr("employees.project_assignment")} className="flex flex-col gap-2 rounded-xl border p-3" data-testid="employee-assign-section">
+                <section aria-label={tr("employees.project_assignment")} className="flex flex-col gap-2 ds-panel p-3.5" data-testid="employee-assign-section">
                   <h3 className="text-sm font-medium"><I18nText id="employees.project_assignment" /></h3>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="sr-only" htmlFor="employee-assign-project"><I18nText id="common.project_985959" /></label>
@@ -378,7 +378,7 @@ export function EmployeeCard({
 
           {cardTab === "overview" && (
             <>
-              <section aria-label={tr("employees.runtime_binding")} className="rounded-xl border p-3" data-testid="employee-runtime-binding">
+              <section aria-label={tr("employees.runtime_binding")} className="ds-panel p-3.5" data-testid="employee-runtime-binding">
                 <h3 className="text-sm font-medium"><I18nText id="employees.runtime_binding" /></h3>
                 <p className="mt-1 text-sm text-muted-foreground" data-testid="employee-runtime-note"><I18nText id="employees.none" />{" "}{employee.runtimeBinding.note}
                 </p>

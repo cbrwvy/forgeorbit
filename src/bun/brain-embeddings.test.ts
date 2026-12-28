@@ -223,7 +223,7 @@ describe("Brain 2.0 Semantic Embeddings & Retrieval", () => {
         text: "Exact lexical title",
         mode: "semantic",
       });
-      expect(report.mode).toBe("lexical");
+      expect(report.mode).toBe("semantic-unavailable");
       expect(report.results).toEqual([]);
       store.close();
     } finally {

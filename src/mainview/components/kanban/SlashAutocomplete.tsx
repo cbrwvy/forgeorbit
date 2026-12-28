@@ -1,6 +1,6 @@
 import { t as tr } from "@/i18n/core";
 import { I18nText, useLocale as useUILocale } from "@/i18n/react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookText, Sparkles, Terminal } from "lucide-react";
 import type { AvailableCommand } from "@/lib/api";
 import type { SavedPrompt } from "../../../shared/types.ts";
@@ -77,24 +77,39 @@ function findActiveQuery(text: string, caret: number): {
 export function SlashAutocomplete({ commands, savedPrompts, value, onChange, textareaRef, placement = "below" }: Props) {
   const { locale: uiLocale } = useUILocale();
   const [caret, setCaret] = useState<number>(0);
+  const [focused, setFocused] = useState(false);
+  const insertion = useRef<{ value: string; caret: number } | null>(null);
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
 
-  // Keep the caret state in sync without forcing the parent to manage it.
-  // We poll on the events that move the caret; the textarea owns the truth.
+  // Selection can change without a text edit. Keep keyboard and click
+  // fallbacks for hosts without textarea selectionchange events.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const sync = () => setCaret(el.selectionStart ?? 0);
-    el.addEventListener("keyup", sync);
-    el.addEventListener("click", sync);
-    el.addEventListener("focus", sync);
+    const sync = () => {
+      const ownsFocus = document.activeElement === el;
+      setFocused(ownsFocus);
+      if (ownsFocus) setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : 0);
+    };
+    const events = ["input", "selectionchange", "select", "keyup", "click", "focus", "blur"];
+    sync();
+    for (const event of events) el.addEventListener(event, sync);
     return () => {
-      el.removeEventListener("keyup", sync);
-      el.removeEventListener("click", sync);
-      el.removeEventListener("focus", sync);
+      for (const event of events) el.removeEventListener(event, sync);
     };
   }, [textareaRef]);
+
+  // Restore the selection when React commits this insertion. Waiting for
+  // the next frame can rewind a newer arrow press or split the next token.
+  useLayoutEffect(() => {
+    const pending = insertion.current;
+    insertion.current = null;
+    const el = textareaRef.current;
+    if (!pending || !el || pending.value !== value || document.activeElement !== el) return;
+    el.setSelectionRange(pending.caret, pending.caret);
+    setCaret(pending.caret);
+  }, [value, textareaRef]);
 
   const slice = useMemo(() => findActiveQuery(value, caret), [value, caret, uiLocale]);
 
@@ -117,7 +132,7 @@ export function SlashAutocomplete({ commands, savedPrompts, value, onChange, tex
 
   const isDismissed = !!(dismissedSlice && slice
     && slice.start === dismissedSlice.start && slice.end === dismissedSlice.end && slice.query === dismissedSlice.query);
-  const open = slice !== null && !isDismissed && (commands.length > 0 || (savedPrompts?.length ?? 0) > 0);
+  const open = focused && slice !== null && !isDismissed && (commands.length > 0 || (savedPrompts?.length ?? 0) > 0);
 
   // Commands first, saved prompts second — the render groups them under a
   // "Saved Prompts" label so the combined list stays visually distinct while
@@ -195,16 +210,8 @@ export function SlashAutocomplete({ commands, savedPrompts, value, onChange, tex
     const text = row.tag === "cmd" ? row.cmd.name : row.prompt.content;
     // Trailing space so the user can immediately type arguments / keep typing.
     const next = before + text + " " + after;
+    insertion.current = { value: next, caret: before.length + text.length + 1 };
     onChange(next);
-    // Restore caret right after the inserted text + space.
-    const newCaret = before.length + text.length + 1;
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(newCaret, newCaret);
-      setCaret(newCaret);
-    });
   };
 
   // Hook key handling into the textarea via a one-time effect — saves callers

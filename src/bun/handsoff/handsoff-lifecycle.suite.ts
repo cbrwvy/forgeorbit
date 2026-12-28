@@ -4,6 +4,7 @@
  * and Done. Only the model is a fixture. Runs in its own Bun process (see handsoff.test.ts).
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,7 +13,7 @@ import { DEFAULT_HANDSOFF_POLICY, type HandsoffPolicy } from "../../shared/hands
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-handsoff-")));
 const verdictFile = path.join(root, "qc-verdicts.txt");
-process.env.AGETOR_DATA_DIR = path.join(root, "data");
+process.env.FORGEORBIT_DATA_DIR = process.env.AGETOR_DATA_DIR = path.join(root, "data");
 process.env.HOME = root;
 process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
@@ -128,6 +129,136 @@ async function until<T>(read: () => T | null | undefined | false, timeoutMs = 20
 const runOf = (taskId: string) => handsoff.handsoffStore.latestRunForTask(taskId)!;
 const settledRun = (taskId: string, timeoutMs = 30_000) =>
   until(() => { const run = handsoff.handsoffStore.latestRunForTask(taskId); return run && (run.finishedAt != null || run.status === "needs-owner" || run.status === "stopped" || run.status === "waiting") ? run : null; }, timeoutMs, `run of ${taskId} to settle`);
+
+function runDriverProcess(taskId: string, phase: "before-write" | "after-apply" | "recover") {
+  const child = spawnSync(process.execPath, ["--no-env-file", path.join(import.meta.dir, "handsoff-restart.fixture.ts"), taskId, phase], {
+    env: {
+      HOME: root, CFFIXED_USER_HOME: root, TMPDIR: root, PATH: process.env.PATH, NODE_ENV: "test",
+      BUN_CONFIG_NO_INSTALL: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file", GIT_TERMINAL_PROMPT: "0",
+      FORGEORBIT_DATA_DIR: store.dataDir, AGETOR_DATA_DIR: store.dataDir,
+      AGETOR_CODEX_DRIVER: "fake", AGETOR_CODEX_BIN: "/bin/echo", AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo",
+      AGETOR_FAKE_QC_VERDICT_FILE: verdictFile, AGETOR_TMUX_BIN: "/bin/echo", AGETOR_NOTIFIER_BIN: "/bin/echo",
+      AGETOR_USAGE_OFFLINE: "1", AGETOR_DISABLE_UPDATES: "1", FORGEORBIT_EMBEDDING_MODEL_ROOT: path.join(root, "no-model"),
+    },
+    timeout: 35_000,
+  });
+  if (child.error) throw child.error;
+  expect(child.status, child.stderr.toString().slice(-1200)).toBe(phase === "recover" ? 0 : phase === "before-write" ? 86 : 87);
+}
+
+for (const phase of ["before-write", "after-apply"] as const) {
+  for (const evidence of ["valid", "interrupted"] as const) {
+    test(`038 reopen ${phase} with ${evidence} test evidence, then replay`, async () => {
+      const { getTaskWorkspace } = await import("../task-workspace.ts");
+      const project = await makeProject();
+      team(project);
+      await enable(project, { requireTest: true, runOfflineTests: true, autoApply: true, autoDone: true });
+      setVerdicts("PASS|Reviewed this revision.");
+      const id = await makeTask(project);
+      runDriverProcess(id, phase);
+
+      const run = runOf(id);
+      expect(run).toMatchObject({ status: "active", stage: "applying" });
+      expect(run.state.evidenceFingerprint).toBeTruthy();
+      expect(store.db.query(`
+        SELECT r.id AS review, r.verdict, r.staged_fingerprint AS reviewed, t.source_fingerprint AS tested,
+               t.id AS request, t.status, t.exit_code, t.isolation
+        FROM task_quality_reviews r JOIN project_permission_requests t ON t.id = r.staged_test_request_id
+        WHERE r.task_id = ? AND t.task_id = r.task_id
+      `).all(id)).toEqual([{
+        review: run.state.reviewId, verdict: "PASS", reviewed: run.state.evidenceFingerprint, tested: run.state.evidenceFingerprint,
+        request: run.state.testAuthorizationId, status: "completed", exit_code: 0, isolation: "macos-offline-seatbelt",
+      }]);
+
+      const verify = (published: boolean, done: boolean) => {
+        expect(store.tasks.get(id)!.column).toBe(done ? "done" : "review");
+        expect(store.runs.listForTask(id)).toHaveLength(2);
+        expect(store.taskQualityReviews.listForTask(id)).toHaveLength(1);
+        expect(store.db.query("SELECT id FROM project_permission_requests WHERE task_id = ?").all(id)).toEqual([{ id: run.state.testAuthorizationId }]);
+        const events = handsoff.handsoffStore.listEvents({ taskId: id });
+        expect(events.filter(e => e.kind === "applied")).toHaveLength(published ? 1 : 0);
+        expect(events.filter(e => e.kind === "done")).toHaveLength(done ? 1 : 0);
+        expect(getTaskWorkspace(id)!.publications).toHaveLength(published ? 1 : 0);
+        expect(readProject(project, "src/profile.ts")).toBe(published ? PASSING.writes[0]!.contents : BASELINE);
+        if (published) expect(readProject(project, "src/profile.test.ts")).toBe(PASSING.writes[1]!.contents);
+        else expect(existsSync(path.join(project, "src/profile.test.ts"))).toBe(false);
+      };
+      verify(phase === "after-apply", false);
+      const valid = evidence === "valid";
+      if (!valid) {
+        expect(store.db.run("UPDATE project_permission_requests SET status='interrupted', exit_code=NULL WHERE id=?", [run.state.testAuthorizationId]).changes).toBe(1);
+      }
+      for (let restart = 0; restart < 2; restart++) {
+        runDriverProcess(id, "recover");
+        expect(runOf(id)).toMatchObject({ id: run.id, status: valid ? "done" : "needs-owner" });
+        if (!valid) expect(runOf(id).blocker?.code).toBe("test-blocked");
+        verify(valid || phase === "after-apply", valid);
+      }
+    }, 110_000);
+  }
+}
+
+test("038 revoking automatic application between writes preserves partial results through restart and retry", async () => {
+  const { __testing, getTaskWorkspace } = await import("../task-workspace.ts");
+  const project = await makeProject();
+  team(project);
+  await enable(project, { requireTest: true, runOfflineTests: true, autoApply: true, autoDone: true });
+  setVerdicts("PASS|Independent review.");
+  const id = await makeTask(project);
+  const writes: string[] = [];
+  const expected = (file: string) => PASSING.writes.find(item => item.path === file)!.contents;
+  const bytes = (file: string) => existsSync(path.join(project, file)) ? readProject(project, file) : null;
+  const original = new Map(PASSING.writes.map(({ path }) => [path, bytes(path)]));
+  const atRevocation: (string | null)[] = [];
+  __testing.beforePublishWrite = rel => {
+    writes.push(rel);
+    if (writes.length !== 2) return;
+    atRevocation.push(bytes(writes[0]!));
+    const current = handsoff.handsoffStore.getPolicy(project)!;
+    handsoff.handsoffStore.savePolicy(project, { ...current.policy, autoApply: false });
+  };
+  try {
+    driver.submitTask(id);
+    const run = await settledRun(id);
+    expect(writes.slice().sort()).toEqual([...original.keys()].sort());
+    expect(atRevocation).toEqual([expected(writes[0]!)]);
+    const check = () => {
+      expect(writes).toHaveLength(2);
+      expect(bytes(writes[0]!)).toBe(expected(writes[0]!));
+      expect(bytes(writes[1]!)).toBe(original.get(writes[1]!) ?? null);
+      expect(store.tasks.get(id)!.column).toBe("review");
+      expect(store.runs.listForTask(id)).toHaveLength(2);
+      expect(store.taskQualityReviews.listForTask(id)).toHaveLength(1);
+      expect(store.db.query("SELECT status, exit_code FROM project_permission_requests WHERE task_id=?").all(id))
+        .toEqual([{ status: "completed", exit_code: 0 }]);
+      const ws = getTaskWorkspace(id)!;
+      expect(ws.status).toBe("publication-partial");
+      expect(ws.publications).toHaveLength(1);
+      expect(ws.publications[0]).toMatchObject({ outcome: "partial", results: [
+        { path: writes[0], status: "applied" }, { path: writes[1], status: "failed" },
+      ] });
+      expect(handsoff.handsoffStore.listEvents({ taskId: id }).filter(e => e.kind === "applied" || e.kind === "done")).toEqual([]);
+    };
+    check();
+    runDriverProcess(id, "recover");
+    check();
+    driver.retryRun(run.id);
+    const retried = await settledRun(id);
+    check();
+    await enable(project, { requireTest: true, runOfflineTests: true, autoApply: true, autoDone: true });
+    const { handsoffCompleteMissionTask } = await import("./mission.ts");
+    expect(await handsoffCompleteMissionTask(id)).toMatchObject({ kind: "held", reason: expect.stringContaining("partially applied") });
+    check();
+    for (const snapshot of [run, retried]) {
+      expect(snapshot.status).toBe("needs-owner");
+      expect(snapshot.blocker?.code).toBe("apply-partial");
+      expect(snapshot.blocker?.action).toBe("open-task");
+      expect(snapshot.blocker?.message).toContain("partially applied");
+    }
+  } finally {
+    __testing.beforePublishWrite = null;
+  }
+}, 60_000);
 
 test("one submission carries an ordinary task to Done with zero later owner actions", async () => {
   const project = await makeProject();
@@ -535,3 +666,204 @@ test("a task that produces no file change is delivered and Done without a made-u
   expect(handsoff.handsoffStore.listEvents({ runId: run.id }).some((event) => event.kind === "applied")).toBe(false);
   expect(readProject(project, "src/profile.ts")).toBe(BASELINE);
 }, 90_000);
+
+for (const route of ["direct", "objective"] as const) {
+  for (const scenario of ["disabled", "missing", "denied", "tightened", "optional"] as const) {
+    test(`publication gate: ${route} / ${scenario}`, async () => {
+      const { handsoffCompleteMissionTask } = await import("./mission.ts");
+      const { getTaskWorkspace } = await import("../task-workspace.ts");
+      const { setProjectDefault } = await import("../project-permissions.ts");
+      const project = await makeProject();
+      team(project);
+      setProjectDefault(project, "deny");
+      const file = path.join(project, "src/profile.ts");
+      const original = readFileSync(file, "utf8");
+      const objective = route === "objective";
+      const strict = scenario !== "optional";
+      const runOfflineTests = scenario === "denied" || scenario === "missing";
+      await enable(project, { autoApply: !objective, requireTest: !objective && strict && scenario !== "tightened", runOfflineTests: !objective && runOfflineTests, maxFixRounds: 0 });
+      setVerdicts("PASS|Independent review.");
+      const taskId = await makeTask(project, scenario === "missing" ? { writes: PASSING.writes.filter(w => !w.path.endsWith(".test.ts")) } : PASSING);
+      if (!objective && scenario === "tightened") {
+        driver.setHandsoffDepsForTest({ beforeApply: () => {
+          const current = handsoff.handsoffStore.getPolicy(project)!;
+          handsoff.handsoffStore.savePolicy(project, { ...current.policy, requireTest: true });
+        } });
+      }
+      try {
+        driver.submitTask(taskId);
+        const run = await settledRun(taskId);
+        if (objective) {
+          expect(run.status).toBe("ready-to-apply");
+          await enable(project, { autoApply: true, requireTest: strict, runOfflineTests });
+          await Promise.all([handsoffCompleteMissionTask(taskId), handsoffCompleteMissionTask(taskId)]);
+        }
+        const ws = getTaskWorkspace(taskId)!;
+        expect(ws.publications).toHaveLength(strict ? 0 : 1);
+        expect(readFileSync(file, "utf8") === original).toBe(strict);
+        expect(existsSync(path.join(project, "src/profile.test.ts"))).toBe(!strict);
+        expect(store.tasks.get(taskId)!.column === "done").toBe(!strict);
+        const requests = store.db.query("SELECT status, started_at FROM project_permission_requests WHERE task_id=?").all(taskId);
+        if (scenario === "denied") {
+          expect(requests.length).toBeGreaterThan(0);
+          for (const request of requests) expect(request).toEqual({ status: "denied", started_at: null });
+        } else expect(requests).toEqual([]);
+      } finally {
+        driver.setHandsoffDepsForTest({});
+      }
+    }, 45_000);
+  }
+}
+
+for (const route of ["direct", "objective"] as const) {
+  test(`required test: ${route} admits exactly one publication of the passing revision`, async () => {
+    const { handsoffCompleteMissionTask } = await import("./mission.ts");
+    const { getTaskWorkspace } = await import("../task-workspace.ts");
+    const project = await makeProject();
+    team(project);
+    await enable(project, { autoApply: route === "direct", runOfflineTests: route === "direct", requireTest: route === "direct" });
+    setVerdicts("PASS|Independent review.");
+    const id = await makeTask(project);
+    driver.submitTask(id);
+    const run = await settledRun(id);
+    if (route === "objective") {
+      expect(run.status).toBe("ready-to-apply");
+      await enable(project, { requireTest: true, runOfflineTests: true });
+      await Promise.all([handsoffCompleteMissionTask(id), handsoffCompleteMissionTask(id)]);
+    }
+    expect(store.db.query("SELECT status, exit_code, isolation FROM project_permission_requests WHERE task_id=?").all(id))
+      .toEqual([{ status: "completed", exit_code: 0, isolation: "macos-offline-seatbelt" }]);
+    expect(store.tasks.get(id)!.column).toBe("done");
+    expect((await handsoffCompleteMissionTask(id)).kind).toBe("done");
+    expect(getTaskWorkspace(id)!.publications).toHaveLength(1);
+    expect(readProject(project, "src/profile.ts")).toBe(PASSING.writes[0]!.contents);
+    expect(store.runs.listForTask(id)).toHaveLength(2);
+  }, 60_000);
+}
+
+for (const fault of ["blocked", "interrupted", "stale", "changed", "failed"] as const) {
+  test(`required test: refusal at publication after ${fault} evidence`, async () => {
+    const { getTaskWorkspace } = await import("../task-workspace.ts");
+    const project = await makeProject();
+    team(project);
+    await enable(project, { requireTest: true });
+    setVerdicts("PASS|Independent review.");
+    const id = await makeTask(project);
+    let injected = false;
+    driver.setHandsoffDepsForTest({ beforeApply: () => {
+      const requestId = runOf(id).state.testAuthorizationId!;
+      if (fault === "changed") writeFileSync(path.join(getTaskWorkspace(id)!.stagingPath, "src/profile.ts"), "// changed after QC");
+      else if (fault === "stale") store.db.run("UPDATE project_permission_requests SET source_fingerprint = 'stale' WHERE id = ?", [requestId]);
+      else store.db.run("UPDATE project_permission_requests SET status = ? WHERE id = ?", [fault, requestId]);
+      injected = true;
+    } });
+    try {
+      driver.submitTask(id);
+      const run = await settledRun(id);
+      expect(injected).toBe(true);
+      expect(run.status).toBe("needs-owner");
+      expect(store.tasks.get(id)!.column).toBe("review");
+      expect(getTaskWorkspace(id)!.publications).toEqual([]);
+      expect(readProject(project, "src/profile.ts")).toBe(BASELINE);
+      expect(existsSync(path.join(project, "src/profile.test.ts"))).toBe(false);
+    } finally {
+      driver.setHandsoffDepsForTest(null);
+    }
+  }, 60_000);
+}
+
+for (const route of ["direct", "objective"] as const) {
+  for (const fault of ["command", "rule", "deny", "autoApply", "legacy"] as const) {
+    test(`038 ${route} rechecks ${fault} immediately before the first target write`, async () => {
+      const { handsoffCompleteMissionTask } = await import("./mission.ts");
+      const { __testing, getTaskWorkspace } = await import("../task-workspace.ts");
+      const { setProjectDefault } = await import("../project-permissions.ts");
+      const project = await makeProject();
+      team(project);
+      const direct = route === "direct";
+      await enable(project, { autoApply: direct, requireTest: direct, runOfflineTests: direct });
+      setVerdicts("PASS|Independent review.");
+      const id = await makeTask(project);
+      let attempts = 0;
+      let changed = 0;
+      __testing.beforePublishWrite = () => {
+        attempts++;
+        if (attempts !== 1) return;
+        // The outer check has already bound a real, passing request to this review.
+        const receipt = store.db.query<{ id: string }, [string]>(`
+          SELECT t.id FROM project_permission_requests t JOIN task_quality_reviews q ON q.staged_test_request_id = t.id
+          WHERE q.task_id = ? AND t.task_id = q.task_id AND q.verdict = 'PASS'
+            AND t.status = 'completed' AND t.exit_code = 0 AND t.source_fingerprint = q.staged_fingerprint
+        `).get(id)!;
+        if (!receipt) return;
+        if (fault === "deny") {
+          setProjectDefault(project, "deny");
+          changed++;
+        } else if (fault === "autoApply") {
+          const current = handsoff.handsoffStore.getPolicy(project)!;
+          handsoff.handsoffStore.savePolicy(project, { ...current.policy, autoApply: false });
+          changed++;
+        } else if (fault === "legacy") {
+          changed = store.db.run("UPDATE task_quality_reviews SET staged_fingerprint = NULL, staged_test_request_id = NULL WHERE staged_test_request_id = ?", [receipt.id]).changes;
+        } else if (fault === "command") {
+          changed = store.db.run("UPDATE project_permission_requests SET command_fingerprint = ? WHERE id = ?", ["0".repeat(64), receipt.id]).changes;
+        } else {
+          changed = store.db.run("UPDATE project_permission_requests SET rule_id = 'unrelated-project-rule' WHERE id = ?", [receipt.id]).changes;
+        }
+      };
+      try {
+        driver.submitTask(id);
+        const run = await settledRun(id);
+        if (!direct) {
+          expect(run.status).toBe("ready-to-apply");
+          await enable(project, { autoApply: true, requireTest: true, runOfflineTests: true });
+          expect((await handsoffCompleteMissionTask(id)).kind).toBe("held");
+        } else expect(run.status).toBe("needs-owner");
+        expect({ attempts, changed }).toEqual({ attempts: 1, changed: 1 });
+        expect(store.tasks.get(id)!.column).toBe("review");
+        expect(getTaskWorkspace(id)!.publications).toEqual([]);
+        expect(readProject(project, "src/profile.ts")).toBe(BASELINE);
+        expect(existsSync(path.join(project, "src/profile.test.ts"))).toBe(false);
+        expect(store.runs.listForTask(id)).toHaveLength(2);
+        expect(store.db.query("SELECT status, exit_code FROM project_permission_requests WHERE task_id=?").all(id)).toEqual([{ status: "completed", exit_code: 0 }]);
+      } finally {
+        __testing.beforePublishWrite = null;
+      }
+    }, 60_000);
+  }
+}
+
+for (const route of ["direct", "objective"] as const) {
+  for (const runOfflineTests of [false, true]) for (const requireTest of [false, true]) {
+    for (const autoApply of [false, true]) for (const autoDone of [false, true]) {
+      const switches = { runOfflineTests, requireTest, autoApply, autoDone };
+      test(`038 switches: ${route} ${JSON.stringify(switches)}`, async () => {
+        const { handsoffCompleteMissionTask } = await import("./mission.ts");
+        const { getTaskWorkspace } = await import("../task-workspace.ts");
+        const project = await makeProject();
+        team(project);
+        const original = readProject(project, "src/profile.ts");
+        await enable(project, route === "direct" ? switches : {
+          runOfflineTests: false, requireTest: false, autoApply: false, autoDone: false,
+        });
+        setVerdicts("PASS|Independent review.");
+        const id = await makeTask(project);
+        driver.submitTask(id);
+        const run = await settledRun(id);
+        if (route === "objective") {
+          expect(run.status).toBe("ready-to-apply");
+          await enable(project, switches);
+          await handsoffCompleteMissionTask(id);
+        }
+        const applied = autoApply && (!requireTest || runOfflineTests);
+        const tested = runOfflineTests && (route === "direct" || autoApply);
+        expect(store.db.query("SELECT status, exit_code FROM project_permission_requests WHERE task_id=?").all(id))
+          .toEqual(tested ? [{ status: "completed", exit_code: 0 }] : []);
+        expect(getTaskWorkspace(id)!.publications).toHaveLength(applied ? 1 : 0);
+        expect(readProject(project, "src/profile.ts")).toBe(applied ? PASSING.writes[0]!.contents : original);
+        expect(existsSync(path.join(project, "src/profile.test.ts"))).toBe(applied);
+        expect(store.tasks.get(id)!.column === "done").toBe(applied && autoDone);
+      }, 45_000);
+    }
+  }
+}

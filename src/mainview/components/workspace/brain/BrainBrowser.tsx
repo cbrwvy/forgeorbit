@@ -2,16 +2,16 @@ import { brainKindText, brainOriginText } from "@/lib/status-presenters";
 import { TechnicalDetails } from "@/components/ui/technical-details";
 import { intlLocale, t as tr, type TranslationKey } from "@/i18n/core";
 import { useLocale as useUILocale } from "@/i18n/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "../PageHeader";
-import type { BrainKind, BrainMemory, BrainMemorySummary, BrainScopeKind } from "../../../../shared/brain/document.ts";
+import { BRAIN_LIMITS, parseBrainCreate, type BrainKind, type BrainMemory, type BrainMemorySummary, type BrainScopeKind } from "../../../../shared/brain/document.ts";
 import type { BrainExtractionCandidate } from "../../../../shared/brain/extraction.ts";
-import type { EmbeddingEngineStatus, RelatedMemoryItem, SearchMode, SemanticSearchResult } from "../../../../shared/brain/embeddings.ts";
+import type { EmbeddingEngineStatus, RelatedMemoryItem, SearchMode, ServedSearchMode, SemanticSearchResult } from "../../../../shared/brain/embeddings.ts";
 import { en } from "@/i18n/en";
 
 interface Props {
@@ -63,7 +63,8 @@ export function BrainBrowser({ scope, heading }: Props) {
   const [inheritCompany, setInheritCompany] = useState(false);
   const [memories, setMemories] = useState<BrainListRow[]>([]);
   const [searchResults, setSearchResults] = useState<SemanticSearchResult[] | null>(null);
-  const [servedMode, setServedMode] = useState<SearchMode | null>(null);
+  const [servedMode, setServedMode] = useState<ServedSearchMode | null>(null);
+  const listGeneration = useRef(0);
   const [candidates, setCandidates] = useState<BrainExtractionCandidate[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState<BrainExtractionCandidate | null>(null);
   const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingEngineStatus | null>(null);
@@ -82,8 +83,10 @@ export function BrainBrowser({ scope, heading }: Props) {
   const [confirmArchive, setConfirmArchive] = useState(false);
 
   const load = useCallback(async () => {
+    const generation = ++listGeneration.current;
     setPhase("loading");
     setListError("");
+    setServedMode(null);
     try {
       const [page, status, embStatus, candList] = await Promise.all([
         query
@@ -110,6 +113,7 @@ export function BrainBrowser({ scope, heading }: Props) {
         }).catch(() => ({ candidates: [] })),
       ]);
 
+      if (listGeneration.current !== generation) return;
       setMemories(page.memories);
       setSearchResults(page.results);
       setServedMode(page.mode);
@@ -118,6 +122,7 @@ export function BrainBrowser({ scope, heading }: Props) {
       setCandidates(candList.candidates);
       setPhase("ready");
     } catch (error) {
+      if (listGeneration.current !== generation) return;
       setPhase("error");
       setListError(errorText(error));
     }
@@ -125,6 +130,7 @@ export function BrainBrowser({ scope, heading }: Props) {
 
   useEffect(() => {
     void load();
+    return () => { listGeneration.current++; };
   }, [load]);
 
   function startNew() {
@@ -213,14 +219,21 @@ export function BrainBrowser({ scope, heading }: Props) {
 
   async function approveCandidate() {
     if (!selectedCandidate) return;
+    const edit = { title, kind, content };
+    const parsed = parseBrainCreate({
+      ...edit,
+      scopeKind: selectedCandidate.scopeKind,
+      ...(selectedCandidate.scopeKind === "project" ? { projectPath: selectedCandidate.scopeId } : {}),
+    });
+    if (!parsed.ok || new TextEncoder().encode(JSON.stringify(edit)).length > BRAIN_LIMITS.bodyBytes) {
+      setFormError(!parsed.ok && parsed.code === "credential_refused"
+        ? tr("brain.error.credential_refused") : tr("brain.candidate.invalid_edit"));
+      return;
+    }
     setBusy(true);
     setFormError("");
     try {
-      const res = await api.approveBrainCandidate(selectedCandidate.id, {
-        title,
-        kind,
-        content,
-      });
+      const res = await api.approveBrainCandidate(selectedCandidate.id, edit);
       setSelectedCandidate(null);
       setSelected(res.memory);
       setTitle(res.memory.title);
@@ -282,6 +295,7 @@ export function BrainBrowser({ scope, heading }: Props) {
               activeTab === "memories" ? "bg-background shadow-xs text-foreground" : "text-muted-foreground hover:text-foreground"
             }`}
             onClick={() => { setActiveTab("memories"); startNew(); }}
+            data-testid="brain-tab-memories"
           >
             {tr("brain.tab.memories")}
           </button>
@@ -367,6 +381,7 @@ export function BrainBrowser({ scope, heading }: Props) {
                   <span>{tr("brain.search_mode")}:</span>
                   <Select
                     value={searchMode}
+                    data-testid="brain-search-mode"
                     onChange={(e) => setSearchMode(e.target.value as SearchMode)}
                     className="h-7 text-xs"
                     aria-label={tr("brain.search_mode")}
@@ -376,7 +391,7 @@ export function BrainBrowser({ scope, heading }: Props) {
                     ))}
                   </Select>
                 </label>
-                {servedMode === "lexical" && searchMode !== "lexical" && (
+                {servedMode === "lexical" && searchMode === "hybrid" && (
                   <span className="text-xs text-warning" data-testid="brain-search-served-mode">
                     {tr("brain.search_served_lexical")}
                   </span>
@@ -421,7 +436,10 @@ export function BrainBrowser({ scope, heading }: Props) {
                   <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void load()}>{tr("brain.search")}</Button>
                 </div>
               )}
-              {phase === "ready" && memories.length === 0 && (
+              {phase === "ready" && servedMode === "semantic-unavailable" && (
+                <p role="status" className="text-sm text-warning" data-testid="brain-search-unavailable">{tr("brain.search_unavailable")}</p>
+              )}
+              {phase === "ready" && servedMode !== "semantic-unavailable" && memories.length === 0 && (
                 <p className="text-sm text-muted-foreground" data-testid="brain-empty">{query ? tr("brain.empty_search") : tr("brain.empty")}</p>
               )}
               {phase === "ready" && memories.length > 0 && (
@@ -473,6 +491,7 @@ export function BrainBrowser({ scope, heading }: Props) {
                           selectedCandidate?.id === c.id ? "bg-accent border-primary/50" : "hover:bg-accent"
                         }`}
                         onClick={() => selectCandidate(c)}
+                        data-testid="brain-candidate"
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-sm font-medium truncate">{c.title}</span>
@@ -579,7 +598,7 @@ export function BrainBrowser({ scope, heading }: Props) {
           <div className="flex flex-wrap gap-2">
             {selectedCandidate ? (
               <>
-                <Button type="button" size="sm" disabled={busy} onClick={() => void approveCandidate()}>
+                <Button type="button" size="sm" disabled={busy} onClick={() => void approveCandidate()} data-testid="brain-approve">
                   {tr("brain.candidate.approve")}
                 </Button>
                 <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void rejectCandidate()}>

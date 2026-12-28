@@ -191,6 +191,12 @@ import m088 from "./088_employee_hiring_proposals.sql" with { type: "text" };
 import { professionalRuntimeMigration } from "./090_professional_runtime.ts";
 import m089 from "./089_hiring_proposal_dedup.sql" with { type: "text" };
 import m155 from "./155_custom_cli_harnesses.sql" with { type: "text" };
+import m156 from "./156_autonomy_controls.sql" with { type: "text" };
+import m157 from "./157_project_relink_history.sql" with { type: "text" };
+import m158 from "./158_brain_decisions.sql" with { type: "text" };
+import m159 from "./159_reviewed_workspace.sql" with { type: "text" };
+import m160 from "./160_qc_observation_origin.sql" with { type: "text" };
+import m161 from "./161_project_relink_recovery.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -357,4 +363,19 @@ export const migrations: Migration[] = [
   { id: "153_task_available_from", sql: m153 },
   { id: "154_recurring_tasks", sql: m154 },
   { id: "155_custom_cli_harnesses", sql: m155 },
+  { id: "156_autonomy_controls", sql: m156 },
+  { id: "157_project_relink_history", sql: m157 },
+  { id: "158_brain_decisions", sql: m158 },
+  { id: "159_reviewed_workspace", sql: m159 },
+  { id: "160_qc_observation_origin", sql: m160 },
+  { id: "161_project_relink_recovery", sql: m161, apply(db) {
+    // Keep other clients from taking the old path before Brain catches up.
+    // Execute each complete trigger without splitting its body at semicolons.
+    for (const action of ["INSERT", "UPDATE OF path"]) {
+      db.run(`CREATE TRIGGER project_relink_guard_${action === "INSERT" ? "insert" : "update"}
+        BEFORE ${action} ON projects
+        WHEN EXISTS (SELECT 1 FROM project_relink_recovery WHERE NEW.path IN (old_path,new_path))
+        BEGIN SELECT RAISE(ABORT, 'Project relink is pending. Restart to resume recovery.'); END`);
+    }
+  } },
 ];

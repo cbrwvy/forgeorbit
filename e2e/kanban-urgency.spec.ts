@@ -228,6 +228,15 @@ test("changing urgency in Task Details moves the card to the end of its new grou
   expect([after.title, after.column, after.urgency]).toEqual([before.title, before.column, 5]);
   await page.screenshot({ path: path.join(SHOTS, "07-urgency-changed-details.png") });
   await page.keyboard.press("Escape");
+  await expect(page.getByTestId("task-urgency-select")).toBeHidden();
+  // Closing the panel can leave the card's Open action in view while
+  // the drag handle on the opposite edge is behind the sidebar.
+  const handle = card(page, "Task D").getByTestId("task-card-handle");
+  await handle.scrollIntoViewIfNeeded();
+  await expect.poll(() => handle.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
   // It can now be dragged above the other urgency-5 card.
   await dragHandle(page, "Task D", () => onCard(page, "Task A", "upper"));
   await expect.poll(() => shown(page, "ready")).toEqual(["Task D", "Task A", "Task B", "Task C"]);
@@ -291,8 +300,15 @@ test("a card is reordered from the keyboard inside its urgency group", async ({ 
   const workdir = await registerProject(request, backend, "keyboard");
   await sevenTasks(request, backend, workdir);
   await openBoard(page, backend);
-  const handle = card(page, "E three").getByTestId("task-card-handle");
-  await handle.focus();
+  async function tabToHandle(title: string) {
+    const handle = card(page, title).getByTestId("task-card-handle");
+    for (let i = 0; i < 80 && !(await handle.evaluate(el => el === document.activeElement)); i++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(handle).toBeFocused();
+  }
+  await page.getByRole("heading", { name: "Ready", exact: true }).click();
+  await tabToHandle("E three");
   await page.keyboard.press("ArrowUp");
   await expect.poll(() => shown(page, "ready")).toEqual(["A five", "B five", "C four", "E three", "D three", "F two", "G one"]);
   await expect(page.getByTestId("reorder-announcement")).toContainText("E three moved to position 1 of 2 in Normal");
@@ -303,8 +319,8 @@ test("a card is reordered from the keyboard inside its urgency group", async ({ 
   expect(await shown(page, "ready")).toEqual(["A five", "B five", "C four", "E three", "D three", "F two", "G one"]);
   await page.keyboard.press("End");
   await expect.poll(() => shown(page, "ready")).toEqual(["A five", "B five", "C four", "D three", "E three", "F two", "G one"]);
-  const g = card(page, "G one").getByTestId("task-card-handle");
-  await g.focus();
+  await expect(page.getByTestId("reorder-announcement")).toContainText("E three moved to position 2 of 2 in Normal");
+  await tabToHandle("G one");
   await page.keyboard.press("ArrowUp");
   await expect(page.getByTestId("reorder-announcement")).toContainText("already at the top");
   expect(await shown(page, "ready")).toEqual(["A five", "B five", "C four", "D three", "E three", "F two", "G one"]);

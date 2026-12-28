@@ -253,7 +253,7 @@ describe("GET /tasks/:id/supervised-workflow", () => {
     const dir = path.join(ROOT, "unguarded");
     mkdirSync(dir, { recursive: true });
     const workerFile = path.join(dir, "w.ts");
-    writeFileSync(workerFile, `const s = Bun.serve({ port: 0, development: false, routes: { "/ok": () => new Response("ok"), "/boom": async () => { throw new Error("x"); } } }); postMessage({ port: s.port });`);
+    writeFileSync(workerFile, `const s = Bun.serve({ hostname: "127.0.0.1", port: 0, development: false, routes: { "/ok": () => new Response("ok"), "/boom": async () => { throw new Error("x"); } } }); postMessage({ port: s.port });`);
     const worker = new Worker(workerFile);
     const events: string[] = [];
     worker.addEventListener("error", () => events.push("error"));

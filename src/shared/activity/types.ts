@@ -185,6 +185,9 @@ export interface ActivityEvent {
   eventType: ActivityEventType;
   schemaVersion: number;
   projectPath: string | null;
+  /** The recorded path above never changes. For a moved project this
+   * read-time link is its current path, or null if it is no longer registered. */
+  currentProjectPath?: string | null;
   actorType: ActivityActorType;
   actorId: string | null;
   targetType: ActivityTargetType;

@@ -4,13 +4,14 @@
  * result and its acceptance. When the task's project has an enabled policy that covers the step, the scheduler asks
  * this module instead of waiting. Same policy, same records, same refusals as a directly submitted task.
  */
-import { tasks } from "../db.ts";
+import { taskQualityReviews, tasks } from "../db.ts";
 import { autonomyPolicyStore } from "../autonomy/policy-store.ts";
 import { checkProjectLaunchAdmission } from "../project-lifecycle.ts";
-import { requestPolicyCoveredTest } from "../project-permissions.ts";
+import { ProjectPermissionError, requestPolicyCoveredTest } from "../project-permissions.ts";
 import { acceptAuthorizedTaskDone } from "../task-quality-control.ts";
 import { getTaskWorkspace, publishTaskWorkspace, TaskWorkspaceError } from "../task-workspace.ts";
 import { handsoffStore } from "./store.ts";
+import { completionBlock, partialPublication, testRequired, type CompletionCandidate } from "./completion.ts";
 import { accountKey } from "./resources.ts";
 
 function livePolicy(projectPath: string) {
@@ -41,7 +42,19 @@ export type MissionCompletion =
  * Owner's normal controls untouched and reports why. Idempotent: a published workspace is not written twice, and a
  * task already Done stays Done.
  */
-export async function handsoffCompleteMissionTask(taskId: string): Promise<MissionCompletion> {
+const completing = new Set<string>();
+
+export async function handsoffCompleteMissionTask(taskId: string, canComplete: CompletionCandidate["canComplete"] = () => true): Promise<MissionCompletion> {
+  if (completing.has(taskId)) return { kind: "held", reason: "This result is already being checked." };
+  completing.add(taskId);
+  try {
+    return await complete(taskId, canComplete);
+  } finally {
+    completing.delete(taskId);
+  }
+}
+
+async function complete(taskId: string, canComplete: CompletionCandidate["canComplete"]): Promise<MissionCompletion> {
   const task = tasks.get(taskId);
   if (!task) return { kind: "held", reason: "The task no longer exists." };
   if (task.column === "done") return { kind: "done" };
@@ -51,22 +64,44 @@ export async function handsoffCompleteMissionTask(taskId: string): Promise<Missi
   const admission = checkProjectLaunchAdmission(task.workdir);
   if (!admission.allowed) return { kind: "held", reason: admission.reason ?? "The project is stopped." };
   const ws = getTaskWorkspace(taskId);
+  if (ws?.status === "publication-partial") return { kind: "held", reason: partialPublication };
   const paths = (ws?.changes ?? []).filter((change) => change.scope === "output" && change.kind !== "unchanged").map((change) => change.path);
-  if (paths.length > 0 && ws?.status !== "published") {
-    if (!live.policy.autoApply) return { kind: "held", reason: "Applying the result is left to you by this project's policy." };
-    if (live.policy.runOfflineTests) {
-      try {
-        const request = await requestPolicyCoveredTest({ taskId, policyRevision: live.revision });
-        if (request.status === "failed") return { kind: "held", reason: "The offline test failed, so nothing was applied." };
-      } catch { /* no single test file, or the test could not run: reported by the task, never counted as a pass */ }
-    }
+  const candidate: CompletionCandidate = {
+    taskId, projectPath: task.workdir, policy: live.policy, canComplete,
+    reviewId: taskQualityReviews.listForTask(taskId).at(-1)?.id ?? null, requestId: null,
+  };
+  const applying = paths.length > 0 && ws?.status !== "published";
+  if (applying && !live.policy.autoApply) return { kind: "held", reason: "Applying the result is left to you by this project's policy." };
+  if (ws?.status === "settled" && live.policy.runOfflineTests && (applying || live.policy.requireTest)) {
+    const refusal = completionBlock(candidate, "test");
+    if (refusal) return { kind: "held", reason: refusal };
     try {
-      await publishTaskWorkspace(taskId, { approve: true, paths });
+      const request = await requestPolicyCoveredTest({ taskId, policyRevision: live.revision });
+      if (request.status === "failed") return { kind: "held", reason: "The offline test failed, so nothing was applied." };
+      if (request.status === "completed") candidate.requestId = request.id;
+      else if (live.policy.requireTest) return { kind: "held", reason: testRequired };
     } catch (error) {
-      return { kind: "held", reason: `Nothing was overwritten. ${error instanceof TaskWorkspaceError ? error.message : String(error)}` };
+      if (live.policy.requireTest || !(error instanceof ProjectPermissionError && error.code === "test")) {
+        return { kind: "held", reason: live.policy.requireTest ? testRequired : String(error) };
+      }
+    }
+  }
+  if (applying) {
+    const guard = () => completionBlock(candidate, "apply");
+    const refusal = guard();
+    if (refusal) return { kind: "held", reason: refusal };
+    try {
+      await publishTaskWorkspace(taskId, { approve: true, paths }, guard);
+    } catch (error) {
+      if (getTaskWorkspace(taskId)?.status === "publication-partial") return { kind: "held", reason: partialPublication };
+      const outcome = error instanceof TaskWorkspaceError && error.code === "refused"
+        ? "Nothing was overwritten." : "Publication stopped. Check the recorded file results.";
+      return { kind: "held", reason: `${outcome} ${error instanceof TaskWorkspaceError ? error.message : String(error)}` };
     }
   }
   if (!live.policy.autoDone) return { kind: "held", reason: "Accepting the result is left to you by this project's policy." };
+  const refusal = completionBlock(candidate, "done");
+  if (refusal) return { kind: "held", reason: refusal };
   const done = acceptAuthorizedTaskDone(taskId);
   return done.ok && done.task.column === "done" ? { kind: "done" } : { kind: "held", reason: done.ok ? "The task did not reach Done." : done.reason };
 }

@@ -155,10 +155,7 @@ test("FO-012C recovered PM-created Task: bound Head, PM hiring, explicit isolati
   await projectPage(page, dir, "board");
   await page.locator('[data-testid="task-card"]').filter({ has: page.getByText(task.title, { exact: true }) }).click();
   const panel = page.locator("aside").last();
-  if (!(await panel.getByTestId("ai-resource-recommendation").isVisible().catch(() => false))) {
-    const details = panel.getByTestId("manager-task-details");
-    if (await details.isVisible().catch(() => false)) await details.click();
-  }
+  await revealRunDetails(panel);
   const router = page.getByTestId("ai-resource-recommendation");
   await router.locator(":scope > summary").click(); await router.getByTestId("find-ai-resource").click();
   await expect(router.getByTestId("router-no-verified")).toBeVisible();

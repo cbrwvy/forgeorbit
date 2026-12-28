@@ -306,3 +306,99 @@ test("registering a project cannot silently discard a knowledge draft", async ({
   await page.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(page.getByTestId("project-header-name")).toHaveText("Newly registered project");
 });
+
+test("late note and history responses preserve selection, edits and discard decisions", async ({ page, request, freshBackend: backend }, info) => {
+  const headers = auth(backend);
+  const base = backend.apiBase + "/knowledge/documents";
+  const create = async (title: string) => {
+    const response = await request.post(base, { headers, data: {
+      ownerKind: "company", ownerId: "company:forgeorbit", title, content: "Saved " + title,
+    } });
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).id as string;
+  };
+  const first = await create("First note");
+  const second = await create("Second note");
+  expect((await request.patch(base + "/" + second, { headers, data: { expectedRevision: 1, content: "Second revision" } })).ok()).toBeTruthy();
+  await gotoApp(page, backend.bootBase);
+  await openKnowledge(page);
+  const open = (title: string) => page.getByTestId("knowledge-item").filter({ hasText: title }).click();
+  const body = page.getByTestId("knowledge-body");
+  const title = page.getByTestId("knowledge-title");
+  async function hold(url: string, fail = false) {
+    let signal!: () => void, release!: () => void;
+    const arrived = new Promise<void>(resolve => { signal = resolve; });
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url, async route => {
+      const response = await route.fetch();
+      signal();
+      await wait;
+      await route.fulfill(fail ? { status: 500, json: { error: "Late note failure" } } : { response });
+    }, { times: 1 });
+    return { arrived, async resume() {
+      const response = page.waitForResponse(url);
+      release();
+      await (await response).finished();
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    } };
+  }
+  const delayed = await hold(base + "/" + first);
+  await open("First note");
+  await delayed.arrived;
+  await open("Second note");
+  await expect(body).toHaveValue("Second revision");
+  await body.fill("Unsaved body");
+  await title.fill("Unsaved title");
+  await delayed.resume();
+  await expect(title).toHaveValue("Unsaved title");
+  await expect(body).toHaveValue("Unsaved body");
+  await expect(page.getByTestId("knowledge-revision")).toHaveText("2");
+  await expect(page.getByTestId("knowledge-details").getByRole("button")).toHaveCount(2);
+  await expect(page.getByTestId("knowledge-dirty")).toBeVisible();
+  for (const lang of ["en", "ru"]) {
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await expect(title).toHaveValue("Unsaved title");
+    await expect(body).toHaveValue("Unsaved body");
+    await expect(page.getByTestId("knowledge-dirty")).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`note-race-${lang}.png`) });
+    await page.keyboard.press("Alt+Shift+L");
+  }
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await open("First note");
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await expect(body).toHaveValue("Unsaved body");
+  const history = await hold(base + "/" + first + "/revisions");
+  await open("First note");
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await history.arrived;
+  await body.fill("Typed while navigating");
+  await history.resume();
+  await expect(body).toHaveValue("Typed while navigating");
+  await open("First note");
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(body).toHaveValue("Saved First note");
+  await expect(page.getByTestId("knowledge-dirty")).toHaveCount(0);
+  const failed = await hold(base + "/" + second, true);
+  await open("Second note");
+  await failed.arrived;
+  await open("First note");
+  await failed.resume();
+  await expect(page.getByTestId("knowledge-error")).toHaveCount(0);
+  await expect(body).toHaveValue("Saved First note");
+  const current = await hold(base + "/" + second, true);
+  await open("Second note");
+  await current.arrived;
+  await current.resume();
+  await expect(page.getByTestId("knowledge-error")).toBeVisible();
+  await expect(title).toHaveValue("First note");
+  const leaving = await hold(base + "/" + second);
+  await open("Second note");
+  await leaving.arrived;
+  await page.getByTestId("workspace-overview").click();
+  await expect(body).toHaveCount(0);
+  await openKnowledge(page);
+  await open("First note");
+  await expect(body).toHaveValue("Saved First note");
+  await leaving.resume();
+  await expect(body).toHaveValue("Saved First note");
+});

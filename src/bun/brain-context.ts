@@ -629,7 +629,7 @@ export async function loadBrainContext(): Promise<BrainContextService> {
     isRegistered(projectPath) {
       return projects.get(projectPath) != null;
     },
-  });
+  }, { decisions: db });
   defaultService = new BrainContextService(db, store, {
     projectName: (projectPath) => projects.get(projectPath)?.name ?? null,
     listProjects: () => projects.list().map((project) => ({ path: project.path, name: project.name })),

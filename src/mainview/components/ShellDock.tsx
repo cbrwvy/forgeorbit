@@ -40,7 +40,7 @@ export function ShellDock({ panelOpen, children }: { panelOpen: boolean; childre
     <div
       data-testid="shell-dock"
       className="pointer-events-none fixed bottom-4 z-dock flex flex-col items-end gap-2 [&>*]:pointer-events-auto"
-      style={{ right: panelOpen ? "calc(var(--run-panel-width, 0px) + 1rem)" : "1rem" }}
+      style={{ right: panelOpen ? "calc(var(--run-panel-width, 0px) + 1.75rem)" : "1rem" }}
     >
       {children}
     </div>

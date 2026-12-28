@@ -333,9 +333,15 @@ function derivedTarget(taskId: string, requestedTestPath: string | null): GateRe
   if (workspace.status !== "settled") {
     return fail("workspace", `The task workspace is ${workspace.status}. A test runs only after the Developer run has settled. No process was started.`);
   }
+  return fixedTestTarget(taskId, projectPath, workspace.stagingPath, requestedTestPath);
+}
+
+/** Read-only derivation is also needed after publication. Dispatch still requires a settled workspace. */
+function fixedTestTarget(taskId: string, projectPath: string, cwd: string, requestedTestPath: string | null): GateResult {
+  const fail = (code: string, reason: string): GateResult => ({ ok: false, code, reason });
   let files: { path: string; sha256: string }[];
   try {
-    files = listedFiles(workspace.stagingPath);
+    files = listedFiles(cwd);
   } catch {
     return fail("workspace", "The task workspace could not be read. No process was started.");
   }
@@ -351,7 +357,6 @@ function derivedTarget(taskId: string, requestedTestPath: string | null): GateRe
   if (!command) return fail("test", "The test path is not a fixed test command. No process was started.");
   const argv = ["test", `./${testPath}`];
   const executable = process.execPath;
-  const cwd = workspace.stagingPath;
   return {
     ok: true,
     target: {
@@ -478,6 +483,13 @@ export async function requestProjectTest(input: { taskId?: unknown; testPath?: u
 
 /** A request the project's own Work independently policy authorized carries this rule id (the column has no other room). */
 const POLICY_RULE_PREFIX = "handsoff:";
+export function matchesHandsoffTest(test: ProjectPermissionRequest): boolean {
+  if (test.action !== "run_project_test" || test.authority !== "project-rule" || !/^handsoff:[1-9]\d*$/.test(test.ruleId ?? "")) return false;
+  const derived = fixedTestTarget(test.taskId, test.projectPath, test.cwd, null);
+  return derived.ok && derived.target.command === test.command && derived.target.commandFingerprint === test.commandFingerprint
+    && derived.target.sourceFingerprint === test.sourceFingerprint && JSON.stringify(derived.target.argv) === JSON.stringify(test.argv)
+    && decisionFor(test.projectPath, test.command).effect !== "deny";
+}
 const isPolicyAuthority = (row: Pick<RequestRow, "authority" | "rule_id">): boolean =>
   row.authority === "project-rule" && typeof row.rule_id === "string" && row.rule_id.startsWith(POLICY_RULE_PREFIX);
 
@@ -803,15 +815,6 @@ async function dispatch(id: string): Promise<void> {
     return finish(id, "blocked", { reason: observed.reason ?? "The offline boundary could not be built. No test was run.", isolation: "blocked" });
   }
   const summary = testSummary(observed.stdout, observed.stderr, observed.exitCode);
-  if (sandboxNotApplied(observed)) {
-    // sandbox-exec exits 71 when it cannot apply the profile (for example when ForgeOrbit itself runs
-    // inside another sandbox). The test never started, so this is not a test failure and not a pass.
-    return finish(id, "blocked", {
-      reason: "The offline sandbox could not be applied here (sandbox-exec refused to start it). The test did not run and no pass was recorded.",
-      summary,
-      isolation: "blocked",
-    });
-  }
   if (observed.interrupted || observed.timedOut || observed.outputExceeded || observed.exitCode == null) {
     return finish(id, observed.interrupted ? "interrupted" : "failed", {
       reason: observed.reason ?? "No exit code was observed. No pass was recorded.",
@@ -834,9 +837,6 @@ async function dispatch(id: string): Promise<void> {
   });
 }
 
-/** sandbox-exec's own refusal (EX_OSERR, 71): the boundary was never applied, so no test ran. */
-export function sandboxNotApplied(observed: { exitCode: number | null; stderr: string }): boolean {
-  return observed.exitCode === 71 && /sandbox-exec: sandbox_apply|sandbox_apply: Operation not permitted/.test(observed.stderr);
-}
+export { sandboxNotApplied } from "./autonomy/observed-test.ts";
 
 export const __testing = { derivedTarget };

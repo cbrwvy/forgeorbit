@@ -660,7 +660,7 @@ export function ProvidersSection({
         open={advancedOpen}
         onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
         data-testid="providers-advanced-accounts"
-        className="rounded-xl border border-border/60 bg-muted/15 px-3 py-2.5"
+        className="ds-panel px-3.5 py-3"
       >
         <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">
           {tr("providersUi.advanced_accounts")}
@@ -684,7 +684,7 @@ export function ProvidersSection({
       {payload.runtimeReadiness && payload.runtimeReadiness.length > 0 && (
         <details
           data-testid="providers-system-diagnostics"
-          className="rounded-xl border border-border/60 bg-muted/15 px-3 py-2.5"
+          className="ds-panel px-3.5 py-3"
         >
           <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">
             {tr("providersUi.system_diagnostics")}

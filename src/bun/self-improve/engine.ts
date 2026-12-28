@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { db } from "../db.ts";
+import { FAKE_QC_REVIEW_PROMPT_MARKER, type QcFinding } from "../../shared/task-quality-control.ts";
+import { countsAsGenuineProviderUsage } from "../../shared/provider-runtime/receipts.ts";
 import { ActivityJournalCore } from "../activity-journal-core.ts";
 import { autonomyPolicyStore } from "../autonomy/policy-store.ts";
 import { autonomyNow } from "../autonomy/policy-engine.ts";
@@ -171,6 +173,7 @@ function remember(input: {
   verified: boolean;
   /** Overrides the default label. A fixture evaluation is never labeled as an established measurement of model quality. */
   label?: string;
+  provenanceNote?: string;
 }): void {
   const existing = db.query<{ id: string }, [string, string]>(
     "SELECT id FROM brain_extraction_candidates WHERE source_event_kind = ? AND source_event_id = ?",
@@ -196,9 +199,9 @@ function remember(input: {
         source: "self-improvement",
         verified: input.verified,
         establishedFact: input.verified,
-        note: input.verified
+        note: input.provenanceNote ?? (input.verified
           ? "Stored metrics from the independent checker. This is not a model self-assessment."
-          : "A generated hypothesis. It is not an established fact.",
+          : "A generated hypothesis. It is not an established fact."),
       }),
       JSON.stringify({ pass: true, issues: [], duplicateType: "none", relationship: "new", confidence: input.verified ? 0.8 : 0.4 }),
       at,
@@ -272,46 +275,68 @@ export function recordImprovementObservation(input: {
 
 export function importRepeatedQcFindings(): number {
   ensure();
+  // Only completed, attributable review findings can suggest a change.
+  // A review remains a reviewer observation even when several agree.
   const rows = db.query<{
-    id: string;
-    project_path: string;
-    summary: string | null;
-    verdict: string | null;
-  }, []>(
-    `SELECT id, project_path, summary, verdict FROM task_quality_reviews
-     WHERE verdict IN ('CHANGES_REQUESTED', 'BLOCKED') AND summary IS NOT NULL`,
-  ).all();
+    id: string; project_path: string; task_id: string; implementation_run_id: string;
+    review_run_id: string; findings_json: string;
+  }, [string]>(
+    `SELECT q.id,q.project_path,q.task_id,q.implementation_run_id,q.review_run_id,q.findings_json
+     FROM task_quality_reviews q
+     JOIN runs i ON i.id=q.implementation_run_id AND i.task_id=q.task_id AND i.qc_review_id IS NULL
+     JOIN runs r ON r.id=q.review_run_id AND r.task_id=q.task_id AND r.qc_review_id=q.id
+     WHERE q.status='complete' AND q.verdict='CHANGES_REQUESTED' AND q.findings_json IS NOT NULL
+       AND (q.evidence_state IS NULL OR q.evidence_state='complete')
+       AND i.status='succeeded' AND r.status='succeeded' AND r.ended_at IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM run_events e WHERE e.run_id=r.id AND e.stream='user' AND instr(e.data,?)>0)
+       AND NOT EXISTS (SELECT 1 FROM improvement_observations o WHERE o.source='qc-review' AND o.source_id=q.id)`,
+  ).all(FAKE_QC_REVIEW_PROMPT_MARKER);
+  const identities = db.query<{ data: string }, [string, string]>(
+    `SELECT data FROM run_events WHERE run_id IN (?,?) AND stream='status' AND subagent_id IS NULL
+     AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='execution-identity' ELSE 0 END`,
+  );
   let created = 0;
   for (const row of rows) {
-    const summary = (row.summary ?? "").trim();
-    if (summary.length < 8) continue;
-    const fingerprint = summary.toLowerCase().replace(/\s+/g, " ").slice(0, 180);
+    // Older reviews have no receipt. Never let an explicit synthetic identity
+    // on either side of the review become a production observation.
+    if (identities.all(row.review_run_id, row.implementation_run_id)
+      .some(({ data }) => !countsAsGenuineProviderUsage(JSON.parse(data)))) continue;
+    let findings: unknown;
+    try { findings = JSON.parse(row.findings_json); } catch { continue; }
+    if (!Array.isArray(findings)) continue;
+    const finding = findings.find((item: QcFinding) =>
+      item?.severity === "blocker" && typeof item.text === "string" && item.text.trim().length >= 8);
+    if (!finding) continue;
+    const summary = finding.text.trim() as string;
+    const fingerprint = summary.toLowerCase().replace(/\s+/g, " ");
     const saved = recordImprovementObservation({
       role: "developer",
       projectPath: row.project_path,
       fingerprint,
       summary,
-      verified: true,
-      synthetic: false,
-      origin: "production",
+      verified: false,
       source: "qc-review",
       sourceId: row.id,
-      evidence: { reviewId: row.id, verdict: row.verdict },
+      evidence: {
+        kind: "reviewer-finding", reviewId: row.id, verdict: "CHANGES_REQUESTED", taskId: row.task_id,
+        implementationRunId: row.implementation_run_id, reviewRunId: row.review_run_id, finding,
+      },
     });
     if (saved.created) {
-      created += 1;
+      created++;
       remember({
         sourceEventId: `qc-pattern:${row.id}`,
         projectPath: row.project_path,
-        title: `Verified QC failure pattern`,
+        title: "Reviewer requested changes",
         content: summary,
-        verified: true,
+        verified: false,
+        label: "Reviewer finding",
+        provenanceNote: "A reviewer requested changes to an implementation. This observation awaits independent confirmation.",
       });
     }
   }
   return created;
 }
-
 export function discoverImprovementCandidates(): CandidateRow[] {
   const control = ensure();
   requireEnabled(control);
@@ -371,8 +396,9 @@ export function discoverImprovementCandidates(): CandidateRow[] {
         observationId: id,
         source: bySource.get(id)?.source ?? "unknown",
         sourceId: bySource.get(id)?.sourceId ?? null,
-        summary: weakness.summary,
-        verified: true,
+        summary: bySource.get(id)?.summary ?? weakness.summary,
+        verified: bySource.get(id)?.verified === true,
+        kind: bySource.get(id)?.evidenceKind ?? "measurement",
       })),
       hypothesis: null,
       expectedResult: null,
@@ -1134,7 +1160,8 @@ export function answerImprovementQuestion(question: string): string {
 
 function qcRoleCounts(): Array<{ role: string; count: number }> {
   const counts = new Map<string, number>();
-  for (const weakness of repeatedWeaknesses(improvementStore.listObservations(), 1)) {
+  const observations = improvementStore.listObservations().filter(row => row.source === "qc-review");
+  for (const weakness of repeatedWeaknesses(observations)) {
     counts.set(weakness.role, (counts.get(weakness.role) ?? 0) + weakness.evidenceIds.length);
   }
   return [...counts.entries()].map(([role, count]) => ({ role, count })).sort((a, b) => b.count - a.count);

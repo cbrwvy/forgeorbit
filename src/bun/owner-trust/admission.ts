@@ -7,7 +7,7 @@ import type { OwnerOperation } from "../../shared/owner-trust/protocol.ts";
 import { canonicalize, sha256Hex } from "../../shared/owner-trust/protocol.ts";
 import { explainBinding } from "../multiaccount/binding.ts";
 import { checkProjectLaunchAdmission } from "../project-lifecycle.ts";
-import { authorizeAutonomyAction } from "../autonomy/policy-engine.ts";
+import { authorizeAutonomyAction, inspectAutonomyAction, type AuthorizeInput } from "../autonomy/policy-engine.ts";
 import { autonomyPolicyStore } from "../autonomy/policy-store.ts";
 import { db, tasks } from "../db.ts";
 import { missionStore } from "../orchestration/mission-store.ts";
@@ -51,7 +51,7 @@ export function missionBindingDigest(mission: { id: string; planDigest: string }
   return sha256Hex(canonicalize({ id: mission.id, planDigest: mission.planDigest }));
 }
 
-export function loadAdmissionFacts(operation: OwnerOperation): AdmissionFacts {
+export function loadAdmissionFacts(operation: OwnerOperation, reserveLaunch = true): AdmissionFacts {
   const emergency = autonomyPolicyStore.readEmergency().active;
   if (operation.kind === "project-envelope") {
     const check = envelopeAdmission ? envelopeAdmission(operation) : { ok: false as const, reason: "Project authorization is not available in this process." };
@@ -110,7 +110,7 @@ export function loadAdmissionFacts(operation: OwnerOperation): AdmissionFacts {
       ? open.activation.status
       : "none";
     if (operation.kind !== "bounded-mission" && operation.role !== "head-of-pm") {
-      const decision = authorizeAutonomyAction({
+      const input: AuthorizeInput = {
         target: {
           projectPath: operation.projectPath,
           taskId: operation.taskId,
@@ -122,13 +122,15 @@ export function loadAdmissionFacts(operation: OwnerOperation): AdmissionFacts {
         },
         missionId: operation.missionId,
         targetKey: `owner-trust:${operation.requestId}`,
-      });
-      envelopeAllows = decision.decision.allow;
-      concurrencyAllowed = decision.decision.allow || !/concurrency/i.test(decision.decision.reason);
-      budgetAllowed = decision.decision.allow || !/budget|spending|cap/i.test(decision.decision.reason);
-      reason = decision.decision.reason;
-      if (!decision.decision.allow && /concurrency/i.test(decision.decision.reason)) envelopeAllows = true;
-      if (!decision.decision.allow && /budget|spending|cap/i.test(decision.decision.reason)) envelopeAllows = true;
+      };
+      const decision = reserveLaunch && binding.ok && sandboxAllows
+        ? authorizeAutonomyAction(input).decision : inspectAutonomyAction(input);
+      envelopeAllows = decision.allow;
+      concurrencyAllowed = decision.allow || !/concurrency/i.test(decision.reason);
+      budgetAllowed = decision.allow || !/budget|spending|cap/i.test(decision.reason);
+      reason = decision.reason;
+      if (!decision.allow && /concurrency/i.test(decision.reason)) envelopeAllows = true;
+      if (!decision.allow && /budget|spending|cap/i.test(decision.reason)) envelopeAllows = true;
     } else if (operation.kind === "bounded-mission") {
       envelopeAllows = open.policy.digest === operation.envelopeDigest && String(open.policy.revision) === operation.policyRevision;
       budgetAllowed = open.policy.body.spending.requireEnforceableCap !== true;

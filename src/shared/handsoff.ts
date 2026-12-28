@@ -218,7 +218,7 @@ export const isHandsoffTerminal = (status: HandsoffStatus): boolean => HANDSOFF_
 export const HANDSOFF_BLOCKER_CODES = [
   "workspace-off", "no-worker", "no-resource", "account-limit", "usage-notice", "owner-device-proof", "launch-refused",
   "developer-failed", "unconfirmed-launch", "workspace-missing", "test-blocked", "test-failed-limit", "test-required",
-  "review-failed", "review-limit", "review-blocked", "no-progress", "apply-conflict", "done-refused", "provider-refused", "internal",
+  "review-failed", "review-limit", "review-blocked", "no-progress", "apply-conflict", "apply-partial", "done-refused", "provider-refused", "internal",
   "authorization-missing", "authorization-expired", "authorization-exhausted", "authorization-renewal", "authorization-revoked",
 ] as const;
 export type HandsoffBlockerCode = (typeof HANDSOFF_BLOCKER_CODES)[number];

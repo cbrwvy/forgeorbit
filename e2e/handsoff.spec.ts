@@ -168,3 +168,35 @@ test("with automatic application off it ends at Ready to apply, and a blocked ta
   await expect(row).toContainText("none was substituted");
   await expect(row.getByTestId("attention-handsoff-open")).toBeVisible();
 });
+
+test("required tests with execution disabled show the recovery path without changing policy", async ({ page, request, freshBackend: b }, info) => {
+  const workdir = await setup(request, b, "Policy");
+  await gotoBoard(page, b.bootBase);
+  await page.locator(`[data-testid="project-nav-item"][data-path="${workdir}"]`).click();
+  await clickProjectPage(page, "settings");
+  const settings = page.getByTestId("handsoff-settings");
+  await settings.getByTestId("handsoff-enable").click();
+  await settings.getByTestId("handsoff-advanced").locator("summary").click();
+  const run = settings.getByTestId("handsoff-run-tests");
+  const required = settings.getByTestId("handsoff-require-test");
+  await required.check();
+  await run.uncheck();
+  for (const lang of ["en", "ru"]) {
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    const warning = settings.getByRole("alert").filter({ hasText: lang === "en" ? "Automatic application and Done will wait" : "Автоматическое применение и завершение приостановлены" });
+    await expect(warning).toBeVisible();
+    await expect(required).toBeChecked();
+    await expect(run).not.toBeChecked();
+    await settings.screenshot({ path: info.outputPath(`test-policy-${lang}.png`) });
+    await run.check();
+    await expect(warning).toHaveCount(0);
+    await run.uncheck();
+    if (lang === "en") await page.keyboard.press("Alt+Shift+L");
+  }
+  // data-enabled follows the unsaved draft. Read the stored policy independently.
+  const stored = await request.get(`${b.apiBase}/handsoff/policy?projectPath=${encodeURIComponent(workdir)}`, { headers: auth(b) });
+  expect(stored.ok()).toBe(true);
+  expect((await stored.json()).policy.enabled).toBe(false);
+  await page.reload();
+  await expect(settings).toHaveAttribute("data-enabled", "false");
+});

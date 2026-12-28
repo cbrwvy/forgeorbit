@@ -1,7 +1,7 @@
 import { expect, test } from "./fixtures";
 import { gotoApp } from "./helpers";
 
-test("the embedded page cannot approve a provider launch", async ({ page, backend }) => {
+test("the embedded page cannot approve a provider launch", async ({ page, freshBackend: backend }) => {
   test.setTimeout(90_000);
   await gotoApp(page, backend.bootBase);
   await page.getByTestId("open-settings").click();

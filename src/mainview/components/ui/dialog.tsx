@@ -199,7 +199,7 @@ export function Dialog({
         ref={panelRef}
         tabIndex={-1}
         className={cn(
-          "glass-elevated max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-lg overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-2xl outline-none motion-safe:animate-fade-in",
+          "glass-elevated max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-lg overflow-y-auto rounded-[1.25rem] border border-border/70 bg-card p-4 text-card-foreground shadow-2xl outline-none motion-safe:animate-fade-in",
           className,
         )}
         onClick={(e) => e.stopPropagation()}

@@ -155,7 +155,7 @@ export function PortfolioDashboard({ onOpenHead, initialTab = "overview", onOpen
   }, [view, filter, sort, uiLocale]);
 
   return (
-    <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", tab === "overview" ? "overflow-y-auto" : "overflow-hidden")} data-testid="portfolio-dashboard">
+    <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col pb-[calc(1.25rem+var(--shell-dock-clearance))]", tab === "overview" ? "overflow-y-auto" : "overflow-hidden")} data-testid="portfolio-dashboard">
       <PageHeader
         sticky
         title={<I18nText id="common.portfolio" />}
@@ -537,7 +537,7 @@ function ProjectCard({
   const running = source?.tasks.filter((task) => !task.archived && task.column === "running") ?? [];
   const health = project.freshness === "current" ? tr("common.current") : project.freshness === "stale" ? tr("common.stale_not_the_current_state") : tr("common.not_current_faf61c");
   return (
-    <article className="glass-surface flex min-w-0 flex-col gap-2 rounded-xl border p-3" data-testid="portfolio-project-card" data-path={project.path}>
+    <article className="ds-panel flex min-w-0 flex-col gap-2 p-3.5" data-testid="portfolio-project-card" data-path={project.path}>
       <div className="flex min-w-0 items-start gap-2">
         <h3 className="min-w-0 flex-1 truncate text-sm font-semibold" title={project.name ?? project.path}>{project.name || project.path}</h3>
         <span className="shrink-0 text-xs text-muted-foreground">{health}</span>

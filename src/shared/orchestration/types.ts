@@ -114,6 +114,7 @@ export interface MissionTaskPlan {
   phaseReason?: string;
   accountLimit?: MissionAccountLimit;
   blockedStage?: "developer" | "reviewer";
+  reviewerRecovery?: "manual-review";
   /**
    * Recovery required after a restart or interruption, recorded by the scheduler and cleared only when the Owner
    * re-arms the task: `interrupted-launch` = a launch was reserved but no run was recorded; `uncertain-outcome` =

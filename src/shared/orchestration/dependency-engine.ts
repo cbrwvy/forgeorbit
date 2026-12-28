@@ -6,8 +6,10 @@ export interface DependencyValidationResult {
   cycles: string[][];
 }
 
-export function findDependencyCycle(tasks: MissionTaskPlan[]): string[] | null {
-  const taskMap = new Map<string, MissionTaskPlan>();
+type DependencyNode = Pick<MissionTaskPlan, "taskId" | "dependencies">;
+
+export function findDependencyCycle(tasks: DependencyNode[]): string[] | null {
+  const taskMap = new Map<string, DependencyNode>();
   for (const t of tasks) {
     taskMap.set(t.taskId, t);
   }
@@ -66,7 +68,7 @@ export function findDependencyCycle(tasks: MissionTaskPlan[]): string[] | null {
 }
 
 export function validatePlanDependencies(
-  tasks: MissionTaskPlan[],
+  tasks: DependencyNode[],
   knownExternalTaskIds?: Set<string>,
 ): DependencyValidationResult {
   const errors: string[] = [];

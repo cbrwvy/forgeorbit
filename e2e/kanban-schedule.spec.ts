@@ -138,7 +138,17 @@ test("create scheduled task in New Task form (EN + UTC+5 local preview), verify 
 
   // Close panel and vertically drag Scheduled Ready Task above Urgent Immediate Peer -> preserves schedule timestamp!
   await page.keyboard.press("Escape");
-  await dragHandleAbove(page, "Scheduled Ready Task", "Urgent Immediate Peer");
+  await expect(page.getByTestId("task-schedule-save")).toBeHidden();
+  await schedCard.getByTestId("task-card-handle").scrollIntoViewIfNeeded();
+  const [reordered] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith(`/tasks/${sched.id}/reorder`) && response.request().method() === "POST"),
+    dragHandleAbove(page, "Scheduled Ready Task", "Urgent Immediate Peer"),
+  ]);
+  expect(reordered.ok(), await reordered.text()).toBeTruthy();
+  await expect(schedCard.getByTestId("task-card-schedule-time")).toHaveText("Available from Dec 1, 2027, 14:30 UTC");
+  // Verify the persisted order, then reopen outside the drag sensor's click suppression.
+  await page.reload();
+  await expect(page.locator('[data-testid="task-card"][data-column="ready"]').first()).toHaveAttribute("aria-label", "Scheduled Ready Task");
   await expect(schedCard.getByTestId("task-card-schedule-time")).toHaveText("Available from Dec 1, 2027, 14:30 UTC");
 
   // Re-open Task Details and change urgency -> preserves schedule timestamp!

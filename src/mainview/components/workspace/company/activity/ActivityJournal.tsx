@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { t, formatDate } from "@/i18n/core";
 import { useLocale } from "@/i18n/react";
 import { api } from "@/lib/api";
-import { EVENT_STATUS, activityDateRange, groupActivity } from "@/lib/activity-journal";
+import { EVENT_STATUS, activityDateRange, activityProject, groupActivity } from "@/lib/activity-journal";
 import { Button } from "@/components/ui/button";
 import type { ProjectSurfacePage } from "@/lib/workspace";
 import { ACTIVITY_EVENT_TYPES, type ActivityActorType, type ActivityEvent, type ActivityQueryFilter } from "../../../../../shared/activity/types.ts";
@@ -82,7 +82,8 @@ export function ActivityRow({ event, ...props }: Props & { event: ActivityEvent 
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const employeeName = (id: string) => props.employees.find(e => e.id === id)?.displayName || props.employees.find(e => e.id === id)?.name || (id === event.employeeId && typeof event.payload.employeeName === "string" ? event.payload.employeeName : id);
-  const project = props.projects.find(p => p.projectPath === event.projectPath);
+  const projectPath = activityProject(event);
+  const project = props.projects.find(p => p.projectPath === projectPath);
   // Display only these explicitly named, backend-allowlisted user titles. Never render a raw payload.
   const taskTitle = typeof event.payload.taskTitle === "string" ? event.payload.taskTitle : event.taskId;
   const target = event.targetType === "employee" ? employeeName(event.targetId) : event.targetType === "task" ? taskTitle || event.targetId : event.targetType === "project" ? project?.projectName || event.targetId : event.eventType === "task.proposal.created" && typeof event.payload.title === "string" ? event.payload.title : event.targetId;
@@ -94,8 +95,9 @@ export function ActivityRow({ event, ...props }: Props & { event: ActivityEvent 
     setBusy(true); setUnavailable(false);
     try {
       // Verify the canonical source still exists; the SSE notification never supplies it.
-      await api.getActivity(event.id, controller.signal);
+      const current = await api.getActivity(event.id, controller.signal);
       if (controller.signal.aborted) return;
+      if (activityProject(current.event) !== projectPath) throw new Error("unavailable");
       if (kind === "employee") {
         await api.getEmployee(id, controller.signal);
         if (!controller.signal.aborted) props.onOpenEmployee(id);
@@ -121,7 +123,8 @@ export function ActivityRow({ event, ...props }: Props & { event: ActivityEvent 
         if (!controller.signal.aborted) props.onOpenProject(id, page);
       } else {
         const task = await api.getTask(id, controller.signal);
-        if (task.id !== id || (event.projectPath && task.workdir !== event.projectPath)) throw new Error("unavailable");
+        const owner = task.ownerProjectPath === undefined ? task.workdir : task.ownerProjectPath;
+        if (task.id !== id || (event.projectPath && (!projectPath || owner !== projectPath))) throw new Error("unavailable");
         if (kind === "runs") {
           const runs = await api.listRuns(id, controller.signal);
           if (!runs.some(r => r.id === event.runId)) throw new Error("unavailable");
@@ -149,11 +152,11 @@ export function ActivityRow({ event, ...props }: Props & { event: ActivityEvent 
     <details className="mt-2 text-xs"><summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">{t("activity.details")}</summary>
       <div className="mt-2 flex flex-wrap gap-2">
         {employeeIds.map(id => <Button key={id} type="button" variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-left" disabled={busy} onClick={() => void open("employee", id)}>{t("activity.openEmployee")} · {employeeName(id)}</Button>)}
-        {event.projectPath && <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy} onClick={() => void open("project", event.projectPath!)}>{t("activity.openProject")}</Button>}
+        {projectPath && <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy} onClick={() => void open("project", projectPath)}>{t("activity.openProject")}</Button>}
         {event.taskId && <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy} onClick={() => void open("task", event.taskId!)}>{t("activity.openTask")}</Button>}
         {event.runId && event.taskId && <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy} onClick={() => void open("runs", event.taskId!)}>{t("activity.openRuns")}</Button>}
-        {(event.eventType.startsWith("task.assignment.") || event.eventType === "task.proposal.created") && event.projectPath && <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy} onClick={() => void open("proposal", event.projectPath!)}>{t("activity.openProposal")}</Button>}
-        {!event.projectPath && !event.taskId && !employeeIds.length && <p>{t("activity.noRoute")}</p>}
+        {(event.eventType.startsWith("task.assignment.") || event.eventType === "task.proposal.created") && projectPath && <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy} onClick={() => void open("proposal", projectPath)}>{t("activity.openProposal")}</Button>}
+        {!projectPath && !event.taskId && !employeeIds.length && <p>{t("activity.noRoute")}</p>}
       </div>
       {event.runId && <p className="mt-2">{t("activity.run")}: {event.runId}</p>}
       {unavailable && <p role="alert" className="mt-2 text-warning" data-testid="activity-unavailable">{t("activity.unavailable")}</p>}

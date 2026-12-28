@@ -902,46 +902,33 @@ export async function resolveHeadBoardProposal(id: string, body: Record<string, 
       const needsDecision = review.blockingErrors.find((item) => item.code !== "task-staging-required") ?? review.blockingErrors[0];
       if (needsDecision) throw new BoardNeedsDecision(needsDecision.message);
       if (!review.attempt) throw new BoardConflict("Execution plan preflight could not be prepared.");
+      // EmployeeRunCore resolves an omitted model from the saved review
+      // configuration, including a harness switch or an executor profile.
+      const { harnessId, model, mode } = review.attempt.requested;
+      if (!harnessId || !model) throw new BoardConflict("Execution review requires a resolved harness and model. Review the plan again.");
+      const account = review.preflight.selection?.account;
+      const accountId = account && account.state !== "unknown" ? account.accounts[0]?.id ?? null : null;
+      const policy = routerV2Service.getPolicy(path);
+      // Inspect the exact resource, including an ineligible one. Supplying
+      // manual pins here would mislabel Head advice as an Owner override.
+      const evaluation = routerV2Service.evaluateTaskSync({
+        taskId: task.id, projectId: path, role: "developer",
+      }).all.find(c => c.harnessId === harnessId && c.modelId === model && c.mode === mode && c.accountId === accountId);
       routerV2Service.recordDecision({
         projectPath: path,
         taskId: task.id,
         role: "developer",
-        policyPreset: routerV2Service.getPolicy(path).preset,
-        quotaPolicy: routerV2Service.getPolicy(path).quotaPolicy,
-        autonomyMode: routerV2Service.getPolicy(path).autonomyMode,
-        selectedHarnessId: action.harnessId,
-        selectedModelId: action.model ?? task.model ?? "gpt-6.1-sol",
-        selectedAccountId: null,
-        selectedMode: review.attempt.requested.mode,
+        policyPreset: policy.preset,
+        quotaPolicy: policy.quotaPolicy,
+        autonomyMode: policy.autonomyMode,
+        selectedHarnessId: harnessId,
+        selectedModelId: model,
+        selectedAccountId: accountId,
+        selectedMode: mode,
         decisionType: "automatic",
+        authority: "recommendation",
         planDigest: null,
-        evaluation: {
-          candidateId: JSON.stringify([action.harnessId, null, action.model, action.mode]),
-          harnessId: action.harnessId,
-          harnessLabel: action.harnessId,
-          kind: action.harnessId,
-          accountId: null,
-          accountLabel: null,
-          modelId: action.model ?? task.model ?? "gpt-6.1-sol",
-          modelLabel: action.model ?? task.model ?? "gpt-6.1-sol",
-          mode: review.attempt.requested.mode,
-          modeLabel: action.mode ?? "auto",
-          role: "developer",
-          eligible: true,
-          readiness: "verified-ready",
-          eliminationReasons: [],
-          scores: {
-            quality: { score: 85, evidence: "configured", detail: "Head proposal execution" },
-            cost: { score: 75, evidence: "estimated", detail: "Estimated standard cost" },
-            latency: { score: 80, evidence: "verified", detail: "Verified latency" },
-            quota: { score: 80, evidence: "unknown", detail: "Permissive quota" },
-            history: { score: 80, evidence: "unknown", detail: "Cold-start", runCount: 0 },
-            preferenceBonus: 0,
-            totalScore: 82,
-          },
-          selectionReasons: ["Head of PM proposed specialist execution plan"],
-          warnings: [],
-        },
+        evaluation: evaluation ?? null,
         actualAttribution: null,
       });
       settle(id, "applied", task.id, null, { ...action, result: { attemptId: review.attempt.id, status: review.attempt.status } });

@@ -12,6 +12,13 @@ import { loginLabel, type BrowserTaskAction, type TaskComputerOutcome } from "..
 import { BrowserSessionError } from "./browser-session-error.ts";
 import { resolveChromiumRuntime } from "./browser-runtime.ts";
 
+// Compile-time flag set only by scripts/build-cli.ts. Desktop and source builds
+// keep the normal runtime resolver and the lazy Playwright import.
+declare const __FORGEORBIT_STANDALONE_CLI__: boolean;
+const loadPlaywright = typeof __FORGEORBIT_STANDALONE_CLI__ === "undefined"
+  ? () => import("playwright")
+  : null;
+
 export const BROWSER_ISOLATION_ARGS = [
   "--disable-extensions",
   "--disable-sync",
@@ -97,12 +104,15 @@ export function pidsForProfile(profileDir: string): number[] {
 }
 
 export async function createPlaywrightBrowserEngine(options?: { executablePath?: string }): Promise<BrowserEngine> {
+  if (!loadPlaywright) {
+    throw new BrowserSessionError("Browser sessions require the ForgeOrbit desktop runtime.", 503, "browser_runtime_unavailable");
+  }
   const runtime = options?.executablePath
     ? { executablePath: options.executablePath }
     : resolveChromiumRuntime();
   let playwright: typeof import("playwright");
   try {
-    playwright = await import("playwright");
+    playwright = await loadPlaywright();
   } catch {
     throw new BrowserSessionError("Playwright is not available to this ForgeOrbit process.", 503, "browser_runtime_unavailable");
   }

@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t as tr } from "@/i18n/core";
 import { TechnicalDetails } from "@/components/ui/technical-details";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { missionStatusText } from "@/lib/status-presenters";
 import { emergencyStore, requestEmergencyStop } from "@/lib/emergency-stop";
 import { useClearEmergencyWithConfirm } from "@/components/EmergencyStopControl";
@@ -65,6 +65,15 @@ export function useAutonomyStatus() {
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
   return { status, error, setError, load };
+}
+
+function policyStatusText(status: string) {
+  switch (status) {
+    case "active": return tr("autonomy.status_active");
+    case "expired": return tr("autonomy.status_expired");
+    case "revoked": return tr("autonomy.status_revoked");
+    default: return missionStatusText(status);
+  }
 }
 
 function activePolicyOf(status: Status | null) {
@@ -271,14 +280,21 @@ export function AutonomyPolicyPanel({ onDirtyChange }: { onDirtyChange?: (dirty:
       )}
       <div className="space-y-1" data-testid="autonomy-policy-list">
         {(status?.policies ?? []).map((policy) => (
-          <div key={`${policy.id}:${policy.revision}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 px-2 py-1 text-[11px]" data-testid="autonomy-policy-row">
-            <span>{tr("m0.policyRow", { mode: policy.mode, revision: policy.revision, status: policy.status })}</span>
+          <div key={`${policy.id}:${policy.revision}`} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 px-2 py-1 text-[11px]" data-testid="autonomy-policy-row" data-policy-id={policy.id} data-revision={policy.revision} data-status={policy.status}>
+            <span>{tr("m0.policyRow", {
+              mode: policy.mode === "full-autonomy" ? tr("autonomy.full")
+                : policy.mode === "autonomous" ? tr("autonomy.autonomous") : tr("autonomy.supervised"),
+              revision: policy.revision, status: policyStatusText(policy.status),
+            })}</span>
             <TechnicalDetails rows={[{ label: tr("autonomy.digest"), value: policy.digest }]} />
-            <span className="flex gap-1">
-              <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void policyAction(policy.id, "pause")} data-testid="autonomy-pause">{tr("autonomy.pause")}</Button>
-              <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void policyAction(policy.id, "resume")} data-testid="autonomy-resume">{tr("autonomy.resume")}</Button>
-              <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void policyAction(policy.id, "revoke")} data-testid="autonomy-revoke">{tr("autonomy.revoke")}</Button>
-            </span>
+            {(policy.status === "active" || policy.status === "paused") && (
+              <span className="flex gap-1">
+                {policy.status === "active"
+                  ? <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void policyAction(policy.id, "pause")} data-testid="autonomy-pause">{tr("autonomy.pause")}</Button>
+                  : <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void policyAction(policy.id, "resume")} data-testid="autonomy-resume">{tr("autonomy.resume")}</Button>}
+                <Button size="sm" variant="outline" className="h-6 text-[10px]" onClick={() => void policyAction(policy.id, "revoke")} data-testid="autonomy-revoke">{tr("autonomy.revoke")}</Button>
+              </span>
+            )}
           </div>
         ))}
       </div>
@@ -335,7 +351,12 @@ export function AutonomyMissionStart({ onMissionStarted, onOpenPolicySettings }:
       await load();
     } catch (cause) {
       setMissionSummary(null);
-      setError(cause instanceof Error ? cause.message : "The mission was not started.");
+      const detail = cause instanceof ApiError ? cause.body as { code?: string; dependency?: string } | null : null;
+      if (detail?.code === "missing_mission_dependency" && typeof detail.dependency === "string") {
+        setError(tr("missions.missing_dependency", { title: detail.dependency }));
+      } else {
+        setError(cause instanceof Error ? cause.message : "The mission was not started.");
+      }
     } finally {
       setBusy(false);
     }

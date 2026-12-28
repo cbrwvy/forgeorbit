@@ -142,7 +142,7 @@ export function KanbanFilters({
   };
 
   return (
-    <div className="relative z-10 flex shrink-0 flex-col border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))]">
+    <div className="relative z-10 flex shrink-0 flex-col">
     <div className="flex flex-wrap items-center gap-2 px-4 py-2">
       <details data-testid="board-technical-filters" className="shrink-0">
         <summary className="cursor-pointer text-xs text-muted-foreground">{tr("manager.details")}</summary>

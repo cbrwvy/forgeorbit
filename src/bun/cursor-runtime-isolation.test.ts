@@ -7,6 +7,7 @@ import {
   cursorProfileGrantsInternalSandbox,
   cursorIpcSocketPath,
   CURSOR_SOCKET_PATH_LIMIT,
+  type CursorInstall,
   cursorRuntimeEnv,
   cursorRuntimePaths,
   prepareCursorRuntime,
@@ -15,7 +16,7 @@ import {
   resolveCursorInstall,
   wrapCursorArgv,
 } from "./cursor-runtime-isolation.ts";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
@@ -80,12 +81,15 @@ describe("Cursor Runtime Isolation", () => {
     const install = resolveCursorInstall(realBin);
     expect(install.ok).toBe(true);
     if (!install.ok) return;
+    checkPolicy(install.value);
+  });
 
+  function checkPolicy(install: CursorInstall) {
     const paths = cursorRuntimePaths("/tmp/fo-policy-test");
     const policy = buildCursorSeatbeltProfile({
       home: "/Users/testuser",
       paths,
-      install: install.value,
+      install,
       protectedPaths: ["/Users/testuser/Library/Application Support/ForgeOrbit", "/Users/testuser/code/repo"],
       network: false,
     });
@@ -111,7 +115,7 @@ describe("Cursor Runtime Isolation", () => {
     expect(policy).toContain('(deny mach-lookup (global-name "com.apple.coreservices.appleevents")');
     expect(policy).toContain('(global-name "com.apple.screencaptureui.agent")');
     expect(policy).toContain('(global-name "com.apple.pasteboard.1")');
-  });
+  }
 
   test("4. Runtime environment explicitly overrides sensitive variables", () => {
     const paths = cursorRuntimePaths("/tmp/fo-env-test");
@@ -127,10 +131,15 @@ describe("Cursor Runtime Isolation", () => {
   });
 
   test("fresh runtimes are private and their full IPC paths fit the Darwin budget", () => {
-    const first = prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false });
-    const second = prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false });
+    checkFreshRoots(() => prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false }));
+  });
+
+  function checkFreshRoots(prepare: () => ReturnType<typeof prepareCursorRuntime>) {
+    const first = prepare();
+    let second: ReturnType<typeof prepareCursorRuntime> | undefined;
     try {
       if (!first.ok) throw new Error(first.error);
+      second = prepare();
       if (!second.ok) throw new Error(second.error);
       const { paths, env } = first.value;
       expect(paths.root).not.toBe(second.value.paths.root);
@@ -151,37 +160,137 @@ describe("Cursor Runtime Isolation", () => {
       expect(() => cursorIpcSocketPath(longSocket)).toThrow("socket path is");
     } finally {
       if (first.ok) expect(removeCursorRuntime(first.value.receipt)).toBe(true);
-      if (second.ok) expect(removeCursorRuntime(second.value.receipt)).toBe(true);
+      if (second?.ok) expect(removeCursorRuntime(second.value.receipt)).toBe(true);
+    }
+  }
+
+  function syntheticInstall(parent: string) {
+    const installRoot = path.join(parent, "cursor-agent");
+    const versionDir = path.join(installRoot, "versions", "2026.10.22");
+    const launcher = path.join(versionDir, "cursor-agent");
+    const entry = path.join(parent, "bin", "cursor-agent");
+    const node = path.join(versionDir, "node");
+    const script = path.join(versionDir, "index.js");
+    mkdirSync(versionDir, { recursive: true });
+    mkdirSync(path.dirname(entry));
+    writeFileSync(launcher, [
+      "#!/bin/bash", "exit 125",
+      'NODE_BIN="$SCRIPT_DIR/node"',
+      'exec -a "$0" "$NODE_BIN" --use-system-ca "$SCRIPT_DIR/index.js" "$@"',
+      'exec -a "$0" "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"',
+    ].join("\n"), { mode: 0o700 });
+    writeFileSync(node, "#!/bin/sh\nexit 125\n", { mode: 0o700 });
+    writeFileSync(script, "ForgeOrbit synthetic Cursor IPC fixture 2026.10.22");
+    symlinkSync(launcher, entry);
+    return { entry, launcher, installRoot, versionDir, node, script, useSystemCa: true };
+  }
+
+  function prepareFixture(entry: string, root?: string): ReturnType<typeof prepareCursorRuntime> {
+    const child = Bun.spawnSync([process.execPath, path.join(import.meta.dir, "fixtures/cursor-prepare.fixture.ts"), entry, ...(root ? [root] : [])]);
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    return JSON.parse(child.stdout.toString());
+  }
+
+  test("synthetic installation exercises policy generation, independent IPC roots and receipt cleanup", () => {
+    const parent = realpathSync(mkdtempSync("/private/tmp/fo-c04-identity-"));
+    try {
+      const { entry } = syntheticInstall(parent);
+      const install = resolveCursorInstall(entry);
+      if (!install.ok) throw new Error(install.error);
+      checkPolicy(install.value);
+      checkFreshRoots(() => prepareFixture(entry));
+      checkReceipt(prepareFixture(entry));
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("an absent install and synthetic bundle cannot satisfy the production Cursor pin", () => {
+    const parent = realpathSync(mkdtempSync("/private/tmp/fo-c04-pin-"));
+    try {
+      const root = path.join(parent, "turn");
+      const input = { root, bin: "cursor-agent", protectedPaths: [], network: false };
+      expect(prepareCursorRuntime({ ...input, which: () => null })).toMatchObject({
+        ok: false, error: expect.stringContaining("isn't installed"),
+      });
+      const install = syntheticInstall(parent);
+      expect(resolveCursorInstall(install.entry)).toEqual({ ok: true, value: install });
+      expect(prepareCursorRuntime({ ...input, which: () => install.entry })).toMatchObject({
+        ok: false, error: expect.stringContaining("unverified IPC path layout"),
+      });
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a synthetic Cursor pin permits one fresh private root and rejects modified script bytes", () => {
+    const parent = realpathSync(mkdtempSync("/private/tmp/fo-c04-fresh-"));
+    try {
+      const install = syntheticInstall(parent);
+      const root = path.join(parent, "turn");
+      const result = prepareFixture(install.entry, root);
+      if (!result.ok) throw new Error(result.error);
+      const { paths, receipt } = result.value;
+      expect(result.value.install).toEqual(install);
+      expect(result.value.network).toBe(false);
+      expect(paths).toEqual(cursorRuntimePaths(root));
+      const st = lstatSync(root, { bigint: true });
+      expect(receipt).toEqual({ root, dev: String(st.dev), ino: String(st.ino) });
+      for (const dir of [root, paths.work, paths.config, paths.data, paths.tmp, paths.cache, paths.logs]) {
+        expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+        expect(realpathSync(dir)).toBe(dir);
+      }
+      expect(readFileSync(paths.profile, "utf8")).toBe(result.value.profileText);
+      expect(Buffer.byteLength(cursorIpcSocketPath(paths))).toBeLessThanOrEqual(CURSOR_SOCKET_PATH_LIMIT);
+      expect(removeCursorRuntime(receipt)).toBe(true);
+      writeFileSync(install.script, "changed");
+      expect(prepareFixture(install.entry, root)).toMatchObject({
+        ok: false, error: expect.stringContaining("unverified IPC path layout"),
+      });
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 
   test("collisions, dangling links and noncanonical parents fail closed", () => {
     const parent = realpathSync(mkdtempSync("/private/tmp/fo-c04-test-"));
     try {
+      const { entry } = syntheticInstall(parent);
       const root = path.join(parent, "collision");
       mkdirSync(root, { mode: 0o700 });
       const sentinel = path.join(root, "sentinel");
       writeFileSync(sentinel, "keep");
-      const prepare = (root: string) => prepareCursorRuntime({ root, bin: "cursor-agent", protectedPaths: [] });
+      const original = lstatSync(root, { bigint: true });
+      const prepare = (root: string) => prepareFixture(entry, root);
       expect(prepare(root)).toMatchObject({ ok: false, error: expect.stringContaining("EEXIST") });
       expect(readFileSync(sentinel, "utf8")).toBe("keep");
       const dangling = path.join(parent, "dangling");
       symlinkSync(path.join(parent, "missing"), dangling);
       expect(prepare(dangling)).toMatchObject({ ok: false, error: expect.stringContaining("EEXIST") });
       expect(lstatSync(dangling).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(dangling)).toBe(path.join(parent, "missing"));
+      expect(existsSync(path.join(parent, "missing"))).toBe(false);
       const alias = path.join(parent, "alias");
       symlinkSync(root, alias);
       expect(prepare(path.join(alias, "turn"))).toMatchObject({ ok: false, error: expect.stringContaining("canonical") });
       const overlong = path.join(parent, "ü".repeat(32));
       expect(prepare(overlong)).toMatchObject({ ok: false, error: expect.stringContaining("refusing IPC fallback") });
       expect(existsSync(overlong)).toBe(false);
+      expect(lstatSync(root, { bigint: true }).ino).toBe(original.ino);
+      expect(readdirSync(root)).toEqual(["sentinel"]);
+      expect(readFileSync(sentinel, "utf8")).toBe("keep");
     } finally {
       rmSync(parent, { recursive: true, force: true });
     }
   });
 
   test("restart receipts only clean up the original inode and never follow symlinks", () => {
-    const prep = prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false });
+    checkReceipt(prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false }));
+  });
+
+  function checkReceipt(prep: ReturnType<typeof prepareCursorRuntime>) {
     if (!prep.ok) throw new Error(prep.error);
     const rt = prep.value;
     const scratch = realpathSync(mkdtempSync("/private/tmp/fo-c04-receipt-"));
@@ -212,7 +321,7 @@ describe("Cursor Runtime Isolation", () => {
       rmSync(moved, { recursive: true, force: true });
       removeCursorRuntime(rt.receipt);
     }
-  });
+  }
 
   test("bounded macOS integration: tmux IPC, sandboxed config writes, denials and offline auth", async () => {
     const { spawnCursorViaTmux } = await import("./cursor-tmux.ts");

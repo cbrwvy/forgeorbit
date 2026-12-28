@@ -92,10 +92,14 @@ export const EVENT_STATUS = {
   "owner.trust.revoked": "removed",
 } as const satisfies Record<ActivityEventType, string>;
 
+export function activityProject(event: ActivityEvent): string | null {
+  return event.currentProjectPath === undefined ? event.projectPath : event.currentProjectPath;
+}
+
 /** SQLite sequence is canonical, including equal or non-monotonic timestamps. */
 export function mergeActivity(previous: ActivityEvent[], incoming: ActivityEvent[], projectPath?: string): ActivityEvent[] {
-  const byId = new Map(previous.concat(incoming).filter(e => !projectPath || e.projectPath === projectPath).map(e => [e.id, e]));
-  return [...byId.values()].sort((a, b) => b.sequenceId - a.sequenceId);
+  const byId = new Map(previous.concat(incoming).map(e => [e.id, e]));
+  return [...byId.values()].filter(e => !projectPath || activityProject(e) === projectPath).sort((a, b) => b.sequenceId - a.sequenceId);
 }
 export function activityDay(timestamp: number) {
   const date = new Date(timestamp);

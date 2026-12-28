@@ -39,7 +39,8 @@ export function ProfileActivationPanel({
   const confirm = useConfirm();
   const [status, setStatus] = useState<ProfileActivationStatusResponse | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [inspection, setInspection] = useState<ProfileActivationCandidateResponse | null>(null);
+  const [inspected, setInspection] = useState<ProfileActivationCandidateResponse | null>(null);
+  const inspection = inspected?.candidatePath === candidatePath ? inspected : null;
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -71,6 +72,7 @@ export function ProfileActivationPanel({
 
   const runInspect = useCallback(async () => {
     if (!candidatePath) return;
+    setInspection(null);
     setInspectLoading(true);
     setInspectError(null);
     try {
@@ -85,6 +87,7 @@ export function ProfileActivationPanel({
   }, [candidatePath]);
 
   useEffect(() => {
+    setLastRelinkOutcome(null);
     if (candidatePath) {
       void runInspect();
     } else {
@@ -276,17 +279,18 @@ export function ProfileActivationPanel({
                   </Badge>
                 ) : (
                   <Badge variant="secondary" className="border-warning/50 text-warning" data-testid="candidate-readiness-badge">
-                    {tr("profile_activation.external_recovery_required")}
+                    {inspectLoading ? tr("common.loading") : inspection?.code === "REQUIRES_EXTERNAL_RECOVERY"
+                      ? tr("profile_activation.external_recovery_required") : tr("backup.readiness_not_ready")}
                   </Badge>
                 )}
               </div>
             </div>
 
-            {restoreSummary && (
+            {restoreSummary && inspection?.ok && inspection.readiness && (
               <div className="space-y-1 text-muted-foreground">
                 <p>
                   {tr("backup.recovery_readiness")}:{" "}
-                  <span className="text-foreground">{tr(backupReadinessLabelKey(restoreSummary.activationReadiness))}</span>
+                  <span className="text-foreground">{tr(backupReadinessLabelKey(inspection.readiness))}</span>
                 </p>
               </div>
             )}
@@ -299,16 +303,16 @@ export function ProfileActivationPanel({
               return (
                 <div className="space-y-2 rounded-md border border-border p-2.5" data-testid="candidate-missing-projects-section">
                   <div className="flex items-center justify-between">
-                    <p className="font-medium text-xs">{tr("profile_activation.missing_projects_title")}</p>
+                    <p className="font-medium text-xs">{totalAttention > 0 ? tr("profile_activation.missing_projects_title") : tr("common.projects")}</p>
                     <span className="text-[11px] text-muted-foreground" data-testid="candidate-unresolved-count">
                       {totalAttention > 0
                         ? tr("profile_activation.remaining_unresolved", { count: totalAttention })
                         : tr("profile_activation.all_projects_relinked")}
                     </span>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">
+                  {totalAttention > 0 && <p className="text-[11px] text-muted-foreground">
                     {tr("profile_activation.missing_projects_desc")}
-                  </p>
+                  </p>}
 
                   {lastRelinkOutcome && (
                     <div className="rounded border border-success/30 bg-success/10 p-2 text-[11px] text-success" data-testid="candidate-relink-outcome">
@@ -393,7 +397,8 @@ export function ProfileActivationPanel({
             {inspectError && <p className="text-destructive">{inspectError}</p>}
             {inspection && !inspection.ok && (
               <p className="text-destructive" data-testid="profile-activation-inspect-failed">
-                {inspection.code}: {inspection.message}
+                {inspection.code}: {inspection.code === "RECOVERY_REPORT_HASH_MISMATCH"
+                  ? tr("profile_activation.reimport_mismatch") : inspection.message}
               </p>
             )}
             {inspection?.checks.length ? (

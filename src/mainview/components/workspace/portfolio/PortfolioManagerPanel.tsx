@@ -226,13 +226,13 @@ export function PortfolioManagerPanel({ onOpenHead, onOpenProjectManager, onOpen
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:inline-size] [container-name:workspace]">
-      <div className="manager-page flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4" data-testid="portfolio-manager">
+      <div className="manager-page flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4 pb-[calc(1.25rem+var(--shell-dock-clearance))]" data-testid="portfolio-manager">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
           <p className="text-muted-foreground">{tr("headPm.unified.portfolioNotice")}</p>
           <Button type="button" size="sm" variant="outline" onClick={onOpenHead}>{tr("headPm.unified.openHead")}</Button>
         </div>
         <div className="manager-columns grid min-h-0 min-w-0 flex-1 gap-4">
-          <section className="manager-chat surface-solid flex min-h-[28rem] min-w-0 flex-col rounded-xl border" aria-label={tr("portfolio.portfolio_manager_chat")}>
+          <section className="manager-chat ds-panel flex min-h-[28rem] min-w-0 flex-col" aria-label={tr("portfolio.portfolio_manager_chat")}>
             <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-4 py-2.5">
               <div className="min-w-0">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold">
@@ -337,7 +337,7 @@ export function PortfolioManagerPanel({ onOpenHead, onOpenProjectManager, onOpen
 
           <aside className="manager-context flex min-w-0 flex-col gap-4" aria-label={tr("portfolio.portfolio_manager_settings_and_context")}>
             {waiting.length > 0 && (
-              <section className="surface-solid rounded-xl border px-4 py-3" data-testid="portfolio-manager-pending">
+              <section className="ds-panel px-4 py-3" data-testid="portfolio-manager-pending">
                 <h3 className="mb-1 text-sm font-medium"><I18nText id="portfolio.waiting_for_your_approval" /></h3>
                 <ul className="space-y-1 text-xs">
                   {waiting.map((item) => (
@@ -356,7 +356,7 @@ export function PortfolioManagerPanel({ onOpenHead, onOpenProjectManager, onOpen
               </section>
             )}
 
-            <section className="surface-solid rounded-xl border px-4 py-3">
+            <section className="ds-panel px-4 py-3">
               <h3 className="mb-2 text-sm font-medium"><I18nText id="common.agent" /></h3>
               <ManagerAgentPanel
                 variant="portfolio"
@@ -370,7 +370,7 @@ export function PortfolioManagerPanel({ onOpenHead, onOpenProjectManager, onOpen
               />
             </section>
 
-            <section className="surface-solid rounded-xl border px-4 py-3" data-testid="portfolio-manager-sources">
+            <section className="ds-panel px-4 py-3" data-testid="portfolio-manager-sources">
               <h3 className="mb-2 text-sm font-medium"><I18nText id="portfolio.context_sources" /></h3>
               {sources == null ? (
                 <p className="text-xs text-muted-foreground"><I18nText id="common.reading_what_the_manager_can_see" /></p>
@@ -390,7 +390,7 @@ export function PortfolioManagerPanel({ onOpenHead, onOpenProjectManager, onOpen
               <p className="mt-2 text-[11px] text-muted-foreground"><I18nText id="portfolio.only_the_prepared_portfolio_summary_is_sent_project" />{" "}</p>
             </section>
 
-            <section className="surface-solid rounded-xl border px-4 py-3" data-testid="portfolio-manager-decisions">
+            <section className="ds-panel px-4 py-3" data-testid="portfolio-manager-decisions">
               <h3 className="mb-2 text-sm font-medium"><I18nText id="common.decisions" /></h3>
               {state.decisions.length === 0 ? (
                 <p className="text-xs text-muted-foreground"><I18nText id="common.no_decisions_yet_confirmed_ones_are_sent_with" /></p>

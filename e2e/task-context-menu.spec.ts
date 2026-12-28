@@ -292,9 +292,12 @@ test.describe("task context menu", () => {
 
     await rightClickCard(page, title);
     await expect(menu(page)).toBeVisible();
-    // Top-left corner of `<main>` — behind `KanbanFilters`' `px-4 py-2`
-    // container padding, never a card or the menu panel itself.
-    await page.locator("main").click({ position: { x: 5, y: 5 } });
+    // The corner of the rounded workspace is outside its hit area.
+    const heading = page.getByRole("heading", { name: "Backlog", exact: true });
+    await expect(heading).toBeVisible();
+    await expect(heading).toContainText("Backlog");
+    await expect(heading.locator("span").last()).toHaveText("1");
+    await heading.click();
     await expect(menu(page)).toBeHidden();
   });
 

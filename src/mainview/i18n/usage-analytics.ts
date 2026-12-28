@@ -593,6 +593,10 @@ export const usageEn = {
   "trace.filterAccount": "Account",
   "trace.runs": "{count} runs",
   "trace.empty": "No runs in this selection.",
+  "usage.quotaNote.pool": "A pool delta is not assigned to whichever task ran between readings. Configured limits are not verified capacity. Owner-reported readings stay Owner-reported.",
+  "usage.quotaNote.conflict": "Provider receipts exceed the observed pool change. The difference is not assigned.",
+  "usage.quotaNote.unattributed": "Per-task subscription quota consumption: Unknown. The pool change is unattributed.",
+  "usage.quotaNote.receipt": "Only an explicit provider receipt is attributed. The remainder stays on the pool.",
 } as const;
 
 export const usageRu: Record<keyof typeof usageEn, string> = {
@@ -1190,4 +1194,8 @@ export const usageRu: Record<keyof typeof usageEn, string> = {
   "trace.filterAccount": "Аккаунт",
   "trace.runs": "Запусков: {count}",
   "trace.empty": "В этой выборке нет запусков.",
+  "usage.quotaNote.pool": "Изменение пула не относится к задаче, которая выполнялась между замерами. Настроенные лимиты не подтверждают доступный объём. Показания владельца остаются показаниями владельца.",
+  "usage.quotaNote.conflict": "Чеки провайдера превышают наблюдаемое изменение пула. Разница никому не назначена.",
+  "usage.quotaNote.unattributed": "Расход квоты подписки по задаче неизвестен. Изменение пула никому не отнесено.",
+  "usage.quotaNote.receipt": "К задаче относится только явный чек провайдера. Остаток остаётся на пуле.",
 };

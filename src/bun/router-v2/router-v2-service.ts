@@ -75,6 +75,21 @@ export const MODEL_DEFAULT_QUALITY_TIERS: Record<string, "flagship" | "advanced"
   "gemini-3.5-flash": "economy",
 };
 
+/** The original Head plan writer supplied a fixed evaluation even when the
+ * model came from a different harness. Preserve the stored historical row
+ * while withholding these placeholders from history consumers. */
+function historicalEvaluation(json: string): Pick<RoutingDecisionRecord, "evaluation" | "evaluationStatus"> {
+  const evaluation = JSON.parse(json) as RoutingDecisionRecord["evaluation"];
+  if (!evaluation) return { evaluation: null, evaluationStatus: "unevaluated" };
+  if (evaluation.readiness === "verified-ready" && evaluation.scores?.totalScore === 82 &&
+    evaluation.scores.history?.runCount === 0 && evaluation.scores.latency?.detail === "Verified latency" &&
+    evaluation.scores.quality?.detail === "Head proposal execution" &&
+    evaluation.selectionReasons?.[0] === "Head of PM proposed specialist execution plan") {
+    return { evaluation: null, evaluationStatus: "legacy-unverified" };
+  }
+  return { evaluation, evaluationStatus: "evaluated" };
+}
+
 export class RouterV2Service {
   constructor(private database: Database = db, private now: () => number = () => Date.now()) {}
 
@@ -356,7 +371,7 @@ export class RouterV2Service {
             costMinor: billing === "api" && metrics.avgCostUsd != null ? Math.ceil(metrics.avgCostUsd * 100) : null,
             currency,
             measuredLatencyMs: metrics.avgLatencyMs,
-            latencySampleCount: metrics.runCount,
+            latencySampleCount: metrics.latencySampleCount,
             queueWaitMs: occupied > 0 ? occupied * (metrics.avgLatencyMs ?? 60_000) : 0,
             poolId: quota.poolId ?? null,
             poolExhausted: Boolean(quota.poolId) && quota.isExhausted,
@@ -445,11 +460,12 @@ export class RouterV2Service {
     return evaluateCandidates(candidates, req, policy);
   }
 
-  recordDecision(decision: Omit<RoutingDecisionRecord, "id" | "createdAt" | "updatedAt">): RoutingDecisionRecord {
+  recordDecision(decision: Omit<RoutingDecisionRecord, "id" | "createdAt" | "updatedAt" | "evaluationStatus">): RoutingDecisionRecord {
     const id = crypto.randomUUID();
     const at = this.now();
     const record: RoutingDecisionRecord = {
       ...decision,
+      evaluationStatus: decision.evaluation ? "evaluated" : "unevaluated",
       authority: decision.authority ?? "recommendation",
       id,
       createdAt: at,
@@ -529,7 +545,7 @@ export class RouterV2Service {
       decisionType: r.decision_type as "automatic" | "manual-override" | "fallback",
       authority: r.authority === "approval" || r.authority === "fallback-proposal" ? r.authority : "recommendation",
       planDigest: r.plan_digest,
-      evaluation: JSON.parse(r.evaluation_json),
+      ...historicalEvaluation(r.evaluation_json),
       actualAttribution: r.actual_attribution_json ? JSON.parse(r.actual_attribution_json) : null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,

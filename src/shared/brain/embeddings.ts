@@ -5,6 +5,7 @@
 import type { BrainKind, BrainScopeKind, BrainStatusValue } from "./document.ts";
 
 export type SearchMode = "hybrid" | "semantic" | "lexical";
+export type ServedSearchMode = SearchMode | "semantic-unavailable";
 
 export interface SemanticSearchQuery {
   scopeKind: BrainScopeKind;

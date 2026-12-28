@@ -18,7 +18,7 @@ import {
   type PolicyDecision,
   type PolicyTarget,
 } from "../../shared/autonomy-policy.ts";
-import { autonomyPolicyStore, type ActivationRow, type PolicyRow } from "./policy-store.ts";
+import { autonomyPolicyStore, policyTransaction, type ActivationRow, type PolicyRow } from "./policy-store.ts";
 
 export class AutonomyPolicyError extends Error {
   readonly status: number;
@@ -53,6 +53,7 @@ function journal(eventType: "autonomy.policy.activated" | "autonomy.policy.pause
       payload,
     });
   } catch (error) {
+    if (eventType.startsWith("autonomy.policy.")) throw error;
     console.warn("[autonomy] activity journal skipped:", error instanceof Error ? error.message : error);
   }
 }
@@ -93,8 +94,8 @@ export function reviseAutonomyPolicy(policyId: string, raw: unknown): { policy: 
   if (!current) throw new AutonomyPolicyError("Policy not found.", 404);
   const incoming = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const body = normalizePolicyBody({ ...incoming, expiresAt: typeof incoming.expiresAt === "number" ? incoming.expiresAt : current.body.expiresAt }, autonomyNow());
-  const activation = autonomyPolicyStore.activationForPolicy(policyId, current.revision);
-  const expands = activation ? revisionExpands(activation ? autonomyPolicyStore.policyRevision(policyId, activation.revision)!.body : current.body, body) : [];
+  const activation = autonomyPolicyStore.openForPolicy(policyId)[0];
+  const expands = activation ? revisionExpands(autonomyPolicyStore.policyRevision(policyId, activation.revision)!.body, body) : [];
   const next = autonomyPolicyStore.insertPolicy({
     id: policyId,
     revision: current.revision + 1,
@@ -103,13 +104,14 @@ export function reviseAutonomyPolicy(policyId: string, raw: unknown): { policy: 
     body,
     digest: policyDigest(body),
   });
-  if (current.status === "active" || current.status === "paused") {
-    autonomyPolicyStore.setPolicyStatus(policyId, current.revision, current.status);
-  }
   return { policy: next, expandsExisting: expands };
 }
 
 export function activateAutonomyPolicy(policyId: string, revision?: number): ActivationRow {
+  return policyTransaction(() => activateRevision(policyId, revision));
+}
+
+function activateRevision(policyId: string, revision?: number): ActivationRow {
   const policy = revision
     ? autonomyPolicyStore.policyRevision(policyId, revision)
     : autonomyPolicyStore.latestPolicy(policyId);
@@ -117,9 +119,15 @@ export function activateAutonomyPolicy(policyId: string, revision?: number): Act
   if (policy.digest !== policyDigest(policy.body)) {
     throw new AutonomyPolicyError("Stored policy digest does not match its body.", 409);
   }
+  if (autonomyPolicyStore.listActivations().some(row => row.policyId === policyId && row.revision > policy.revision)) {
+    throw new AutonomyPolicyError("A newer policy revision has already been activated.", 409);
+  }
   const existing = autonomyPolicyStore.activationForPolicy(policy.id, policy.revision);
   if (existing) {
     if (existing.digest !== policy.digest) throw new AutonomyPolicyError("Activation digest drifted from the policy revision.", 409);
+    if (existing.status === "revoked" || existing.status === "expired") {
+      throw new AutonomyPolicyError("A closed activation requires a new Owner revision.", 409);
+    }
     return existing;
   }
   const now = autonomyNow();
@@ -130,18 +138,20 @@ export function activateAutonomyPolicy(policyId: string, revision?: number): Act
       409,
     );
   }
-  const previous = autonomyPolicyStore.listActivations().find((row) => row.policyId === policy.id && row.status !== "revoked");
-  if (previous) {
-    const previousBody = autonomyPolicyStore.policyRevision(previous.policyId, previous.revision)?.body;
-    if (previousBody) {
-      const reasons = revisionExpands(previousBody, policy.body);
-      if (reasons.length > 0 && previous.status === "active") {
-        throw new AutonomyPolicyError(
-          `This revision expands the active authorization (${reasons.join(", ")}). Revoke it and activate the new revision explicitly.`,
-          409,
-        );
-      }
+  for (const previous of autonomyPolicyStore.openForPolicy(policyId)) {
+    const previousBody = applicableFromActivation(previous)?.body;
+    if (!previousBody) throw new AutonomyPolicyError("Existing policy provenance no longer matches.", 409);
+    const reasons = revisionExpands(previousBody, policy.body);
+    if (reasons.length > 0) {
+      throw new AutonomyPolicyError(
+        `This revision expands the active authorization (${reasons.join(", ")}). Revoke it and activate the new revision explicitly.`,
+        409,
+      );
     }
+    if (previous.status === "paused") {
+      throw new AutonomyPolicyError("Resume or revoke the paused grant before activating its replacement.", 409);
+    }
+    retire(previous);
   }
   const id = randomUUID();
   const provenance = {
@@ -165,6 +175,7 @@ export function activateAutonomyPolicy(policyId: string, revision?: number): Act
     provenance,
   };
   autonomyPolicyStore.insertActivation(activation);
+  autonomyPolicyStore.carryUsage(activation);
   autonomyPolicyStore.setPolicyStatus(policy.id, policy.revision, "active");
   journal(
     "autonomy.policy.activated",
@@ -181,48 +192,83 @@ export function activateAutonomyPolicy(policyId: string, revision?: number): Act
   return activation;
 }
 
-export function pauseAutonomyPolicy(policyId: string): ActivationRow {
-  const activation = requireOpenActivation(policyId);
-  if (activation.status !== "active") throw new AutonomyPolicyError("Only an active policy can be paused.", 409);
-  autonomyPolicyStore.setActivationStatus(activation.id, "paused");
-  autonomyPolicyStore.setPolicyStatus(activation.policyId, activation.revision, "paused");
-  journal("autonomy.policy.paused", { policyId, revision: activation.revision, activationId: activation.id, mode: "paused" }, `autonomy-policy:${activation.id}:paused`);
-  return { ...activation, status: "paused" };
+/** The append-only Activity row doubles as the durable command receipt.
+ * A delayed retry cannot undo a later transition, including after restart. */
+function transition(policyId: string, status: "active" | "paused", commandId: string): ActivationRow {
+  if (typeof commandId !== "string" || !/^[a-z0-9_-]{1,100}$/i.test(commandId)) {
+    throw new AutonomyPolicyError("Invalid policy command identifier.");
+  }
+  const event = status === "paused" ? "autonomy.policy.paused" : "autonomy.policy.resumed";
+  const key = `autonomy-policy-command:${commandId}`;
+  const result = policyTransaction(() => {
+    const receipt = db.query<{ target_id: string; event_type: string }, [string]>(
+      "SELECT target_id, event_type FROM activity_events WHERE idempotency_key = ?",
+    ).get(key);
+    if (receipt) {
+      const current = autonomyPolicyStore.getActivation(receipt.target_id);
+      if (receipt.event_type !== event || current?.policyId !== policyId) {
+        throw new AutonomyPolicyError("This command belongs to a different policy action.", 409);
+      }
+      return current;
+    }
+    const activation = requireOpenActivation(policyId);
+    if (status === "active") {
+      if (activation.status === "revoked") throw new AutonomyPolicyError("A revoked policy cannot resume. Activate a new Owner revision.", 409);
+      if (activation.status !== "paused") throw new AutonomyPolicyError("Only a paused policy can resume.", 409);
+      if (autonomyPolicyStore.readEmergency().active) throw new AutonomyPolicyError("Emergency stop is active.", 409);
+      if (autonomyNow() >= activation.expiresAt) {
+        autonomyPolicyStore.setActivationStatus(activation.id, "expired");
+        autonomyPolicyStore.setPolicyStatus(activation.policyId, activation.revision, "expired");
+        autonomyPolicyStore.cancelUnclaimed(activation.id);
+        return null;
+      }
+    } else if (activation.status !== "active") {
+      throw new AutonomyPolicyError("Only an active policy can be paused.", 409);
+    }
+    const policy = applicableFromActivation(activation);
+    if (!policy) throw new AutonomyPolicyError("Policy provenance no longer matches this activation.", 409);
+    autonomyPolicyStore.setActivationStatus(activation.id, status);
+    autonomyPolicyStore.setPolicyStatus(activation.policyId, activation.revision, status);
+    journal(event, { policyId, revision: activation.revision, activationId: activation.id,
+      mode: status === "paused" ? "paused" : policy.body.mode }, key);
+    return { ...activation, status };
+  });
+  if (!result) throw new AutonomyPolicyError("The policy expired while paused.", 409);
+  return result;
 }
 
-export function resumeAutonomyPolicy(policyId: string): ActivationRow {
-  const activation = requireOpenActivation(policyId);
-  if (activation.status === "revoked") throw new AutonomyPolicyError("A revoked policy cannot resume. Activate a new Owner revision.", 409);
-  if (activation.status !== "paused") throw new AutonomyPolicyError("Only a paused policy can resume.", 409);
-  if (autonomyPolicyStore.readEmergency().active) throw new AutonomyPolicyError("Emergency stop is active.", 409);
-  const now = autonomyNow();
-  if (now >= activation.expiresAt) {
-    autonomyPolicyStore.setActivationStatus(activation.id, "expired");
-    autonomyPolicyStore.setPolicyStatus(activation.policyId, activation.revision, "expired");
-    throw new AutonomyPolicyError("The policy expired while paused.", 409);
-  }
-  const policy = autonomyPolicyStore.policyRevision(activation.policyId, activation.revision);
-  if (!policy || policy.digest !== activation.digest) throw new AutonomyPolicyError("Policy provenance no longer matches this activation.", 409);
-  autonomyPolicyStore.setActivationStatus(activation.id, "active");
-  autonomyPolicyStore.setPolicyStatus(activation.policyId, activation.revision, "active");
-  journal("autonomy.policy.resumed", { policyId, revision: activation.revision, activationId: activation.id, mode: policy.body.mode }, `autonomy-policy:${activation.id}:resumed`);
-  return { ...activation, status: "active" };
+export function pauseAutonomyPolicy(policyId: string, commandId: string = randomUUID()): ActivationRow {
+  return transition(policyId, "paused", commandId);
+}
+
+export function resumeAutonomyPolicy(policyId: string, commandId: string = randomUUID()): ActivationRow {
+  return transition(policyId, "active", commandId);
 }
 
 export function revokeAutonomyPolicy(policyId: string): ActivationRow {
-  const activation = requireOpenActivation(policyId);
-  if (activation.status === "revoked") return activation;
+  return policyTransaction(() => {
+    const latest = requireOpenActivation(policyId);
+    // Even after the latest revision closed, older profiles may have orphaned grants.
+    for (const row of autonomyPolicyStore.listActivations().filter(item => item.policyId === policyId)) {
+      if (row.status === "active" || row.status === "paused") retire(row);
+      else autonomyPolicyStore.cancelUnclaimed(row.id);
+    }
+    return autonomyPolicyStore.getActivation(latest.id)!;
+  });
+}
+
+function retire(activation: ActivationRow): void {
+  const { policyId } = activation;
   autonomyPolicyStore.setActivationStatus(activation.id, "revoked");
   autonomyPolicyStore.setPolicyStatus(activation.policyId, activation.revision, "revoked");
   autonomyPolicyStore.cancelUnclaimed(activation.id);
   journal("autonomy.policy.revoked", { policyId, revision: activation.revision, activationId: activation.id, mode: "revoked" }, `autonomy-policy:${activation.id}:revoked`);
-  return { ...activation, status: "revoked" };
 }
 
 function requireOpenActivation(policyId: string): ActivationRow {
   const policy = autonomyPolicyStore.latestPolicy(policyId);
   if (!policy) throw new AutonomyPolicyError("Policy not found.", 404);
-  const activation = autonomyPolicyStore.listActivations().find((row) => row.policyId === policyId && row.revision === policy.revision)
+  const activation = autonomyPolicyStore.openForPolicy(policyId)[0]
     ?? autonomyPolicyStore.listActivations().find((row) => row.policyId === policyId);
   if (!activation) throw new AutonomyPolicyError("Policy has no Owner activation.", 409);
   return activation;
@@ -261,6 +307,22 @@ function hasVerifiedQuota(target: PolicyTarget, now: number): boolean {
 }
 
 export function authorizeAutonomyAction(input: AuthorizeInput): AuthorizeResult {
+  // Serialize the last-slot read and the single logical reservation across SQLite connections.
+  return policyTransaction(() => authorizeAndReserve(input));
+}
+
+/** A preview must enforce the same policy without occupying a worker or authorizing dispatch. */
+export function inspectAutonomyAction(input: AuthorizeInput): PolicyDecision {
+  return authorizeAndReserve(input, undefined, true).decision;
+}
+
+/** Validate the exact reservation after asynchronous preflight and again at submission.
+ * A policy added since reservation cannot silently donate an unaccounted launch. */
+export function validateReservedAction(input: AuthorizeInput, reservationId: string): boolean {
+  return authorizeAndReserve(input, reservationId).decision.allow;
+}
+
+function authorizeAndReserve(input: AuthorizeInput, validating?: string, preview = false): AuthorizeResult {
   const now = autonomyNow();
   const emergency = autonomyPolicyStore.readEmergency();
   const projectPath = input.target.projectPath;
@@ -268,27 +330,28 @@ export function authorizeAutonomyAction(input: AuthorizeInput): AuthorizeResult 
   const policies = livePoliciesFor(input.target).map((policy) => {
     const activation = autonomyPolicyStore.activationForPolicy(policy.id, policy.revision);
     return { policy, activation };
-  }).filter((row) => row.activation);
+  }).filter((row) => row.activation && policyCoversTarget(row.policy.body, input.target));
   const activation = input.requiredActivationId
     ? policies.find(row => row.activation?.id === input.requiredActivationId)?.activation ?? null
     : policies.find(row => row.activation!.status === "active")?.activation ?? policies[0]?.activation ?? null;
   const consumes = input.target.action === "launch_task" || input.target.action === "run_qc" || input.target.action === "request_rework" || input.target.action === "complete_task";
   const targetKey = input.targetKey ?? `${input.target.action}:${input.target.taskId ?? projectPath}:0`;
-  const existingReservation = activation && consumes ? autonomyPolicyStore.reservationByKey(activation.id, targetKey) : null;
-  const counts = activation ? autonomyPolicyStore.countLaunches(activation.id) : { used: 0, inFlight: 0 };
-  if (existingReservation && existingReservation.status !== "cancelled") {
-    counts.used = Math.max(0, counts.used - 1);
-    if (existingReservation.status === "reserved" || existingReservation.status === "consumed") {
-      counts.inFlight = Math.max(0, counts.inFlight - 1);
-    }
-  }
+  const existingReservation = !preview && activation && consumes ? autonomyPolicyStore.reservationByKey(activation.id, targetKey) : null;
+  const usage = new Map(policies.map(row => {
+    const current = row.activation!;
+    return [row.policy.id, {
+      ...autonomyPolicyStore.countLaunches(current.id, existingReservation?.id),
+      activatedAt: current.activatedAt,
+    }];
+  }));
   const coveringPaused = policies.some((row) => row.activation?.status === "paused" && policyCoversTarget(row.policy.body, input.target));
   const decision = evaluateApplicablePolicies(
     policies.map((row) => row.policy),
     input.target,
     {
-      launchesUsed: counts.used,
-      launchesInFlight: counts.inFlight,
+      usage,
+      launchesUsed: 0,
+      launchesInFlight: 0,
       reworkUsedForTask: input.reworkUsed ?? 0,
       now,
       activatedAt: activation?.activatedAt ?? now,
@@ -307,11 +370,23 @@ export function authorizeAutonomyAction(input: AuthorizeInput): AuthorizeResult 
     decision.allow = false;
     decision.reason = "The mission's exact Owner activation is no longer active.";
   }
+  if (validating) {
+    const covered = db.query<{ activation_id: string }, [string]>(
+      "SELECT activation_id FROM autonomy_action_coverage WHERE reservation_id = ?",
+    ).all(validating);
+    decision.allow &&= existingReservation?.id === validating && existingReservation.missionId === input.missionId
+      && (existingReservation.status === "reserved" || existingReservation.status === "consumed")
+      && covered.length === policies.length
+      && policies.every(({ activation }) => covered.some(row => row.activation_id === activation!.id));
+    return { decision, reservationId: validating, replayed: true, launch: false };
+  }
   if (input.routerRecommended && !decision.allow) {
     decision.reason = `${decision.reason} A router recommendation is not authority.`;
   }
+  if (preview) return { decision, reservationId: null, replayed: false, launch: false };
+  const deciding = policies.find(({ policy }) => policy.id === decision.policyId && policy.revision === decision.revision)?.activation;
   autonomyPolicyStore.recordDecision({
-    activationId: activation?.id ?? null,
+    activationId: deciding?.id ?? null,
     policyId: decision.policyId,
     revision: decision.revision,
     action: input.target.action,
@@ -324,13 +399,12 @@ export function authorizeAutonomyAction(input: AuthorizeInput): AuthorizeResult 
   const eventBase = {
     policyId: decision.policyId ?? "none",
     revision: decision.revision ?? 0,
-    activationId: activation?.id ?? "none",
+    activationId: deciding?.id ?? "none",
     action: input.target.action,
     missionId: input.missionId ?? "none",
   };
   if (existingReservation) {
-    const launch = decision.allow && existingReservation.status === "reserved";
-    return { decision, reservationId: existingReservation.id, replayed: true, launch };
+    return { decision, reservationId: existingReservation.id, replayed: true, launch: false };
   }
   if (!decision.allow || !activation) {
     journal(
@@ -356,7 +430,7 @@ export function authorizeAutonomyAction(input: AuthorizeInput): AuthorizeResult 
     taskId: input.target.taskId ?? null,
     projectPath,
     status: "reserved",
-  });
+  }, policies.map(row => row.activation!.id));
   journal(
     "autonomy.action.authorized",
     eventBase,

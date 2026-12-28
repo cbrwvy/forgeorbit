@@ -115,6 +115,8 @@ export const m3En = {
   "missions.controls": "Start, quality results and operations",
   "missions.controls_hint": "Start an authorized mission, read quality-cycle results and review infrastructure operations. Policy, Owner confirmation and other setup are in Settings; Emergency Stop stays in the title bar.",
   "missions.jump_controls": "Start and review",
+  "missions.missing_dependency": "This mission needs a task named “{title}”. Add it or correct the dependency.",
+  "missions.review_budget": "The Reviewer could not start because the launch budget is exhausted. Open the task and start a manual review.",
   "missions.none": "No missions yet. Start one below or ask the Head of PM.",
 
   "spaces.new": "New space",
@@ -288,6 +290,8 @@ export const m3Ru: Record<keyof typeof m3En, string> = {
   "missions.controls": "Запуск, результаты качества и операции",
   "missions.controls_hint": "Запуск авторизованной миссии, результаты цикла качества и проверка операций с инфраструктурой. Правило автономии, подтверждение владельца и прочая настройка — в Настройках; аварийная остановка остаётся в строке заголовка.",
   "missions.jump_controls": "Запуск и проверка",
+  "missions.missing_dependency": "В миссии нет задачи «{title}». Добавьте её или исправьте зависимость.",
+  "missions.review_budget": "Ревьюер не запущен, потому что лимит запусков исчерпан. Откройте задачу и запустите проверку вручную.",
   "missions.none": "Миссий пока нет. Запустите миссию ниже или обратитесь к руководителю проектов.",
 
   "spaces.new": "Новое пространство",

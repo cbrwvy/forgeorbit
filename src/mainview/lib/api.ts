@@ -888,10 +888,10 @@ export const api = {
     j<{ ok: boolean; mission: import("../../shared/orchestration/types.ts").MissionRecord; policyId: string; revision: number }>("/api/autonomy/missions/prepare", { method: "POST", body: JSON.stringify(body) }, { retry: false }),
   activateAutonomyPolicy: (id: string, revision?: number) =>
     j<{ ok: boolean }>(`/api/autonomy/policies/${encodeURIComponent(id)}/activate`, { method: "POST", body: JSON.stringify({ revision }) }, { retry: false }),
-  pauseAutonomyPolicy: (id: string) =>
-    j<{ ok: boolean }>(`/api/autonomy/policies/${encodeURIComponent(id)}/pause`, { method: "POST", body: "{}" }, { retry: false }),
-  resumeAutonomyPolicy: (id: string) =>
-    j<{ ok: boolean }>(`/api/autonomy/policies/${encodeURIComponent(id)}/resume`, { method: "POST", body: "{}" }, { retry: false }),
+  pauseAutonomyPolicy: (id: string, commandId: string = crypto.randomUUID()) =>
+    j<{ ok: boolean }>(`/api/autonomy/policies/${encodeURIComponent(id)}/pause`, { method: "POST", body: JSON.stringify({ commandId }) }, { retry: false }),
+  resumeAutonomyPolicy: (id: string, commandId: string = crypto.randomUUID()) =>
+    j<{ ok: boolean }>(`/api/autonomy/policies/${encodeURIComponent(id)}/resume`, { method: "POST", body: JSON.stringify({ commandId }) }, { retry: false }),
   revokeAutonomyPolicy: (id: string) =>
     j<{ ok: boolean }>(`/api/autonomy/policies/${encodeURIComponent(id)}/revoke`, { method: "POST", body: "{}" }, { retry: false }),
   emergencyStopAutonomy: (reason: string) =>
@@ -1777,7 +1777,7 @@ export const api = {
     if (query.mode) params.set("mode", query.mode);
     if (query.limit) params.set("limit", String(query.limit));
     if (query.inheritCompany) params.set("inherit", "company");
-    return j<{ results: import("../../shared/brain/embeddings.ts").SemanticSearchResult[]; mode: import("../../shared/brain/embeddings.ts").SearchMode; total: number }>(`/brain/memories/search?${params.toString()}`);
+    return j<{ results: import("../../shared/brain/embeddings.ts").SemanticSearchResult[]; mode: import("../../shared/brain/embeddings.ts").ServedSearchMode; total: number }>(`/brain/memories/search?${params.toString()}`);
   },
   brainRelated: (id: string) =>
     j<{ related: import("../../shared/brain/embeddings.ts").RelatedMemoryItem[] }>(`/brain/memories/${encodeURIComponent(id)}/related`),

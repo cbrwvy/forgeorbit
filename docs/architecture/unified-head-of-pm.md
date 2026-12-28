@@ -188,7 +188,7 @@ See [autonomy policy](autonomy-policy.md) and [FO-AUTONOMY-FULL01 results](../qa
 
 ### FO-SELF-IMPROVE01 Versioned instruction and skill improvement
 
-When the Owner enables the engine and an active policy permits self-improvement, Head can turn a repeated verified QC finding into a project-scoped skill revision. Supervised mode still waits for Owner approval before activation. Autonomous and Full Autonomy modes may activate only a low-risk project revision that passed a held-out fixture check. The next eligible Developer launch uses that frozen version. A monitored regression restores the last known good version.
+When the Owner enables the engine and an active policy permits self-improvement, Head can propose a project-scoped skill revision from repeated attributable QC findings. The reviewer's observations remain unverified until independently tested. Supervised mode still waits for Owner approval before activation. Autonomous and Full Autonomy modes may activate only a low-risk project revision that passed a held-out fixture check. The next eligible Developer launch uses that frozen version. A monitored regression restores the last known good version.
 
 Head answers improvement questions from stored candidates, evaluations, and observations. A generated hypothesis stays a hypothesis until a measured evaluation records it.
 

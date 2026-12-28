@@ -200,6 +200,7 @@ function snapshot(id: string, input: ReplanInput) {
     }
     changed.phaseReason = undefined;
     changed.blockedStage = undefined;
+    changed.reviewerRecovery = undefined;
   }
   replacement.concurrencyLimits = nextLimits;
   const first = evaluated[0]!;

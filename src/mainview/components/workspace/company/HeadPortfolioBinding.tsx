@@ -25,7 +25,7 @@ export function HeadPortfolioBinding({ head, refreshToken, onOpenManager }: {
   const change = async (employeeId: string | null) => {
     if (!binding) return;
     if (!await confirm(() => ({ title: employeeId ? tr("common.bind_head_to_portfolio_manager") : tr("common.unbind_head_from_portfolio_manager"),
-      description: employeeId ? tr("common.will_be_the_organizational_head_on_new_manager", { p0: String(head?.name), p1: String(employeeId) })
+      description: employeeId ? tr("common.will_be_the_organizational_head_on_new_manager", { p0: String(head?.name), p1: String(head?.name ?? employeeId) })
         : tr("common.new_manager_turns_will_have_no_head_attribution"), confirmLabel: employeeId ? tr("common.confirm_binding") : tr("employees.unbind") }))) return;
     ++requestId.current;
     setBusy(true); setError(null);
@@ -34,14 +34,15 @@ export function HeadPortfolioBinding({ head, refreshToken, onOpenManager }: {
     finally { setBusy(false); }
   };
   const current = head?.id ?? binding?.employeeId;
+  const identityName = head?.name ?? binding?.head?.name ?? null;
   return <div className="mt-3 space-y-2 border-t pt-3 text-xs" data-testid="head-portfolio-binding">
-    {current && <p className="break-all text-muted-foreground" data-testid="head-binding-uuid"><I18nText id="employees.employee_uuid" />{" "}{current}</p>}
+    {current && <p className="text-muted-foreground" data-testid="head-binding-uuid">{identityName ?? <I18nText id="employees.employee_uuid" />}<span className="sr-only"> {current}</span></p>}
     {head && <p data-testid="head-binding-employee-status"><I18nText id="employees.status" />{" "}{head.status === "active" ? tr("common.active") : head.status === "archived" ? tr("common.archived_bdb865") : tr("common.inactive")}</p>}
     {!head && binding?.head && <p className="break-words"><I18nText id="employees.previously_bound_head" />{" "}{binding.head.name}</p>}
     {!head && binding?.employeeId && <p data-testid="head-binding-employee-status"><I18nText id="employees.recorded_head_status" />{" "}{binding.employeeStatus ?? tr("common.missing")}</p>}
     <p role="status" data-testid="head-binding-status"><I18nText id="employees.portfolio_manager_binding" />{" "}{binding ? ({ bound: tr("common.bound"), unbound: tr("common.unbound"), invalid: tr("common.invalid") }[binding.status]) : error ? tr("common.unknown") : tr("common.loading")}</p>
     {binding?.reason && <p className="text-warning">{binding.reason}</p>}
-    {binding?.employeeId && binding.employeeId !== head?.id && <p className="break-all"><I18nText id="employees.previous_binding_uuid" />{" "}{binding.employeeId}</p>}
+    {binding?.employeeId && binding.employeeId !== head?.id && <p>{binding.head?.name ?? <I18nText id="employees.previous_binding_uuid" />}<span className="sr-only"> {binding.employeeId}</span></p>}
     {error && <div role="alert" data-testid="head-binding-error">{error} <button type="button" className="underline" onClick={() => void reload()}><I18nText id="employees.refresh_binding" /></button></div>}
     <div className="flex flex-wrap gap-2">
       {head && (binding?.status !== "bound" || binding.employeeId !== head.id) && <Button size="sm" variant="outline" disabled={!binding || busy || head.status !== "active"} data-testid="head-binding-bind" onClick={() => void change(head.id)}>{binding?.employeeId ? tr("common.change_confirm_binding") : tr("common.bind_portfolio_manager")}</Button>}

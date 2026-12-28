@@ -77,6 +77,7 @@ export function ExtensionPicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const resumePrompt = useRef(false);
 
   // Close on outside click / Escape.
   useEffect(() => {
@@ -93,6 +94,11 @@ export function ExtensionPicker({
       // in dialog.tsx.
       e.preventDefault();
       setOpen(false);
+      // Escape from an interrupted prompt resumes its original caret and
+      // query. Don't steal focus if the user has moved to another control.
+      if (resumePrompt.current && rootRef.current?.contains(document.activeElement)) {
+        textareaRef.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKey);
@@ -100,7 +106,7 @@ export function ExtensionPicker({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, textareaRef]);
 
   // Focus the search box when the popover opens (and let the caller refetch
   // saved prompts so mid-session Settings edits show up); reset the query
@@ -181,7 +187,11 @@ export function ExtensionPicker({
         type="button"
         data-testid="extension-picker-trigger"
         disabled={disabled}
-        onClick={() => setOpen((o) => !o)}
+        onPointerDown={() => { resumePrompt.current = document.activeElement === textareaRef.current; }}
+        onClick={(event) => {
+          if (event.detail === 0) resumePrompt.current = false;
+          setOpen((o) => !o);
+        }}
         title={tr("tasks.insert_an_mcp_server_skill_plugin_reference_or")}
         className={cn(
           "inline-flex items-center gap-1 rounded-md border border-border/60 bg-card/40 px-2 py-1 text-[11px] text-muted-foreground",

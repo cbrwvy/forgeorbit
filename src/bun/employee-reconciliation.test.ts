@@ -311,18 +311,54 @@ test("a forged foreign-task Run link is not adopted", async () => {
 
 test("Employee History keyset pagination is newest first, bounded and stable with new inserts", async () => {
   const s = await scenario();
+  const other = await scenario();
+  const stamp = Date.now();
+  const now = () => stamp;
   const ids: string[] = [];
-  for (let i = 0; i < 26; i++) {
-    const a = await reviewed(s.taskId, {}, { effort: i % 2 ? "low" : "high" });
+  const withdraw = (a: { id: string; revision: number }) => {
     ids.unshift(a.id);
-    run.cancelEmployeeExecution(a.id, { revision: a.revision });
+    expect(run.cancelEmployeeExecution(a.id, { revision: a.revision }, { now }).status).toBe("cancelled");
+  };
+
+  // Review both configurations once. Replay their exact storage inputs to seed
+  // the remaining history without re-probing the same workspace for each row.
+  const writes = spyOn(core.EmployeeRunCore.prototype, "createOrReuse");
+  const templates: import("./employee-run-core.ts").NewEmployeeRun[] = [];
+  try {
+    for (const effort of ["high", "low"]) withdraw(await reviewed(s.taskId, { now }, { effort }));
+    expect(writes).toHaveBeenCalledTimes(2);
+    templates.push(...writes.mock.calls.map(([input]) => input));
+  } finally {
+    writes.mockRestore();
   }
+  const history = new core.EmployeeRunCore(store.db, now);
+  for (let i = 2; i < 26; i++) {
+    const { row, reused } = history.createOrReuse({ ...templates[i % 2]!, id: crypto.randomUUID() });
+    expect(reused).toBe(false);
+    withdraw(row);
+  }
+  // Even a newer cursor from another employee must produce an empty page.
+  const foreign = await reviewed(other.taskId, { now });
+  // A tie spans both pages. The cursor must break it by rowid.
   const first = run.listEmployeeRuns({ employeeId: s.person.id, limit: 20 });
   expect(first.map((a) => a.id)).toEqual(ids.slice(0, 20));
-  const newer = await reviewed(s.taskId);
-  const next = await http(`/employee-execution/attempts?employeeId=${s.person.id}&limit=20&before=${first.at(-1)!.id}`);
-  expect(next.body.attempts.map((a: any) => a.id)).toEqual(ids.slice(20));
-  expect(next.body.attempts.map((a: any) => a.id)).not.toContain(newer.id);
+  const newer = await reviewed(s.taskId, { now: () => stamp + 1 });
+  const page = async (before: string) => {
+    const next = await http(`/employee-execution/attempts?employeeId=${s.person.id}&limit=20&before=${before}`);
+    expect(next.status).toBe(200);
+    return next.body.attempts as typeof first;
+  };
+  const next = await page(first.at(-1)!.id);
+  const rest = next.map((a) => a.id);
+  expect(rest).toEqual(ids.slice(20));
+  expect(rest).not.toContain(newer.id);
+  expect([...first, ...next].every((a) => a.createdAt === stamp && a.status === "cancelled" && a.employee.id === s.person.id)).toBe(true);
+  expect(new Set([...first, ...next].map((a) => a.id)).size).toBe(26);
+  expect(await page(rest.at(-1)!)).toEqual([]);
+  expect(await page(foreign.id)).toEqual([]);
+  expect(await page("unknown-attempt")).toEqual([]);
+  expect(run.listEmployeeRuns({ employeeId: s.person.id }).map(a => a.id)).toEqual([newer.id, ...ids]);
+  expect(run.listEmployeeRuns({ employeeId: other.person.id }).map(a => a.id)).toEqual([foreign.id]);
 });
 
 test("actual model/account remain Unknown and existing Run History is unchanged", async () => {

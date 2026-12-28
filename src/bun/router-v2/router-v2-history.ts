@@ -26,6 +26,7 @@ export interface ModelExecutionMetrics {
   qcBlockedCount: number;
   qcPassRate: number | null; // 0..1
   avgLatencyMs: number | null;
+  latencySampleCount: number;
   avgCostUsd: number | null;
   forecastErrorMs: number | null;
   confidence: "high" | "low" | "none";
@@ -231,6 +232,7 @@ export function queryModelExecutionMetrics(
     qcBlockedCount: qcBlocked,
     qcPassRate,
     avgLatencyMs,
+    latencySampleCount: latencySamples,
     avgCostUsd: costs.length >= 3 ? costs.reduce((sum, cost) => sum + cost, 0) / costs.length : null,
     forecastErrorMs: forecastErrors.length >= 3 ? Math.round(forecastErrors.reduce((sum, value) => sum + value, 0) / forecastErrors.length) : null,
     confidence: runCount >= 8 ? "high" : runCount >= 3 ? "low" : "none",

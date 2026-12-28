@@ -828,7 +828,7 @@ export function recoverTaskWorkspaces(): number {
   return settled;
 }
 
-export async function publishTaskWorkspace(taskId: string, body: { approve?: unknown; paths?: unknown }): Promise<TaskWorkspaceView> {
+export async function publishTaskWorkspace(taskId: string, body: { approve?: unknown; paths?: unknown }, guard?: () => string | null): Promise<TaskWorkspaceView> {
   if (body.approve !== true) throw new TaskWorkspaceError("Publication requires approve: true on this request. A Developer run does not approve it.", 400, "approve");
   const named = normalizeWorkspacePaths(body.paths, TASK_WORKSPACE_WORKING_COPY_LIMITS.maxPublishPaths);
   if (!named.ok) throw new TaskWorkspaceError(named.error, 400, "paths");
@@ -867,6 +867,8 @@ export async function publishTaskWorkspace(taskId: string, body: { approve?: unk
   try {
     for (const rel of named.paths) {
       __testing.beforePublishWrite?.(rel);
+      const blocked = guard?.();
+      if (blocked) throw new TaskWorkspaceError(blocked, 409, "refused");
       const entry = manifest.changes.find((item) => item.path === rel)!;
       const result = applyOne(manifest, entry);
       attempt.results.push(result);
@@ -878,6 +880,7 @@ export async function publishTaskWorkspace(taskId: string, body: { approve?: unk
       }
     }
   } catch (error) {
+    if (!attempt.results.length && error instanceof TaskWorkspaceError) throw error;
     const rel = named.paths[attempt.results.length] ?? named.paths[0]!;
     attempt.results.push({ path: rel, status: "failed", beforeSha256: null, afterSha256: null, error: error instanceof Error ? error.message : "write failed" });
     attempt.outcome = attempt.results.some((item) => item.status === "applied" || item.status === "already-applied") ? "partial" : "refused";

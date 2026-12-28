@@ -201,3 +201,52 @@ test("Owner reviews company analytics and exports the filtered report", async ({
   await page.keyboard.press("Alt+Shift+KeyL");
   await expect(page.getByTestId("usage-view-overview")).toContainText("Обзор");
 });
+
+test("manual quota provenance, truncation and freshness remain distinct in both languages", async ({ page, request, freshBackend: b }, info) => {
+  const { AccountCore } = await import("../src/bun/account-core");
+  const workdir = await mkdtemp(path.join(b.dataDir, "quota-project-"));
+  const headers = { authorization: `Bearer ${b.apiToken}` };
+  const registered = await request.post(`${b.apiBase}/projects`, { headers, data: { path: workdir, name: "Pool" } });
+  expect(registered.ok(), await registered.text()).toBeTruthy();
+  const cases = ["Absent", "Single", "Fresh", "Zero", "Stale", "Conflict", "Truncated"];
+  {
+    using db = new Database(path.join(b.dataDir, "agetor.sqlite"));
+    const now = Date.now();
+    const core = new AccountCore(db, () => now);
+    for (const displayName of cases) {
+      const a = core.createAccount({ provider: "openai", displayName });
+      const q = core.createDefinition({ accountId: a.id, scope: "account", window: "weekly", unit: { kind: "requests" } });
+      const add = (used: number, offset: number) => core.recordObservation(q.id, {
+        observedAt: now - offset, expiresAt: displayName === "Stale" ? now - 100 : now + 900000,
+        used, remaining: 100 - used, limit: 100, resetAt: now + 1800000,
+      });
+      if (displayName === "Absent") continue;
+      add(20, 2000);
+      if (displayName === "Single") continue;
+      add(displayName === "Zero" ? 20 : 30, displayName === "Conflict" ? 2000 : 1000);
+      if (displayName === "Truncated") for (let i = 0; i < 199; i++) add(30, 999 - i);
+    }
+  }
+  await gotoApp(page, b.bootBase);
+  await page.setViewportSize({ width: 1440, height: 1520 });
+  await openProjectAnalytics(page, workdir);
+  const table = page.getByTestId("project-analytics-quota");
+  const rows = table.getByTestId("project-analytics-quota-row");
+  const row = (label: string) => rows.filter({ has: page.getByRole("rowheader", { name: label, exact: true }) });
+  for (const lang of ["en", "ru"]) {
+    await expect(page.locator("html")).toHaveAttribute("lang", lang);
+    await expect(rows).toHaveCount(cases.length);
+    for (const label of cases) {
+      const warning = row(label).getByTestId("quota-old");
+      if (label === "Stale" || label === "Conflict") {
+        await expect(warning).toHaveText(lang === "en" ? "Old or conflicting reading" : "Старое или противоречивое показание");
+      } else await expect(warning).toHaveCount(0);
+    }
+    await expect(row("Fresh").locator("td").nth(0)).toHaveText("10");
+    await expect(row("Fresh").locator("td").nth(2)).toHaveText("10");
+    await expect(row("Zero").locator("td").first()).toHaveText("0");
+    await expect(row("Truncated")).toContainText(lang === "en" ? "bounded selection" : "ограниченная выборка");
+    await table.screenshot({ path: info.outputPath(`quota-${lang}.png`) });
+    if (lang === "en") await page.keyboard.press("Alt+Shift+L");
+  }
+});

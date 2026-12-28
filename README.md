@@ -81,7 +81,7 @@ ForgeOrbit is organized as an operating system for an AI-assisted software compa
 | **Resource analytics** | Token, run, cost, quota, forecast, and task-level views over recorded evidence; unknown values remain Unknown. | Implemented |
 | **Owner Trust** | Secure Enclave + LocalAuthentication proof architecture pinned to a local signing identity for high-trust actions. | Restricted |
 | **Emergency Stop** | Immediate stop and dispatch pause across active runs, with a recorded recovery journal. | Implemented |
-| **Backup and recovery** | Portable profile snapshot export, preview, integrity verification, restore, and project relinking. Credentials are excluded. | Implemented |
+| **Backup and recovery** | Portable profile snapshots, preview, verification, restore and project relinking. New snapshots omit profile-root credential files and filter provider environment values. [Keep exports private](docs/FEATURES.md#18-backup-and-recovery). | Implemented |
 | **Local-first architecture** | Local SQLite, loopback HTTP API, local process orchestration, and no hosted control plane. | Implemented |
 | **CLI and local API** | `forgeorbit`/`agetor` CLI, background core discovery, JSON output, and a token-gated loopback API. | Implemented |
 
@@ -119,6 +119,8 @@ flowchart TD
 ```
 
 The browser webview and the CLI both talk to the same Bun core over a per-launch bearer-token loopback API. The core owns SQLite, provider processes, git worktrees, and server-sent run events. A successful run is **not** the same as an accepted task: review and Owner acceptance are separate states.
+
+`bun run build:cli` produces a standalone executable. Its embedded headless core returns `503 browser_runtime_unavailable` for new browser sessions. Use the desktop runtime for browser automation with the bundled Playwright and Chromium versions.
 
 ## AI provider compatibility
 

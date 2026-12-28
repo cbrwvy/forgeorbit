@@ -224,7 +224,7 @@ export function ProjectHeader({
 
   return (
     <div
-      className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-[hsl(var(--glass-border)/var(--glass-border-alpha))] px-page pb-3 pt-4"
+      className="flex min-w-0 shrink-0 flex-col gap-1.5 px-4 pb-2 pt-3"
       data-testid="project-header"
     >
       <nav aria-label={tr("navigation.breadcrumb")} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-testid="project-breadcrumb">
@@ -249,7 +249,7 @@ export function ProjectHeader({
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 basis-64 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
           <div className="min-w-0">
-            <h2 className="break-words text-lg font-semibold tracking-tight [overflow-wrap:anywhere]" data-testid="project-header-name">
+            <h2 className="break-words text-xl font-semibold tracking-tight [overflow-wrap:anywhere]" data-testid="project-header-name">
               <span data-testid="project-context-project">{label}</span>
             </h2>
           </div>
@@ -335,10 +335,10 @@ export function ProjectHeader({
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
           data-testid="project-missing-folder-banner"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden />
-            <span data-testid="project-missing-folder-message">
-              <I18nText id="projects.missing_folder_warning" />
+            <span className="break-words" title={project.path} data-testid="project-missing-folder-message">
+              <I18nText id="projects.missing_folder_warning" parameters={{ path: pathLabel }} />
             </span>
           </div>
           <Button

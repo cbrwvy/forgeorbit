@@ -111,6 +111,8 @@ await run([
   "build",
   "--compile",
   `--target=${TARGET}`,
+  // Only the desktop bundle includes Playwright and its pinned Chromium.
+  "--define", "__FORGEORBIT_STANDALONE_CLI__=true",
   "src/cli/index.ts",
   "--outfile",
   OUT,

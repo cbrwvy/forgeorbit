@@ -1413,10 +1413,10 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
         // Width is the only animated property — <main> next door is flex-1,
         // so the board reclaims the space in the same frame with no resize
         // logic on that side.
-        "relative flex h-full shrink-0 flex-col border-r border-border/60 bg-card text-card-foreground",
+        "relative my-2 ml-1 flex h-[calc(100%-1rem)] shrink-0 flex-col rounded-[1.25rem] border border-border/50 bg-card text-card-foreground shadow-[0_12px_32px_hsl(var(--shadow)/0.08)]",
         "transition-[width] duration-200 ease-out motion-reduce:transition-none",
         collapsed ? "w-11" : "w-80",
-        compact && !collapsed && "absolute inset-y-0 left-0 z-40 max-w-[calc(100vw-3.5rem)]",
+        compact && !collapsed && "absolute inset-y-2 left-2 z-40 my-0 h-auto max-w-[calc(100vw-3.5rem)]",
         // `!collapsed` is belt-and-braces: onAsideDragOver already refuses to
         // arm `dragging` on the rail, this also drops a stale ring if the
         // panel is collapsed while one is showing.

@@ -5,7 +5,7 @@ import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { t as tr } from "@/i18n/core";
 import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
+import { Ban, Check, Circle, Eye, Inbox, ListTodo, Play, type LucideIcon } from "lucide-react";
 import type { ColumnId, Task } from "../../../shared/types.ts";
 import { TaskCard } from "./TaskCard";
 import { groupByUrgency, sortBoardTasks, urgencyLabelKey } from "../../../shared/board-order.ts";
@@ -53,6 +53,16 @@ interface Props {
  *  didn't actually change — that's what lets an unaffected column bail out
  *  below even though `visibleTasks.filter(...)` in App.tsx produces a new
  *  array reference on every render. */
+const COLUMN_ICON: Record<ColumnId, LucideIcon> = {
+  backlog: ListTodo,
+  inbox: Inbox,
+  ready: Circle,
+  running: Play,
+  blocked: Ban,
+  review: Eye,
+  done: Check,
+};
+
 function sameTasks(a: Task[], b: Task[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -64,31 +74,31 @@ function ColumnImpl({ id, label, tasks, homeDir, assignees, onStart, onAdmitInbo
   // The column is always shown in the one board order: urgency descending, then the saved order inside each urgency.
   const groups = groupByUrgency(sortBoardTasks(tasks));
   const { setNodeRef, isOver } = useDroppable({ id });
+  const Icon = COLUMN_ICON[id];
   return (
     <div
       ref={setNodeRef}
+      data-column={id}
       className={cn(
-        "glass-column flex w-64 shrink-0 flex-col gap-3 rounded-xl border p-3",
-        isOver && "ring-2 ring-inset ring-primary/50",
+        "kanban-column glass-column flex shrink-0 flex-col gap-3 self-start p-3 min-h-24",
+        isOver && "ring-2 ring-inset ring-primary/40",
       )}
     >
-      <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-muted-foreground">
-          {label}
+      <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+        <h2 aria-label={label} className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
+          <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="whitespace-nowrap" title={label}>{label}</span>
+          <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-background/80 px-1.5 text-[11px] font-semibold tabular-nums text-muted-foreground">{tasks.length}</span>
         </h2>
-        <Badge variant="outline">{tasks.length}</Badge>
       </div>
-      <div className="flex flex-col gap-2" data-testid="column-tasks">
+      <div className="flex flex-col gap-3" data-testid="column-tasks">
         {tasks.length === 0 && emptyHint && (
           <p className="pointer-events-none px-1 text-xs text-muted-foreground">{emptyHint ? staticLabel(emptyHint) : null}</p>
         )}
         {groups.map((group) => (
-          <div key={group.urgency} className="flex flex-col gap-2" data-testid="urgency-group" data-urgency={group.urgency}>
+          <div key={group.urgency} className="flex flex-col gap-3" data-testid="urgency-group" data-urgency={group.urgency}>
             {groups.length > 1 && (
-              <div role="separator" aria-label={tr("kanban.order.group", { n: group.urgency, label: tr(urgencyLabelKey(group.urgency)) })} className="flex items-center gap-2 px-0.5 pt-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground/80" data-testid="urgency-separator">
-                <span className="shrink-0">{tr("kanban.order.group", { n: group.urgency, label: tr(urgencyLabelKey(group.urgency)) })}</span>
-                <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
-              </div>
+              <div role="separator" aria-label={tr("kanban.order.group", { n: group.urgency, label: tr(urgencyLabelKey(group.urgency)) })} className="mx-1 h-px bg-border/50" data-testid="urgency-separator" />
             )}
             <SortableContext items={group.tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
               {group.tasks.map((t) => (

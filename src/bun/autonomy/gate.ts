@@ -11,6 +11,9 @@ import { harnesses } from "../db.ts";
 import { autonomyPolicyStore } from "./policy-store.ts";
 import {
   authorizeAutonomyAction,
+  inspectAutonomyAction,
+  validateReservedAction,
+  type AuthorizeInput,
   cancelAutonomyReservation,
   consumeAutonomyReservation,
   releaseAutonomyReservation,
@@ -20,7 +23,7 @@ export type LaunchGate =
   | { kind: "legacy" }
   | { kind: "allow"; reservationId: string }
   | { kind: "skip"; reason: string }
-  | { kind: "deny"; reason: string };
+  | { kind: "deny"; reason: string; reasonCode?: "launch-budget" };
 
 export type QcGate =
   | { kind: "legacy" }
@@ -39,31 +42,40 @@ function envelopeProvider(harnessId: string): string {
   return harnesses.get(harnessId)?.kind ?? harnessId;
 }
 
+function stageInput(mission: MissionRecord, task: MissionTaskPlan, role: "developer" | "reviewer", activationId: string): AuthorizeInput {
+  const reviewer = role === "reviewer";
+  const resource = reviewer ? task.reviewerBinding : task.developerBinding;
+  return {
+    missionId: mission.id,
+    reworkUsed: task.reworkEpoch ?? 0,
+    targetKey: reviewer ? reviewerLaunchKey(task) : developerLaunchKey(task),
+    requiredActivationId: activationId,
+    target: {
+      action: reviewer ? "run_qc" : "launch_task",
+      projectPath: task.projectPath,
+      taskId: task.taskId,
+      clusterId: task.clusterId,
+      role: reviewer ? "reviewer" : task.specialistRole,
+      provider: envelopeProvider(resource?.harnessId ?? task.harnessId),
+      model: resource?.modelId ?? task.modelId,
+      accountId: resource?.accountId ?? task.accountId,
+    },
+  };
+}
+
+export function stageReservationValid(mission: MissionRecord, task: MissionTaskPlan, role: "developer" | "reviewer", id: string): boolean {
+  const binding = bindingOf(mission);
+  return !!binding && !binding.emergencyTaskIds.includes(task.taskId)
+    && validateReservedAction(stageInput(mission, task, role, binding.activationId), id);
+}
+
 export function autonomyLaunchDecision(mission: MissionRecord, task: MissionTaskPlan): LaunchGate {
   const binding = bindingOf(mission);
   if (!binding || binding.outcome === "supervised") return { kind: "legacy" };
   if (binding.emergencyTaskIds.includes(task.taskId)) {
     return { kind: "deny", reason: "Emergency stop cancelled this task. It will not restart under the same activation." };
   }
-  const epoch = task.reworkEpoch ?? 0;
-  const result = authorizeAutonomyAction({
-    missionId: mission.id,
-    reworkUsed: epoch,
-    targetKey: developerLaunchKey(task),
-    // A bound mission is held to its OWN activation for every action. Without this an expired, revoked or narrower
-    // mission policy could be replaced, silently, by any other active policy that happens to cover the project.
-    requiredActivationId: binding.activationId,
-    target: {
-      action: "launch_task",
-      projectPath: task.projectPath,
-      taskId: task.taskId,
-      clusterId: task.clusterId,
-      role: task.specialistRole,
-      provider: envelopeProvider(task.harnessId),
-      model: task.modelId,
-      accountId: task.accountId,
-    },
-  });
+  const result = authorizeAutonomyAction(stageInput(mission, task, "developer", binding.activationId));
   if (!result.decision.allow) {
     if (result.decision.reason.includes("concurrency limit")) return { kind: "skip", reason: result.decision.reason };
     return { kind: "deny", reason: result.decision.reason };
@@ -86,12 +98,12 @@ function developerLaunchKey(task: MissionTaskPlan) {
 
 function reviewerLaunchKey(task: MissionTaskPlan) {
   const key = `run_qc:${task.taskId}:${task.reworkEpoch ?? 0}`;
-  return task.reviewerBinding ? `${key}:r${task.reviewerBinding.revision}` : `run_qc:${task.taskId}:${task.qcReviewId ?? task.reworkEpoch ?? 0}`;
+  return task.reviewerBinding ? `${key}:r${task.reviewerBinding.revision}` : key;
 }
 
 export function noteAutonomousReviewFinished(mission: MissionRecord, task: MissionTaskPlan): void {
   const binding = bindingOf(mission);
-  if (!binding || !task.reviewerBinding) return;
+  if (!binding) return;
   const row = autonomyPolicyStore.reservationByKey(binding.activationId, reviewerLaunchKey(task));
   if (row?.status === "consumed") releaseAutonomyReservation(row.id);
 }
@@ -110,23 +122,8 @@ export function noteAutonomousLaunchFailed(reservationId: string): void {
 export function autonomyReviewDecision(mission: MissionRecord, task: MissionTaskPlan): LaunchGate {
   const binding = bindingOf(mission);
   if (!binding) return { kind: "legacy" };
-  const resource = task.reviewerBinding;
-  const result = authorizeAutonomyAction({
-    missionId: mission.id,
-    targetKey: reviewerLaunchKey(task),
-    requiredActivationId: binding.activationId,
-    target: {
-      action: "run_qc",
-      projectPath: task.projectPath,
-      taskId: task.taskId,
-      clusterId: task.clusterId,
-      role: "reviewer",
-      provider: envelopeProvider(resource?.harnessId ?? task.harnessId),
-      model: resource?.modelId ?? task.modelId,
-      accountId: resource?.accountId ?? task.accountId,
-    },
-  });
-  if (!result.decision.allow) return { kind: "deny", reason: result.decision.reason };
+  const result = authorizeAutonomyAction(stageInput(mission, task, "reviewer", binding.activationId));
+  if (!result.decision.allow) return { kind: "deny", reason: result.decision.reason, reasonCode: result.decision.reasonCode };
   if (result.replayed && !result.launch) return { kind: "deny", reason: "This QC launch was already consumed." };
   if (result.reservationId && result.launch && !result.replayed) consumeAutonomyReservation(result.reservationId);
   return { kind: "allow", reservationId: result.reservationId ?? "recorded" };
@@ -169,10 +166,32 @@ export function autonomyQcDecision(mission: MissionRecord, task: MissionTaskPlan
   }
   if (verdict === "CHANGES_REQUESTED") return autonomyReworkDecision(mission, task);
   if (verdict !== "PASS") return { kind: "block", reason: "QC did not pass." };
+  return passDecision(mission, task, false);
+}
+
+/** A bound objective needs its own completion grant as well as the project policy.
+ * Re-evaluate at each write without charging the same completion twice. */
+export function objectiveCompletionCheck(mission: MissionRecord, task: MissionTaskPlan) {
+  const original = bindingOf(mission);
+  let authorized = false;
+  return (action: "test" | "apply" | "done"): boolean => {
+    if (bindingOf(mission)?.activationId !== original?.activationId) return false;
+    if (!original) return true;
+    if (passDecision(mission, task, authorized || action === "test").kind !== "complete") return false;
+    if (action !== "test") authorized = true;
+    return true;
+  };
+}
+
+function passDecision(mission: MissionRecord, task: MissionTaskPlan, preview: boolean): QcGate {
+  const binding = bindingOf(mission);
+  if (!binding || binding.emergencyTaskIds.includes(task.taskId)) return { kind: "block", reason: "The task has no active completion authority." };
+  const policy = autonomyPolicyStore.policyRevision(binding.policyId, binding.revision);
+  if (!policy) return { kind: "block", reason: "The mission policy revision is missing." };
   if ((policy.body.qc.requireObservedTest || policy.body.completion.conditions.includes("observed_test")) && !hasPassingPracticalTest(task.taskId)) {
     return { kind: "await-owner", reason: "Observed test evidence is required and was not recorded. Completion was not invented." };
   }
-  const complete = authorizeAutonomyAction({
+  const input: AuthorizeInput = {
     missionId: mission.id,
     targetKey: `complete_task:${task.taskId}`,
     requiredActivationId: binding.activationId,
@@ -186,7 +205,12 @@ export function autonomyQcDecision(mission: MissionRecord, task: MissionTaskPlan
       model: task.reviewerBinding?.modelId ?? task.modelId,
       accountId: task.reviewerBinding?.accountId ?? task.accountId,
     },
-  });
+  };
+  if (preview) {
+    const decision = inspectAutonomyAction(input);
+    return { kind: decision.allow ? "complete" : "await-owner", reason: decision.reason };
+  }
+  const complete = authorizeAutonomyAction(input);
   if (!complete.decision.allow) return { kind: "await-owner", reason: complete.decision.reason };
   if (complete.reservationId) consumeAutonomyReservation(complete.reservationId);
   return { kind: "complete", reason: complete.decision.reason };

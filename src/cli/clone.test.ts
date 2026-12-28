@@ -899,6 +899,7 @@ test("AgetorClient.cloneProject: POSTs /projects/clone with the JSON body and be
     eli5Error: null,
   };
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -941,6 +942,7 @@ test("AgetorClient.cancelClone: DELETEs /projects/clone/:cloneId with the bearer
   const { AgetorClient } = await import("./api-client.ts");
   let captured: { method: string; pathname: string; authorization: string | null } | null = null;
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -971,6 +973,7 @@ test("AgetorClient.cancelClone: DELETEs /projects/clone/:cloneId with the bearer
 test("AgetorClient.cancelClone: a 404 propagates as a thrown ApiError", async () => {
   const { AgetorClient } = await import("./api-client.ts");
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: async () =>
       new Response(JSON.stringify({ error: "clone not found" }), {

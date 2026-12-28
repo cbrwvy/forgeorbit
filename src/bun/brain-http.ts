@@ -44,8 +44,7 @@ import {
   readExtractionCandidate,
   rejectExtractionCandidate,
 } from "./brain-extractor.ts";
-import type { CandidateListQuery, CandidateStatus, ExtractionEventKind } from "../shared/brain/extraction.ts";
-import type { SearchMode, SemanticSearchQuery } from "../shared/brain/embeddings.ts";
+import type { CandidateEditInput, CandidateStatus, ExtractionEventKind } from "../shared/brain/extraction.ts";
 
 export interface BrainHttpDeps {
   store?: BrainStore;
@@ -56,12 +55,12 @@ let defaultStore: BrainStore | null = null;
 async function storeFor(deps: BrainHttpDeps): Promise<BrainStore> {
   if (deps.store) return deps.store;
   if (defaultStore) return defaultStore;
-  const { dataDir, projects } = await import("./db.ts");
+  const { db, dataDir, projects } = await import("./db.ts");
   defaultStore = openBrainStore(brainDirectory(dataDir), {
     isRegistered(projectPath) {
       return projects.get(projectPath) != null;
     },
-  });
+  }, { decisions: db });
   return defaultStore;
 }
 
@@ -95,22 +94,21 @@ async function handle(req: Request, bearerAuthorized: boolean, deps: BrainHttpDe
     const id = segments[2];
     const action = segments[3];
     if (id === "search" && req.method === "GET") {
-      const q = url.searchParams.get("q") ?? url.searchParams.get("text") ?? "";
-      const scopeKind = (url.searchParams.get("scopeKind") ?? "company") as any;
-      const projectPath = url.searchParams.get("projectPath") ?? undefined;
-      const inheritCompany = url.searchParams.get("inherit") === "company" || url.searchParams.get("inheritCompany") === "true";
-      const mode = (url.searchParams.get("mode") ?? "hybrid") as SearchMode;
-      const status = (url.searchParams.get("status") ?? "active") as any;
-      const limit = parseInt(url.searchParams.get("limit") ?? "20", 10);
-      const report = await store.searchReport({
-        scopeKind,
-        projectPath,
-        inheritCompany,
-        text: q,
-        mode,
-        status,
-        limit,
-      });
+      const params = new URLSearchParams(url.searchParams);
+      const mode = params.get("mode") ?? "hybrid";
+      if (mode !== "lexical" && mode !== "hybrid" && mode !== "semantic") {
+        throw new BrainError("Unknown search mode.", 400, "invalid_request");
+      }
+      // Keep the original search aliases and defaults, then use the same
+      // scope, inheritance and text checks as the list endpoint.
+      if (!params.has("scopeKind")) params.set("scopeKind", "company");
+      if (!params.has("limit")) params.set("limit", "20");
+      if (!params.has("q") && params.has("text")) params.set("q", params.get("text")!);
+      if (params.get("inheritCompany") === "true") params.set("inherit", "company");
+      for (const key of ["mode", "text", "inheritCompany"]) params.delete(key);
+      const parsed = parseBrainListQuery(params);
+      if (!parsed.ok) throw new BrainError(parsed.error, parsed.status, parsed.code);
+      const report = await store.searchReport({ ...parsed.value, mode });
       return Response.json({ results: report.results, mode: report.mode, total: report.total });
     }
     if (id && action === "related" && req.method === "GET") {
@@ -281,35 +279,17 @@ async function handleExtractionCandidates(req: Request, url: URL, segments: stri
     return Response.json(candidate);
   }
   if (!action && req.method === "PATCH") {
-    const body = (await readBody(req)) as any;
-    return Response.json(editExtractionCandidate(id, {
-      title: body.title,
-      kind: body.kind,
-      content: body.content,
-    }));
+    return Response.json(editExtractionCandidate(id, await readBody(req) as CandidateEditInput));
   }
   if (action === "approve" && segments.length === 4 && req.method === "POST") {
-    let body: any = {};
-    try {
-      body = await readBody(req);
-    } catch {
-      // optional
-    }
-    const result = await approveExtractionCandidate(id, {
-      title: body.title,
-      kind: body.kind,
-      content: body.content,
-    });
+    const edit = await readBody(req, true);
+    const result = await approveExtractionCandidate(id, edit as CandidateEditInput, store);
     return Response.json(result, { status: 201 });
   }
   if (action === "reject" && segments.length === 4 && req.method === "POST") {
-    let reason: string | undefined;
-    try {
-      const body = (await readBody(req)) as any;
-      reason = body.reason;
-    } catch {
-      // optional
-    }
+    const body = await readBody(req, true);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new BrainError("Invalid rejection.", 400, "invalid_request");
+    const { reason } = body as { reason?: string };
     return Response.json(rejectExtractionCandidate(id, reason));
   }
   return Response.json({ error: "not found", code: "not_found" }, { status: 404 });
@@ -327,8 +307,14 @@ async function handleEmbeddings(req: Request, url: URL, segments: string[], stor
   return Response.json({ error: "not found", code: "not_found" }, { status: 404 });
 }
 
-async function readBody(req: Request): Promise<unknown> {
-  if (!req.body) throw new BrainError("JSON body required.", 400, "invalid_request");
+async function readBody(req: Request, optional = false): Promise<unknown> {
+  const declared = req.headers.get("content-length");
+  if (declared != null && !/^\d+$/.test(declared)) throw new BrainError("Invalid content length.", 400, "invalid_request");
+  if (declared != null && Number(declared) > BRAIN_LIMITS.bodyBytes) throw new BrainError("Body too large.", 413, "invalid_request");
+  if (!req.body) {
+    if (optional && !Number(declared)) return {};
+    throw new BrainError("JSON body required.", 400, "invalid_request");
+  }
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -343,9 +329,14 @@ async function readBody(req: Request): Promise<unknown> {
       }
       chunks.push(part.value);
     }
+  } catch (error) {
+    if (error instanceof BrainError) throw error;
+    throw new BrainError("Incomplete request body.", 400, "invalid_request");
   } finally {
     reader.releaseLock();
   }
+  if (declared != null && Number(declared) !== size) throw new BrainError("Incomplete request body.", 400, "invalid_request");
+  if (optional && size === 0) return {};
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
@@ -353,7 +344,7 @@ async function readBody(req: Request): Promise<unknown> {
     offset += chunk.byteLength;
   }
   try {
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new BrainError("Invalid JSON.", 400, "invalid_request");
   }

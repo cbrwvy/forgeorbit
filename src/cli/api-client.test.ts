@@ -59,6 +59,7 @@ test("api-client task round-trip + ApiError on 404", async () => {
 test("resumeFxRecovery: issues POST /tasks/<url-encoded id>/fx-resume with no body, and parses {ok:true, runId}", async () => {
   let captured: { method: string; pathname: string; contentType: string | null; body: string } | null = null;
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -134,6 +135,7 @@ test("resumeFxRecovery: a 400 {error} response rejects with that message", async
 test("cancelFxAutoResume: issues DELETE /tasks/<url-encoded id>/fx-auto-resume with no body, and parses {ok:true}", async () => {
   let captured: { method: string; pathname: string; contentType: string | null; body: string } | null = null;
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => {
       const url = new URL(req.url);
@@ -257,6 +259,7 @@ test("edit/move/archive/unarchive round-trip returns the bare Task", async () =>
 // after the core committed) must not reach the printers as a raw string.
 test("bundle calls: an unreadable 2xx rejects with the lost-answer message", async () => {
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: () => new Response("{\"agents\": [", { status: 201, headers: { "content-type": "application/json" } }),
   });
@@ -320,6 +323,7 @@ test("bundle calls: an import with no answer rejects with the lost-answer messag
 
 test("bundle calls: an HTTP error answer keeps the core's own message", async () => {
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: () => Response.json({ error: "import failed — nothing was imported: boom" }, { status: 500 }),
   });

@@ -266,6 +266,8 @@ export interface WeaknessObservation {
   verified: boolean;
   synthetic: boolean;
   origin: "production" | "evaluation";
+  source?: string;
+  evidenceKind?: string | null;
 }
 
 export interface RepeatedWeakness {
@@ -276,12 +278,14 @@ export interface RepeatedWeakness {
   evidenceIds: string[];
 }
 
-/** Verified production repeats only. Idle input and synthetic rows produce nothing. */
+/** Keep attributable reviewer findings separate from measured outcomes. */
 export function repeatedWeaknesses(observations: WeaknessObservation[], minCount = 2): RepeatedWeakness[] {
   const groups = new Map<string, WeaknessObservation[]>();
   for (const observation of observations) {
-    if (!observation.verified || observation.synthetic || observation.origin !== "production") continue;
-    const key = `${observation.role}\n${observation.projectPath}\n${observation.fingerprint}`;
+    if (observation.synthetic || observation.origin !== "production") continue;
+    const review = observation.source === "qc-review";
+    if (review ? observation.evidenceKind !== "reviewer-finding" : !observation.verified) continue;
+    const key = JSON.stringify([review, observation.role, observation.projectPath, observation.fingerprint]);
     const list = groups.get(key) ?? [];
     list.push(observation);
     groups.set(key, list);
@@ -446,9 +450,9 @@ export function headReport(question: string, facts: HeadReportFacts): string {
     return facts.rolledBack.map((item) => `${item.id} (${item.role}): ${item.reason}`).join("\n");
   }
   if (kind === "most-qc-issues") {
-    if (facts.qcByRole.length === 0) return "No verified QC repeats are stored.";
+    if (facts.qcByRole.length === 0) return "No repeated reviewer findings are stored.";
     const top = facts.qcByRole[0]!;
-    return `${top.role} has ${top.count} verified repeated QC observations.`;
+    return `${top.role} has ${top.count} matching reviewer findings. They await independent confirmation.`;
   }
   return "Unknown question.";
 }

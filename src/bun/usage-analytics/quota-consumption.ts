@@ -2,7 +2,7 @@ import { AccountCore } from "../account-core.ts";
 import { db } from "../db.ts";
 import { quotaDelta } from "../../shared/accounts/resolve.ts";
 import { isSyntheticEvidenceSource } from "../../shared/usage-analytics.ts";
-import type { QuotaObservation, QuotaUnit } from "../../shared/accounts/types.ts";
+import type { QuotaObservation, QuotaState, QuotaUnit } from "../../shared/accounts/types.ts";
 
 export interface QuotaReceipt {
   runId: string;
@@ -22,6 +22,7 @@ export interface PoolConsumption {
   unit: string;
   window: string;
   scope: string;
+  freshness: QuotaState["status"];
   provenance: string;
   verification: string;
   synthetic: boolean;
@@ -83,32 +84,35 @@ export function quotaConsumption(
 ) {
   const from = filter.from ?? 0;
   const until = filter.until ?? now + 1;
-  const core = new AccountCore(db);
+  const core = new AccountCore(db, () => now);
   const receipts = knownReceipts ?? quotaReceipts(from, until);
   const pools: PoolConsumption[] = [];
   for (const account of core.listAccounts(true)) {
     if (filter.accountId && account.id !== filter.accountId) continue;
     if (filter.provider && account.provider !== filter.provider) continue;
-    for (const definition of core.definitions(account.id, true)) {
-      const stored = core.history(definition.id, null, 200);
+    for (const state of core.currentQuotas(account.id, true)) {
+      const { definition } = state;
+      const { observations: stored, nextCursor } = core.historyPage(definition.id);
       const superseded = new Set(stored.flatMap(o => o.revises ? [o.revises] : []));
       const readings = stored.filter(o => !superseded.has(o.id)).sort((a, b) => a.observedAt - b.observedAt || a.id.localeCompare(b.id));
       let poolDelta = 0;
       let counted = 0;
       let resets = 0;
       let incompatible = 0;
-      let synthetic = false;
-      let ownerReported = false;
-      let provenance = "unknown";
-      let verification = "unknown";
+      // Freshness is resolved across all sources, independently of this bounded delta window.
+      const latest = state.current ?? readings.at(-1);
+      const syntheticReading = (o: QuotaObservation) => isSyntheticEvidenceSource(o.source) ||
+        isSyntheticEvidenceSource(o.acquisition?.sourceId) || isSyntheticEvidenceSource(o.acquisition?.limitations);
+      let synthetic = latest ? syntheticReading(latest) : false;
+      let ownerReported = latest?.provenance === "user-provided";
+      const provenance = latest?.provenance ?? "unknown";
+      const verification = latest?.verification ?? "unknown";
       for (let i = 1; i < readings.length; i++) {
         const newer = readings[i]!;
         const older = readings[i - 1]!;
         if (newer.observedAt < from || newer.observedAt >= until) continue;
-        provenance = newer.provenance;
-        verification = newer.verification;
-        synthetic = synthetic || isSyntheticEvidenceSource(newer.source) || isSyntheticEvidenceSource(newer.acquisition?.sourceId) || isSyntheticEvidenceSource(newer.acquisition?.limitations);
-        ownerReported = ownerReported || newer.provenance === "user-provided";
+        synthetic ||= syntheticReading(newer) || syntheticReading(older);
+        ownerReported ||= newer.provenance === "user-provided" || older.provenance === "user-provided";
         const delta = quotaDelta(newer, older);
         if (delta?.amount != null) {
           poolDelta += delta.amount;
@@ -126,7 +130,7 @@ export function quotaConsumption(
         quotaId: definition.id, unit: unitName(definition.unit), window: definition.window, scope: definition.scope,
         provenance, verification, synthetic, ownerReported, configuredLimit: false,
         poolDelta: observed, attributed, unattributed, resets, incompatible,
-        truncated: stored.length === 200,
+        freshness: state.status, truncated: nextCursor !== null,
         statement: conflict
           ? "Provider receipts exceed the observed pool change. The difference is not assigned."
           : attributed === null

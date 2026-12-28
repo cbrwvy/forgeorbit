@@ -27,6 +27,8 @@ import { closeSync, copyFileSync, cpSync, existsSync, lstatSync, readdirSync, re
 import path from "node:path";
 import { computeFileSha256Sync } from "./backup-core.ts";
 import { resolveDataDir } from "./data-dir.ts";
+import { migrate } from "./migrate.ts";
+import { migrations } from "./migrations/index.ts";
 import {
   ProfileActivationError,
   sanitizeActivationText,
@@ -1159,6 +1161,8 @@ export class ProfileActivationService {
       const nonce = randomUUID();
       const dbBackup = path.join(canonical, `.agetor.sqlite.relink-${nonce}.tmp`);
       const brainBackup = path.join(canonical, `.brain.relink-${nonce}.tmp`);
+      const previousReport = readFileSync(inspection.recoveryReportPath);
+      const previousConfirmation = readFileSync(inspection.restoreConfirmationPath);
 
       copyFileSync(dbPath, dbBackup);
       if (existsSync(brainDir)) {
@@ -1169,15 +1173,20 @@ export class ProfileActivationService {
         const candidateDb = new Database(dbPath, { readwrite: true, create: false });
         let relinkRes: { ok: true; oldPath: string; newPath: string; reboundBrainMemories: number };
         try {
+          // A move needs today's live references and journal ownership index.
+          // Upgrade only the verified inactive copy, under the rollback guard.
+          candidateDb.run("PRAGMA foreign_keys = ON");
+          migrate(candidateDb, migrations);
           relinkRes = relinkProject(
             { oldPath: input.oldPath, newPath: input.newPath },
             {
               db: candidateDb,
               dataDir: canonical,
-              throwOnBrainError: true,
             },
           );
-          candidateDb.run("PRAGMA wal_checkpoint(TRUNCATE);");
+          if (candidateDb.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy !== 0) {
+            throw new ProfileActivationError("Could not checkpoint the relinked candidate.", "IO_ERROR");
+          }
           const fkCheck = candidateDb.query("PRAGMA foreign_key_check;").all();
           if (fkCheck.length > 0) {
             throw new ProfileActivationError(
@@ -1304,6 +1313,18 @@ export class ProfileActivationService {
           rmSync(dbBackup, { force: true });
           rmSync(`${dbPath}-wal`, { force: true });
           rmSync(`${dbPath}-shm`, { force: true });
+          // Restore provenance too if publication of the new pair was interrupted.
+          for (const [file, bytes] of [
+            [inspection.recoveryReportPath, previousReport],
+            [inspection.restoreConfirmationPath, previousConfirmation],
+          ] as const) {
+            const tmp = `${file}.${nonce}.tmp`;
+            rmSync(tmp, { force: true });
+            if (!readFileSync(file).equals(bytes)) {
+              writeFileSync(tmp, bytes, { mode: 0o600, flag: "wx" });
+              renameSync(tmp, file);
+            }
+          }
         } catch {}
         if (existsSync(brainBackup)) {
           try {

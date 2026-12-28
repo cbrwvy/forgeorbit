@@ -590,7 +590,7 @@ export function RunPanel({ task, stickyUserMessages, agents, harnesses, profiles
         aria-label={mountedTask.title}
         style={{ width }}
         className={cn(
-          "fixed bottom-0 right-0 top-10 z-40 flex max-w-[90vw] flex-col border-l border-border/60 bg-card shadow-2xl transition-transform duration-300 ease-out",
+          "fixed bottom-2 right-2 top-12 z-40 flex max-w-[90vw] flex-col rounded-l-2xl border border-border/50 bg-card shadow-2xl transition-transform duration-300 ease-out",
           open ? "translate-x-0" : "translate-x-full",
         )}
       >

@@ -385,8 +385,16 @@ test("a provider failure after launch still consumes the supplemental allowance 
   expect(mint.status, mint.text).toBe(201);
   expect((mint.json as { scheduledReview?: boolean }).scheduledReview).toBe(true);
   const workflow = await import("./pm-orchestrated-workflow.ts");
+  const grantId = (mint.json as { phaseGrantId: string }).phaseGrantId;
+  const currentGrant = () => batchRecord(scene.batchId).phaseGrants?.find((row) => row.id === grantId);
   await until(
-    () => recoveryRow(scene.recoveryId).status === "consumed",
+    () => {
+      // Charging the supplemental launch records its run ID before the Reviewer exits.
+      if (recoveryRow(scene.recoveryId).status !== "consumed") return false;
+      const runId = currentGrant()?.consumedRunId;
+      const run = runId ? runs.get(runId) : null;
+      return !!run?.qcReviewId && run.status !== "running" && reviews.get(run.qcReviewId)?.status === "complete";
+    },
     () => {
       const wf = workflow.getWorkflowForTask(scene.taskId);
       return {
@@ -404,7 +412,8 @@ test("a provider failure after launch still consumes the supplemental allowance 
   expect(taskRuns.length).toBe(before + 1);
   const launched = taskRuns.find((row) => row.id !== scene.implId && row.id !== scene.reviewRunId);
   expect(launched?.status).toBe("failed");
-  const grant = batchRecord(scene.batchId).phaseGrants?.find((row) => row.id === (mint.json as { phaseGrantId: string }).phaseGrantId);
+  expect(reviews.get(launched!.qcReviewId!)).toMatchObject({ reviewRunId: launched!.id, verdict: null });
+  const grant = currentGrant();
   expect(grant?.status).toBe("consumed");
   expect(grant?.consumedRunId).toBe(launched?.id);
   expect(workflow.getWorkflowForTask(scene.taskId)?.counters.launchesUsed).toBe(3);

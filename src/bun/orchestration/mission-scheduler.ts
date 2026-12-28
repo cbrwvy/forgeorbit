@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db, tasks, projects, harnesses, taskQualityReviews, runs } from "../db.ts";
+import { requestMissionStop, settleMissionStops, settlePausedSlots } from "./mission-stop.ts";
 import { missionStore, MissionStore } from "./mission-store.ts";
 import { routerV2Service } from "../router-v2/router-v2-service.ts";
 import { checkProjectLaunchAdmission } from "../project-lifecycle.ts";
@@ -9,7 +10,9 @@ import { authenticateBinding, explainBinding, profileCapacityAllows, reservation
 import { prepareQcReview, startQcReview, acceptAuthorizedTaskDone, cancelPendingQcReview, objectiveQcEvidenceProblem, reconcileInterruptedObjectiveReview } from "../task-quality-control.ts";
 import {
   autonomyLaunchDecision,
+  stageReservationValid,
   autonomyQcDecision,
+  objectiveCompletionCheck,
   autonomyReviewDecision,
   autonomyReworkDecision,
   noteAutonomousLaunchFailed,
@@ -338,7 +341,8 @@ export class MissionScheduler {
     void start().catch(error => error instanceof Error ? error.message : String(error)).then(error => {
       db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE task_id = ? AND operation_id = ?", [task.taskId, operationId]);
       this.objectiveStarts.delete(task.taskId);
-      if (this.store.getMission(mission.id)?.status === "cancelled") return;
+      const current = this.store.getMission(mission.id);
+      if (current?.status !== "running" && !this.store.getReservation(task.taskId)) return;
       this.objectiveSettlements.set(task.taskId, current => settle(current, error));
       void this.tickMission(mission.id).catch(problem => console.warn("[missions] Launch settlement failed:", problem));
     });
@@ -353,6 +357,8 @@ export class MissionScheduler {
     try {
       subscribeGlobal((event) => {
         if (event.kind === "run-status") {
+          settleMissionStops(this.store, event.runId);
+          settlePausedSlots(this.store, event.runId);
           void this.tickAllRunningMissions();
         }
       });
@@ -372,7 +378,18 @@ export class MissionScheduler {
     return this.tickTails.has(missionId);
   }
 
+  /** Called inside the coordinator's write transaction. Dispatch must wait for commit. */
+  admitAutonomousMission(input: PrepareMissionInput): MissionRecord {
+    const draft = this.prepareRecord(input);
+    this.authorizeRecord(draft.id, draft.planDigest);
+    return this.markRunning(draft.id);
+  }
+
   async prepareMission(input: PrepareMissionInput): Promise<MissionRecord> {
+    return this.prepareRecord(input);
+  }
+
+  private prepareRecord(input: PrepareMissionInput): MissionRecord {
     if (!input.title || input.title.trim().length === 0) {
       throw new OrchestrationError("Mission title is required.", 400);
     }
@@ -502,6 +519,10 @@ export class MissionScheduler {
   }
 
   async authorizeMission(missionId: string, approvedDigest: string): Promise<MissionRecord> {
+    return this.authorizeRecord(missionId, approvedDigest);
+  }
+
+  private authorizeRecord(missionId: string, approvedDigest: string): MissionRecord {
     const mission = this.store.getMission(missionId);
     if (!mission) {
       throw new OrchestrationError(`Mission ${missionId} not found.`, 404);
@@ -566,7 +587,7 @@ export class MissionScheduler {
     return updated;
   }
 
-  async startMission(missionId: string): Promise<MissionRecord> {
+  private markRunning(missionId: string): MissionRecord {
     const mission = this.store.getMission(missionId);
     if (!mission) {
       throw new OrchestrationError(`Mission ${missionId} not found.`, 404);
@@ -592,6 +613,11 @@ export class MissionScheduler {
       throw new OrchestrationError(`Failed to start mission.`, 500);
     }
 
+    return running;
+  }
+
+  async startMission(missionId: string): Promise<MissionRecord> {
+    const running = this.markRunning(missionId);
     void this.tickMission(missionId);
     if (running.plan.objective) this.wakeObjectiveMissions();
     return running;
@@ -635,6 +661,9 @@ export class MissionScheduler {
       throw new OrchestrationError(`Mission authorization expired or plan was modified.`, 409);
     }
 
+    if (db.query("SELECT 1 FROM autonomy_run_stops WHERE mission_id = ? AND settled_at IS NULL").get(missionId)) {
+      throw new OrchestrationError("The stopped mission still has an unsettled run.", 409);
+    }
     const running = this.store.updateMissionStatus(missionId, "running", "resumed");
     if (!running) {
       throw new OrchestrationError(`Failed to resume mission.`, 500);
@@ -652,15 +681,15 @@ export class MissionScheduler {
     }
 
     const reservations = this.store.listActiveReservations(missionId);
-    const cancelled = this.store.updateMissionStatus(missionId, "cancelled", "cancelled", { reason });
+    const live = db.transaction(() => {
+      if (mission.status !== "cancelled" && !this.store.updateMissionStatus(missionId, "cancelled", "cancelled", { reason })) {
+        throw new OrchestrationError("Failed to cancel mission.", 500);
+      }
+      return requestMissionStop(this.store, missionId, reason, false);
+    }).immediate();
     this.scheduleQuotaWake(missionId);
     for (const task of mission.plan.tasks) this.quotaRetries.delete(task.taskId);
     closeMissionWaits(missionId);
-    if (!cancelled) {
-      throw new OrchestrationError(`Failed to cancel mission.`, 500);
-    }
-
-    this.store.releaseReservations(missionId);
     if (mission.plan.objective) {
       db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE mission_id = ?", [missionId]);
       for (const task of mission.plan.tasks) {
@@ -676,15 +705,16 @@ export class MissionScheduler {
           }
         }
         this.objectiveSettlements.delete(task.taskId);
-        const reservation = reservations.find(item => item.taskId === task.taskId);
-        if (reservation?.runId) void cancelRun(reservation.runId).catch(() => undefined);
-        noteAutonomousLaunchFinished(mission, task);
-        noteAutonomousReviewFinished(mission, task);
-        const reviewId = reservation?.qcReviewId ?? task.qcReviewId;
-        if (reviewId && taskQualityReviews.get(reviewId)?.status === "pending") cancelPendingQcReview(reviewId);
       }
     }
-    return cancelled;
+    for (const task of mission.plan.tasks) {
+      const slot = reservations.find(item => item.taskId === task.taskId);
+      const reviewId = slot?.qcReviewId ?? task.qcReviewId;
+      if (reviewId && taskQualityReviews.get(reviewId)?.status === "pending") cancelPendingQcReview(reviewId);
+    }
+    await Promise.allSettled(live.map(id => cancelRun(id)));
+    settleMissionStops(this.store);
+    return this.store.getMission(missionId)!;
   }
 
   async onOwnerTaskDone(taskId: string): Promise<void> {
@@ -753,6 +783,9 @@ export class MissionScheduler {
     let grant: string | undefined;
     const retry = this.quotaRetry(mission, task, "developer");
     const verify = () => {
+      if (!this.stageOpen(mission, task) || (grant && !stageReservationValid(mission, task, "developer", grant))) {
+        return "Mission authority changed before launch.";
+      }
       const avail = taskAvailabilityFor(tasks.get(task.taskId), this.now());
       if (!avail.available) return `Task is scheduled to be available from ${avail.availableFromUtc}. Waiting for scheduled time.`;
       return missionAccountLimit(resource, "developer", this.now(), retry)
@@ -866,7 +899,10 @@ export class MissionScheduler {
       return;
     }
     const retry = this.quotaRetry(mission, task, "reviewer");
-    const verify = () => missionAccountLimit(resource, "reviewer", this.now(), retry)
+    let reviewGrant: string | undefined;
+    const verify = () => !this.stageOpen(mission, task) || (reviewGrant && !stageReservationValid(mission, task, "reviewer", reviewGrant))
+      ? "Mission authority changed before review."
+      : missionAccountLimit(resource, "reviewer", this.now(), retry)
       ? "The Reviewer account is waiting on a provider limit."
       : verifyObjectiveStage(mission, task, "reviewer", resource, retry);
     const problem = verify();
@@ -897,6 +933,7 @@ export class MissionScheduler {
       this.store.releaseTaskReservation(task.taskId);
       return;
     }
+    if (policy.kind === "allow") reviewGrant = policy.reservationId;
     if (pending) this.objectiveConfirmations.delete(pending.operationId);
     this.quotaRetries.delete(task.taskId);
     let reviewId = task.qcReviewId;
@@ -948,11 +985,19 @@ export class MissionScheduler {
     }
   }
 
+  private stageOpen(mission: MissionRecord, task: MissionTaskPlan): boolean {
+    const current = this.store.getMission(mission.id);
+    if (current?.status !== "running" || current.planDigest !== mission.planDigest) return false;
+    const binding = autonomyPolicyStore.getBinding(mission.id);
+    if (!binding) return !mission.plan.objective || !autonomyPolicyStore.readEmergency().active;
+    return !!activeMissionPolicy(mission) && !binding.emergencyTaskIds.includes(task.taskId);
+  }
+
   private async tickMissionBody(missionId: string): Promise<void> {
     const mission = this.store.getMission(missionId);
     if (!mission || mission.status !== "running") return;
     const objective = Boolean(mission.plan.objective);
-    if (objective && autonomyPolicyStore.readEmergency().active) return;
+    if ((objective || autonomyPolicyStore.getBinding(missionId)) && autonomyPolicyStore.readEmergency().active) return;
 
     // Verify authorization. The approval names a digest of the plan; the plan that is about to launch must still hash to
     // it. Comparing two stored strings is not enough: an edited resource (another allowed model or account) leaves both
@@ -1024,6 +1069,7 @@ export class MissionScheduler {
 
     // Step 1: Reconcile in-flight tasks
     for (const taskPlan of mission.plan.tasks) {
+      if (this.store.getMission(missionId)?.status !== "running") return;
       if (this.objectiveStarts.has(taskPlan.taskId)) continue;
       const taskRecord = tasks.get(taskPlan.taskId);
       const reservation = this.store.getReservation(taskPlan.taskId);
@@ -1095,7 +1141,7 @@ export class MissionScheduler {
         continue;
       }
 
-      if (taskPlan.phase === "running" || taskPlan.phase === "awaiting_qc" && (taskPlan.reviewerBinding || taskPlan.blockedStage === "reviewer") || reservation?.status === "running") {
+      if (taskPlan.phase === "running" || taskPlan.phase === "awaiting_qc" && !taskPlan.qcReviewId && (taskPlan.reviewerBinding || taskPlan.blockedStage === "reviewer") || reservation?.status === "running") {
         // Check if employee run completed
         const isLive = isTaskRunLive(taskPlan.taskId);
         const column = taskRecord?.column;
@@ -1107,6 +1153,7 @@ export class MissionScheduler {
           noteAutonomousLaunchFinished(mission, taskPlan);
           if (taskPlan.qcRequired) {
             const practical = objective ? { kind: "skip" as const } : await considerPracticalTest(missionId, taskPlan);
+            if (this.store.getMission(missionId)?.status !== "running") return;
             if (practical.kind === "deferred") continue;
             if (practical.kind === "rework") {
               const rework = autonomyReworkDecision(mission, taskPlan);
@@ -1237,13 +1284,20 @@ export class MissionScheduler {
               taskPlan.phaseReason = reviewHold;
               continue;
             }
+            if (this.store.getMission(missionId)?.status !== "running") return;
             const reviewGate = autonomyReviewDecision(mission, taskPlan);
+            const reviewOpen = () => this.stageOpen(mission, taskPlan) && (reviewGate.kind !== "allow"
+              || stageReservationValid(mission, taskPlan, "reviewer", reviewGate.reservationId));
             if (reviewGate.kind === "deny") {
               dropDispatchLease(taskPlan.taskId);
               taskPlan.phase = "blocked";
               taskPlan.blockedStage = "reviewer";
               taskPlan.phaseReason = reviewGate.reason;
-              if (!exact && reservation) this.store.updateReservationStatus(taskPlan.taskId, "failed");
+              if (reviewGate.reasonCode === "launch-budget") {
+                taskPlan.reviewerRecovery = "manual-review";
+                taskPlan.phaseReason += " Open the task and start a manual review.";
+              }
+              if (reservation) this.store.releaseTaskReservation(taskPlan.taskId);
               continue;
             }
             taskPlan.phase = "awaiting_qc";
@@ -1259,11 +1313,15 @@ export class MissionScheduler {
                 reviewerModel: exact?.modelId ?? taskPlan.modelId,
               }, exact ? { implementationRunId: taskPlan.runId, allowColumns: ["review", "blocked"] } : undefined);
               reviewId = prep.review.id;
-              if (exact) {
+              if (!exact && reservation) {
+                this.store.updateReservationStatus(taskPlan.taskId, "qc_running", { qcReviewId: reviewId, runId: null });
+              }
+              if (exact || !reservation) {
+                const resource = exact ?? taskPlan;
                 this.store.createReservation({
                   missionId, taskId: taskPlan.taskId, projectPath: taskPlan.projectPath,
-                  employeeId: "reviewer", accountId: exact.accountId, harnessId: exact.harnessId,
-                  modelId: exact.modelId, status: "qc_running", qcReviewId: reviewId,
+                  employeeId: "reviewer", accountId: resource.accountId, harnessId: resource.harnessId,
+                  modelId: resource.modelId, status: "qc_running", qcReviewId: reviewId,
                 });
                 taskPlan.phase = "qc_running";
                 taskPlan.qcReviewId = reviewId;
@@ -1274,12 +1332,16 @@ export class MissionScheduler {
                 effort: defaultEffortFor(harnesses.get(exact.harnessId)!.kind, exact.modelId, exact.harnessId),
                 allowColumns: ["review", "blocked"],
                 evidenceNote: "Use the recorded implementation and test evidence. Review with read-only tools.",
-                verify: () => missionAccountLimit(exact, "reviewer", this.now(), retry) ? "The Reviewer account is waiting on a provider limit."
+                verify: () => !reviewOpen() ? "Mission authority changed before review."
+                  : missionAccountLimit(exact, "reviewer", this.now(), retry) ? "The Reviewer account is waiting on a provider limit."
                   : verifyMissionStage(mission, taskPlan, "reviewer", exact, retry),
                 onRunRecorded: (runId) => {
                   this.store.updateReservationStatus(taskPlan.taskId, "qc_running", { runId });
                 },
-              } : undefined);
+              } : undefined, undefined, exact ? undefined : {
+                verify: () => reviewOpen() ? null : "Mission authority changed before review.",
+                onRunRecorded: (runId) => this.store.updateReservationStatus(taskPlan.taskId, "qc_running", { runId }),
+              });
               if ("error" in started) throw new Error(started.error);
               recordPreparation({ missionId, taskId: taskPlan.taskId, revision: mission.revision, role: "reviewer", status: "completed" });
               taskPlan.phase = "qc_running";
@@ -1295,8 +1357,8 @@ export class MissionScheduler {
               taskPlan.blockedStage = "reviewer";
               taskPlan.phaseReason = e instanceof Error ? e.message : "QC review preparation failed";
               if (reviewId && taskQualityReviews.get(reviewId)?.status === "pending") cancelPendingQcReview(reviewId);
+              noteAutonomousReviewFinished(mission, taskPlan);
               if (exact) {
-                noteAutonomousReviewFinished(mission, taskPlan);
                 this.store.releaseTaskReservation(taskPlan.taskId);
               } else if (reservation) this.store.updateReservationStatus(taskPlan.taskId, "failed");
             }
@@ -1349,7 +1411,8 @@ export class MissionScheduler {
             this.store.releaseTaskReservation(taskPlan.taskId);
           }
         }
-      } else if (taskPlan.phase === "qc_running" || reservation?.status === "qc_running") {
+      } else if (taskPlan.phase === "qc_running" || reservation?.status === "qc_running" ||
+        taskPlan.phase === "awaiting_qc" && taskPlan.qcReviewId) {
         // Inspect QC review result
         const reviewId = taskPlan.qcReviewId || reservation?.qcReviewId;
         if (reviewId) {
@@ -1381,7 +1444,10 @@ export class MissionScheduler {
                 const blocker = objectivePublicationBlock(taskPlan);
                 taskPlan.objectiveBlockers = blocker ? [blocker, "accept"] : ["accept"];
                 // A project policy that covers it applies the reviewed result and accepts it. The next tick reconciles Done.
-                const completion = await handsoffCompleteMissionTask(taskPlan.taskId);
+                const authorized = objectiveCompletionCheck(mission, taskPlan);
+                const completion = await handsoffCompleteMissionTask(taskPlan.taskId, (action) =>
+                  this.stageOpen(mission, taskPlan) && taskQualityReviews.get(review.id)?.verdict === "PASS" &&
+                  review.implementationRunId === taskPlan.runId && authorized(action));
                 if (completion.kind === "done") taskPlan.phaseReason = undefined;
                 else taskPlan.phaseReason = completion.reason;
               } else {
@@ -1527,7 +1593,8 @@ export class MissionScheduler {
         cancelledTaskIds,
       );
 
-      if (taskPlan.phase === "blocked" && taskPlan.blockedStage === "reviewer" && (taskPlan.reviewerBinding || taskPlan.accountLimit)) continue;
+      // A settled Developer cannot be re-admitted because its Reviewer was refused.
+      if (taskPlan.phase === "blocked" && taskPlan.blockedStage === "reviewer") continue;
       const unavailableInputs = objective && objectiveInputs(mission, taskPlan) === null;
       if (depEval.isBlocked || unavailableInputs) {
         taskPlan.accountLimit = undefined;
@@ -1568,6 +1635,8 @@ export class MissionScheduler {
       readyCandidates.push(taskPlan);
     }
 
+    // Cancellation or a stop during an awaited stage owns the persisted terminal state.
+    if (this.store.getMission(missionId)?.status !== "running") return;
     // Blocked dependencies are visible before any launch await. A caller that
     // returns while the tick is still starting workers can read them.
     this.store.saveMissionPlanState(missionId, mission.plan, mission.state);
@@ -1733,57 +1802,6 @@ export class MissionScheduler {
         if (exactProblem.includes("requires fresh verified headroom")) recordMissionWait(missionId, taskPlan.taskId, "quota");
         continue;
       }
-      const launchGate = objective ? { kind: "legacy" as const } : autonomyLaunchDecision(mission, taskPlan);
-      if (launchGate.kind === "skip") {
-        taskPlan.phaseReason = launchGate.reason;
-        recordMissionWait(missionId, taskPlan.taskId, "specialist-capacity");
-        taskPlan.waitingOn = "slot";
-        continue;
-      }
-      if (launchGate.kind === "deny") {
-        taskPlan.phase = launchGate.reason.includes("already consumed") ? "failed" : "blocked";
-        taskPlan.phaseReason = launchGate.reason;
-        if (launchGate.reason.includes("requires fresh, positive, verified quota")) recordMissionWait(missionId, taskPlan.taskId, "quota");
-        continue;
-      }
-
-      const structural = explainBinding({
-        harnessId: taskPlan.harnessId,
-        accountId: taskPlan.accountId,
-        modelId: taskPlan.modelId,
-        mode: taskPlan.mode, fingerprint: exact?.fingerprint,
-      });
-      if (structural.ok && structural.frozen) {
-        const binding = await authenticateBinding({
-          harnessId: taskPlan.harnessId,
-          accountId: taskPlan.accountId,
-          modelId: taskPlan.modelId,
-          mode: taskPlan.mode, fingerprint: exact?.fingerprint,
-        });
-        if (!binding.ok) {
-          taskPlan.phase = objective ? "blocked" : "failed";
-          if (objective) taskPlan.objectiveBlockers = ["developer-account"];
-          taskPlan.phaseReason = binding.reason;
-          if (launchGate.kind === "allow") noteAutonomousLaunchFailed(launchGate.reservationId);
-          continue;
-        }
-      }
-      if (!structural.ok) {
-        taskPlan.phase = "failed";
-        taskPlan.phaseReason = structural.reason;
-        if (launchGate.kind === "allow") noteAutonomousLaunchFailed(launchGate.reservationId);
-        continue;
-      }
-      if (this.store.getMission(missionId)?.status !== "running" || !checkProjectLaunchAdmission(taskPlan.projectPath).allowed ||
-        objective && autonomyPolicyStore.readEmergency().active) {
-        if (launchGate.kind === "allow") noteAutonomousLaunchFailed(launchGate.reservationId);
-        continue;
-      }
-      if (this.holdForQuota(mission, taskPlan, "developer", exact ?? taskPlan)) {
-        if (launchGate.kind === "allow") noteAutonomousLaunchFailed(launchGate.reservationId);
-        continue;
-      }
-
       // Find employee ID for worker assignment
       const employeeId =
         taskPlan.assignedEmployeeId ||
@@ -1804,9 +1822,8 @@ export class MissionScheduler {
         continue;
       }
 
-      // Atomic reservation
-      // The check above is a fast path and may be stale after any await (another mission's tick, an authentication).
-      // The reservation itself re-checks both limits atomically with the insert; a refusal is a slot wait, not a launch.
+      // A lost orchestration slot must never leave a policy debit that a later tick mistakes for a replay.
+      // Commit the starting slot first so restart can still detect an interrupted admission.
       const reserved = this.store.tryCreateReservation({
         missionId,
         taskId: taskPlan.taskId,
@@ -1824,6 +1841,62 @@ export class MissionScheduler {
         continue;
       }
       const res = reserved.reservation;
+      const launchGate = objective ? { kind: "legacy" as const } : autonomyLaunchDecision(mission, taskPlan);
+      if (launchGate.kind === "skip") {
+        this.store.releaseTaskReservation(taskPlan.taskId);
+        taskPlan.phaseReason = launchGate.reason;
+        recordMissionWait(missionId, taskPlan.taskId, "specialist-capacity");
+        taskPlan.waitingOn = "slot";
+        continue;
+      }
+      if (launchGate.kind === "deny") {
+        this.store.releaseTaskReservation(taskPlan.taskId);
+        taskPlan.phase = launchGate.reason.includes("already consumed") ? "failed" : "blocked";
+        taskPlan.phaseReason = launchGate.reason;
+        if (launchGate.reason.includes("requires fresh, positive, verified quota")) recordMissionWait(missionId, taskPlan.taskId, "quota");
+        continue;
+      }
+
+      const releaseBeforeLaunch = () => {
+        this.store.releaseTaskReservation(taskPlan.taskId);
+        if (launchGate.kind === "allow") noteAutonomousLaunchFailed(launchGate.reservationId);
+      };
+      const structural = explainBinding({
+        harnessId: taskPlan.harnessId,
+        accountId: taskPlan.accountId,
+        modelId: taskPlan.modelId,
+        mode: taskPlan.mode, fingerprint: exact?.fingerprint,
+      });
+      if (structural.ok && structural.frozen) {
+        const binding = await authenticateBinding({
+          harnessId: taskPlan.harnessId,
+          accountId: taskPlan.accountId,
+          modelId: taskPlan.modelId,
+          mode: taskPlan.mode, fingerprint: exact?.fingerprint,
+        });
+        if (!binding.ok) {
+          taskPlan.phase = objective ? "blocked" : "failed";
+          if (objective) taskPlan.objectiveBlockers = ["developer-account"];
+          taskPlan.phaseReason = binding.reason;
+          releaseBeforeLaunch();
+          continue;
+        }
+      }
+      if (!structural.ok) {
+        taskPlan.phase = "failed";
+        taskPlan.phaseReason = structural.reason;
+        releaseBeforeLaunch();
+        continue;
+      }
+      if (this.store.getMission(missionId)?.status !== "running" || !checkProjectLaunchAdmission(taskPlan.projectPath).allowed ||
+        objective && autonomyPolicyStore.readEmergency().active) {
+        releaseBeforeLaunch();
+        continue;
+      }
+      if (this.holdForQuota(mission, taskPlan, "developer", exact ?? taskPlan)) {
+        releaseBeforeLaunch();
+        continue;
+      }
 
       taskPlan.phase = "starting";
       taskPlan.startedAt = Date.now();
@@ -1898,11 +1971,16 @@ export class MissionScheduler {
         continue;
       }
 
-      const runDeps: EmployeeRunDeps = exact ? {
+      const runDeps: EmployeeRunDeps = exact || launchGate.kind === "allow" ? {
         ...this.runDeps,
         missionStage: {
-          mode: exact.mode,
+          mode: exact?.mode ?? taskPlan.mode,
           verify: () => {
+            if (!this.stageOpen(mission, taskPlan) ||
+              launchGate.kind === "allow" && !stageReservationValid(mission, taskPlan, "developer", launchGate.reservationId)) {
+              return "Mission authority changed before launch.";
+            }
+            if (!exact) return null;
             const avail = taskAvailabilityFor(tasks.get(taskPlan.taskId), this.now());
             if (!avail.available) return `Task is scheduled to be available from ${avail.availableFromUtc}. Waiting for scheduled time.`;
             return missionAccountLimit(exact, "developer", this.now(), retry) ? "The Developer account is waiting on a provider limit."
@@ -2082,6 +2160,14 @@ export class MissionScheduler {
 
   // Crash / restart recovery
   async recoverOrchestrationMissions(): Promise<void> {
+    // Earlier releases could close a mission while leaving a consumed policy claim.
+    // Reconcile those records without rearming the task or recreating its launch.
+    for (const mission of this.store.listMissions({ status: "cancelled" })) {
+      const stranded = mission.plan.tasks.some(task => ["starting", "running", "qc_running", "awaiting_qc"].includes(task.phase));
+      if (stranded || this.store.listActiveReservations(mission.id).length) await this.cancelMission(mission.id);
+    }
+    settleMissionStops(this.store);
+    settlePausedSlots(this.store);
     const runningMissions = this.store.listMissions({ status: "running" });
 
     if (runningMissions.some(mission => mission.plan.objective)) this.wakeObjectiveMissions();

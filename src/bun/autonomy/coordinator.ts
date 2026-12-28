@@ -7,8 +7,9 @@ import { randomUUID } from "node:crypto";
 import { AssignmentCore } from "../assignment-core.ts";
 import { EmployeeCore } from "../employee-core.ts";
 import { db, tasks } from "../db.ts";
-import { createTask, isTaskRunLive, cancelRun } from "../orchestrator.ts";
+import { prepareTaskCreation, isTaskRunLive, cancelRun } from "../orchestrator.ts";
 import { missionScheduler } from "../orchestration/mission-scheduler.ts";
+import { requestMissionStop, settleMissionStops } from "../orchestration/mission-stop.ts";
 import { missionStore } from "../orchestration/mission-store.ts";
 import { routerV2Service } from "../router-v2/router-v2-service.ts";
 import { isBlockedProvider, missionSummaryFromFacts, type AutonomyPolicyBody } from "../../shared/autonomy-policy.ts";
@@ -16,7 +17,8 @@ import { explainBinding } from "../multiaccount/binding.ts";
 import { autonomyEnvelopeOverride } from "../orchestration/mission-resource.ts";
 import { DEFAULT_PRESET_WEIGHTS } from "../../shared/router-v2/types.ts";
 import type { DependencyCondition, MissionTaskPriority } from "../../shared/orchestration/types.ts";
-import { autonomyPolicyStore } from "./policy-store.ts";
+import { validatePlanDependencies } from "../../shared/orchestration/dependency-engine.ts";
+import { autonomyPolicyStore, policyTransaction } from "./policy-store.ts";
 import {
   AutonomyPolicyError,
   authorizeAutonomyAction,
@@ -45,7 +47,8 @@ export interface PrepareAutonomousMissionInput {
 const MAX_PLAN_NOTES = 3;
 
 function policyOrThrow(policyId: string) {
-  const policy = autonomyPolicyStore.latestPolicy(policyId);
+  const open = autonomyPolicyStore.openForPolicy(policyId)[0];
+  const policy = open ? autonomyPolicyStore.policyRevision(policyId, open.revision) : autonomyPolicyStore.latestPolicy(policyId);
   if (!policy) throw new AutonomyPolicyError("Policy not found.", 404);
   const activation = autonomyPolicyStore.activationForPolicy(policy.id, policy.revision);
   if (!activation || activation.status !== "active") throw new AutonomyPolicyError("Full and autonomous execution require an active Owner policy.", 409);
@@ -61,7 +64,7 @@ function assertInside(body: AutonomyPolicyBody, projectPath: string): void {
   }
 }
 
-async function selectResource(body: AutonomyPolicyBody, projectPath: string, taskId: string, role: string) {
+function selectResource(body: AutonomyPolicyBody, projectPath: string, taskId: string, role: string) {
   const preset = body.routerPreset;
   const envelope = autonomyEnvelopeOverride(body);
   const evaluation = routerV2Service.evaluateTaskSync(
@@ -114,26 +117,74 @@ async function selectResource(body: AutonomyPolicyBody, projectPath: string, tas
   return selected;
 }
 
+export class MissingMissionDependencyError extends AutonomyPolicyError {
+  constructor(readonly dependency: string) {
+    super(`Dependency “${dependency}” is not in this mission.`);
+  }
+}
+
+function proposalGraph(input: PrepareAutonomousMissionInput, body: AutonomyPolicyBody) {
+  if (!input.title?.trim() || !input.goal?.trim()) throw new AutonomyPolicyError("Mission title and goal are required.");
+  if (!Array.isArray(input.proposals) || !input.proposals.length) throw new AutonomyPolicyError("A mission needs at least one proposed task.");
+  const names = new Map<string, { taskId: string; projectPath: string }>();
+  const ids = new Set<string>();
+  const nodes = input.proposals.map(proposal => {
+    const title = proposal.title?.trim();
+    if (!title || names.has(title)) throw new AutonomyPolicyError("Each proposed task needs a distinct, nonempty title.");
+    assertInside(body, proposal.projectPath);
+    const role = (proposal.specialistRole ?? "developer").trim().toLowerCase();
+    if (!body.specialistRoles.includes(role)) throw new AutonomyPolicyError(`Role ${role} is not allowed by the Owner policy.`, 409);
+    const taskId = proposal.taskId ?? randomUUID();
+    if (!taskId.trim() || ids.has(taskId)) throw new AutonomyPolicyError("A task may appear only once in a mission.");
+    ids.add(taskId);
+    if (proposal.taskId) requireTaskInProject(taskId, proposal.projectPath);
+    names.set(title, { taskId, projectPath: proposal.projectPath });
+    return { ...proposal, title, taskId, role, create: !proposal.taskId };
+  });
+  const graph = nodes.map(node => ({
+    ...node,
+    dependencies: (node.dependsOnTitles ?? []).map(dependency => {
+      const target = names.get(dependency.title.trim());
+      if (!target) throw new MissingMissionDependencyError(dependency.title.trim());
+      const condition = dependency.condition ?? "qc_pass";
+      if (!["done", "qc_pass", "awaiting_owner"].includes(condition)) throw new AutonomyPolicyError("Unknown dependency condition.");
+      return { ...target, condition };
+    }),
+  }));
+  const validation = validatePlanDependencies(graph);
+  if (!validation.valid) throw new AutonomyPolicyError(validation.errors.join(" "));
+  return graph;
+}
+
+function requireTaskInProject(id: string, path: string) {
+  const existing = tasks.get(id);
+  if (!existing) throw new AutonomyPolicyError(`Task ${id} was not found.`, 404);
+  if (existing.workdir !== path && existing.ownerProjectPath !== path) {
+    throw new AutonomyPolicyError(`Task ${id} is not in an authorized project.`, 409);
+  }
+}
+
 export async function prepareAutonomousMission(input: PrepareAutonomousMissionInput) {
   const { policy, activation, body } = policyOrThrow(input.policyId);
   if (body.mode === "supervised") {
     throw new AutonomyPolicyError("Supervised mode keeps per-step Owner approval. It does not auto-dispatch a mission.", 409);
   }
-  if (!input.proposals.length) throw new AutonomyPolicyError("A mission needs at least one proposed task.", 400);
-  for (const proposal of input.proposals) assertInside(body, proposal.projectPath);
-  const planCheck = authorizeAutonomyAction({
-    target: {
-      action: "plan_task",
-      projectPath: input.proposals[0]!.projectPath,
-      role: "head",
-      provider: body.providers[0],
-      model: body.models[0],
-    },
-  });
-  if (!planCheck.decision.allow) throw new AutonomyPolicyError(planCheck.decision.reason, 409);
+  const graph = proposalGraph(input, body);
+  const paths = [...new Set(graph.map(task => task.projectPath))];
+  const checkPlan = () => {
+    for (const projectPath of paths) {
+      const result = authorizeAutonomyAction({
+        requiredActivationId: activation.id,
+        target: { action: "plan_task", projectPath, role: "head", provider: body.providers[0], model: body.models[0] },
+      });
+      if (!result.decision.allow) throw new AutonomyPolicyError(result.decision.reason, 409);
+    }
+  };
+  checkPlan();
 
   let brainCitations: string[] = [];
   const brain = authorizeAutonomyAction({
+    requiredActivationId: activation.id,
     target: {
       action: "retrieve_brain",
       projectPath: input.proposals[0]!.projectPath,
@@ -160,152 +211,89 @@ export async function prepareAutonomousMission(input: PrepareAutonomousMissionIn
     }
   }
 
-  const assignments = new AssignmentCore(db);
-  const created: Array<MissionProposal & { taskId: string; harnessId: string; modelId: string; accountId?: string }> = [];
-  for (const proposal of input.proposals) {
-    const role = (proposal.specialistRole ?? "developer").toLowerCase();
-    if (!body.specialistRoles.includes(role)) {
-      throw new AutonomyPolicyError(`Role ${role} is not allowed by the Owner policy.`, 409);
-    }
-    const selected = await selectResource(body, proposal.projectPath, proposal.taskId ?? randomUUID(), role);
-    let taskId = proposal.taskId;
-    if (!taskId) {
-      const create = authorizeAutonomyAction({
-        targetKey: `create_task:${proposal.projectPath}:${proposal.title}`,
-        target: {
-          action: "create_task",
-          projectPath: proposal.projectPath,
-          clusterId: proposal.clusterId,
-          role,
-          provider: selected.kind || selected.harnessId,
-          model: selected.modelId,
-          accountId: selected.accountId,
-        },
-      });
-      if (!create.decision.allow) throw new AutonomyPolicyError(create.decision.reason, 409);
-      const made = await createTask({
-        title: proposal.title,
-        prompt: proposal.prompt ?? proposal.title,
-        workdir: proposal.projectPath,
-        isolation: "none",
-        column: "ready",
-        agent: selected.harnessId,
-        model: selected.modelId,
-        mode: "auto",
-      });
-      if ("error" in made) throw new AutonomyPolicyError(made.error, 409);
-      taskId = made.task.id;
-    } else {
-      const existing = tasks.get(taskId);
-      if (!existing) throw new AutonomyPolicyError(`Task ${taskId} was not found.`, 404);
-      if (existing.workdir !== proposal.projectPath && existing.ownerProjectPath !== proposal.projectPath) {
-        throw new AutonomyPolicyError(`Task ${taskId} is not in an authorized project.`, 409);
-      }
-    }
-    let worker = db.query<{ id: string }, [string]>(
-      `SELECT id FROM ai_employees WHERE kind = 'worker' AND status = 'active' AND project_path = ? LIMIT 1`,
-    ).get(proposal.projectPath);
-    if (!worker) {
-      const createdWorker = new EmployeeCore(db).createWorker({
-        name: `Specialist ${proposal.projectPath.split("/").pop()}`,
-        jobTitle: role === "reviewer" ? "Reviewer" : "Developer",
-        projectPath: proposal.projectPath,
-      });
-      worker = { id: createdWorker.id };
-    }
-    if (worker) {
-      const assign = authorizeAutonomyAction({
-        targetKey: `assign_specialist:${taskId}`,
-        target: {
-          action: "assign_specialist",
-          projectPath: proposal.projectPath,
-          taskId,
-          role,
-          provider: selected.kind || selected.harnessId,
-          model: selected.modelId,
-          accountId: selected.accountId,
-        },
-      });
-      if (!assign.decision.allow) throw new AutonomyPolicyError(assign.decision.reason, 409);
-      try {
-        assignments.assign(taskId, worker.id);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Assignment failed.";
-        if (!message.includes("already has a worker")) throw new AutonomyPolicyError(message, 409);
-      }
-    }
-    created.push({
-      ...proposal,
-      taskId,
-      specialistRole: role,
-      harnessId: selected.harnessId,
-      modelId: selected.modelId,
-      accountId: selected.accountId ?? undefined,
-    });
-  }
+  // Finish all asynchronous validation before the first task, employee or assignment write.
+  const staged = await Promise.all(graph.map(async proposal => {
+    const selected = selectResource(body, proposal.projectPath, proposal.taskId, proposal.role);
+    const prepared = proposal.create ? await prepareTaskCreation({
+      title: proposal.title, prompt: proposal.prompt ?? proposal.title, workdir: proposal.projectPath,
+      isolation: "none", column: "ready", agent: selected.harnessId, model: selected.modelId, mode: "auto",
+    }, { reservedTask: { id: proposal.taskId, beforeInsert() {} } }) : null;
+    if (prepared && "error" in prepared) throw new AutonomyPolicyError(prepared.error, 409);
+    return { ...proposal, selected, prepared };
+  }));
 
-  const titleToId = new Map(created.map((task) => [task.title, task.taskId]));
-  const mission = await missionScheduler.prepareMission({
-    title: input.title,
-    goal: input.goal,
-    clusterIds: [],
-    projectPaths: [...new Set(created.map((task) => task.projectPath))],
-    concurrencyLimits: {
-      globalMax: Math.min(body.maxConcurrentWorkers, 8),
-      perProjectMax: Math.min(body.maxConcurrentWorkers, 2),
-      perAccountMax: Math.min(body.maxConcurrentWorkers, 3),
-    },
-    spendingLimitUsd: body.spending.limitUsd ?? undefined,
-    policyOverride: {
-      qcRequired: body.qc.required,
-      autoResumeOnQcPass: false,
-      maxRetriesPerTask: body.maxReworkAttempts,
-    },
-    tasks: created.map((task) => ({
-      taskId: task.taskId,
-      taskTitle: task.title,
-      projectPath: task.projectPath,
-      clusterId: task.clusterId,
-      specialistRole: task.specialistRole,
-      priority: task.priority ?? "normal",
-      harnessId: task.harnessId,
-      modelId: task.modelId,
-      accountId: task.accountId,
-      mode: "auto",
-      qcRequired: body.qc.required,
-      dependencies: (task.dependsOnTitles ?? []).map((dep) => {
-        const dependencyId = titleToId.get(dep.title);
-        if (!dependencyId) throw new AutonomyPolicyError(`Dependency “${dep.title}” is not in this mission.`, 400);
-        const dependency = created.find((item) => item.taskId === dependencyId)!;
-        return {
-          taskId: dependencyId,
-          projectPath: dependency.projectPath,
-          condition: dep.condition ?? "qc_pass",
-        };
-      }),
-    })),
+  const started = policyTransaction(() => {
+    checkPlan();
+    const assignments = new AssignmentCore(db);
+    for (const proposal of staged) {
+      const { taskId, selected, prepared, role } = proposal;
+      const target = { projectPath: proposal.projectPath, clusterId: proposal.clusterId, taskId, role,
+        provider: selected.kind || selected.harnessId, model: selected.modelId, accountId: selected.accountId };
+      for (const action of ["select_model", "create_task", "assign_specialist"] as const) {
+        if (action === "create_task" && !prepared) continue;
+        const result = authorizeAutonomyAction({
+          requiredActivationId: activation.id, target: { ...target, action }, targetKey: `${action}:${taskId}`,
+        });
+        if (!result.decision.allow) throw new AutonomyPolicyError(result.decision.reason, 409);
+      }
+      if (prepared) prepared.commit();
+      else requireTaskInProject(taskId, proposal.projectPath);
+      let worker = db.query<{ id: string }, [string]>(
+        `SELECT id FROM ai_employees WHERE kind = 'worker' AND status = 'active' AND project_path = ? LIMIT 1`,
+      ).get(proposal.projectPath);
+      if (!worker) {
+        const createdWorker = new EmployeeCore(db).createWorker({
+          name: `Specialist ${proposal.projectPath.split("/").pop()}`,
+          jobTitle: role === "reviewer" ? "Reviewer" : "Developer",
+          projectPath: proposal.projectPath,
+        });
+        worker = { id: createdWorker.id };
+      }
+      if (worker) {
+        try {
+          assignments.assign(taskId, worker.id);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Assignment failed.";
+          if (!message.includes("already has a worker")) throw new AutonomyPolicyError(message, 409);
+        }
+      }
+    }
+
+    const mission = missionScheduler.admitAutonomousMission({
+      title: input.title,
+      goal: input.goal,
+      clusterIds: [],
+      projectPaths: paths,
+      concurrencyLimits: {
+        globalMax: Math.min(body.maxConcurrentWorkers, 8),
+        perProjectMax: Math.min(body.maxConcurrentWorkers, 2),
+        perAccountMax: Math.min(body.maxConcurrentWorkers, 3),
+      },
+      spendingLimitUsd: body.spending.limitUsd ?? undefined,
+      policyOverride: {
+        qcRequired: body.qc.required,
+        autoResumeOnQcPass: false,
+        maxRetriesPerTask: body.maxReworkAttempts,
+      },
+      tasks: staged.map(task => ({
+        taskId: task.taskId, taskTitle: task.title, projectPath: task.projectPath, clusterId: task.clusterId,
+        specialistRole: task.role, priority: task.priority ?? "normal", harnessId: task.selected.harnessId,
+        modelId: task.selected.modelId, accountId: task.selected.accountId ?? undefined, mode: "auto",
+        qcRequired: body.qc.required, dependencies: task.dependencies,
+      })),
+    });
+    for (const projectPath of mission.projects) assertInside(body, projectPath);
+    autonomyPolicyStore.upsertBinding({
+      missionId: mission.id, policyId: policy.id, revision: policy.revision, activationId: activation.id,
+      digest: policy.digest, mode: body.mode, outcome: "active", summary: null, emergencyTaskIds: [],
+    });
+    autonomyPolicyStore.journal("mission_prepared", {
+      missionId: mission.id, policyId: policy.id, revision: policy.revision, brainCitations,
+      planNotes: Math.min(MAX_PLAN_NOTES, brainCitations.length + 1),
+    });
+    return mission;
   });
-  for (const projectPath of mission.projects) assertInside(body, projectPath);
-  const authorized = await missionScheduler.authorizeMission(mission.id, mission.planDigest);
-  autonomyPolicyStore.upsertBinding({
-    missionId: authorized.id,
-    policyId: policy.id,
-    revision: policy.revision,
-    activationId: activation.id,
-    digest: policy.digest,
-    mode: body.mode,
-    outcome: "active",
-    summary: null,
-    emergencyTaskIds: [],
-  });
-  const started = await missionScheduler.startMission(authorized.id);
-  autonomyPolicyStore.journal("mission_prepared", {
-    missionId: started.id,
-    policyId: policy.id,
-    revision: policy.revision,
-    brainCitations,
-    planNotes: Math.min(MAX_PLAN_NOTES, brainCitations.length + 1),
-  });
+  void missionScheduler.tickMission(started.id);
   return { mission: missionStore.getMission(started.id) ?? started, brainCitations, policyId: policy.id, revision: policy.revision };
 }
 
@@ -321,7 +309,7 @@ export async function finalizeAutonomyTick(): Promise<void> {
       autonomyPolicyStore.upsertBinding({ ...binding, outcome: "expired" });
       continue;
     }
-    if (activation && activation.status === "revoked" && mission.status === "running") {
+    if (activation && activation.status === "revoked" && (mission.status === "running" || mission.status === "paused")) {
       await missionScheduler.cancelMission(mission.id, "Policy revoked");
       autonomyPolicyStore.upsertBinding({ ...binding, outcome: "cancelled" });
       continue;
@@ -331,11 +319,10 @@ export async function finalizeAutonomyTick(): Promise<void> {
     }
     if (mission.status === "completed" || mission.status === "failed" || mission.status === "cancelled") {
       const summary = buildSummary(mission.id, binding.policyId, binding.revision);
-      autonomyPolicyStore.upsertBinding({
-        ...binding,
-        outcome: mission.status === "completed" ? "completed" : mission.status === "cancelled" ? "cancelled" : "blocked",
-        summary,
-      });
+      const outcome = mission.status === "completed" ? "completed" : mission.status === "cancelled" ? "cancelled" : "blocked";
+      if (binding.outcome !== outcome || binding.summary !== summary) {
+        autonomyPolicyStore.upsertBinding({ ...binding, outcome, summary });
+      }
     }
   }
 }
@@ -363,42 +350,27 @@ function buildSummary(missionId: string, policyId: string, revision: number): st
 }
 
 export async function emergencyStopAutonomy(reason: string): Promise<{ outstanding: string[] }> {
-  autonomyPolicyStore.writeEmergency(true, reason, []);
-  autonomyPolicyStore.cancelUnclaimed();
+  // Record every exact run before the first await. A completed Developer and
+  // its live Reviewer share a task id but must never share a stop target.
+  const outstanding = db.transaction(() => {
+    autonomyPolicyStore.writeEmergency(true, reason, []);
+    const ids = new Set<string>();
+    for (const mission of missionStore.listMissions()) {
+      if (!["running", "paused"].includes(mission.status)) continue;
+      if (!mission.plan.objective && !autonomyPolicyStore.getBinding(mission.id)) continue;
+      if (mission.status === "running") void missionScheduler.pauseMission(mission.id, reason);
+      for (const id of requestMissionStop(missionStore, mission.id, reason, true)) ids.add(id);
+    }
+    autonomyPolicyStore.cancelUnclaimed();
+    autonomyPolicyStore.writeEmergency(true, reason, [...ids]);
+    return [...ids];
+  }).immediate();
+  await Promise.allSettled(outstanding.map(id => cancelRun(id)));
+  settleMissionStops(missionStore);
   try {
     const { cancelPendingPermissionRequests } = await import("../project-permissions.ts");
     cancelPendingPermissionRequests("Emergency stop withdrew this request.");
   } catch { /* nothing pending can start while the stop flag is set */ }
-  const outstanding: string[] = [];
-  for (const mission of missionStore.listMissions({ status: "running" })) {
-    if (!mission.plan.objective) continue;
-    await missionScheduler.pauseMission(mission.id, reason);
-    for (const reservation of missionStore.listActiveReservations(mission.id)) {
-      if (!reservation.runId || !isTaskRunLive(reservation.taskId)) continue;
-      await cancelRun(reservation.runId);
-      if (isTaskRunLive(reservation.taskId)) outstanding.push(reservation.runId);
-    }
-  }
-  const held = new Map<string, string[]>();
-  for (const binding of autonomyPolicyStore.listBindings()) {
-    const mission = missionStore.getMission(binding.missionId);
-    if (!mission) continue;
-    const stopped: string[] = [...binding.emergencyTaskIds];
-    for (const task of mission.plan.tasks) {
-      if (task.phase === "running" || task.phase === "starting" || task.phase === "qc_running") {
-        stopped.push(task.taskId);
-        if (task.runId && !mission.plan.objective) {
-          await cancelRun(task.runId);
-          if (isTaskRunLive(task.taskId)) outstanding.push(task.runId);
-        }
-      }
-    }
-    held.set(binding.missionId, [...new Set(stopped)]);
-    if (mission.status === "running") {
-      try { await missionScheduler.pauseMission(mission.id, reason); } catch { /* already paused */ }
-    }
-    autonomyPolicyStore.upsertBinding({ ...binding, outcome: "paused", emergencyTaskIds: held.get(binding.missionId) ?? [] });
-  }
   try {
     // Hands-off runs: marked stopped first, then their live processes are asked to stop. Nothing resumes on its own.
     const { stopHandsoffForEmergency } = await import("../handsoff/driver.ts");
@@ -408,7 +380,8 @@ export async function emergencyStopAutonomy(reason: string): Promise<{ outstandi
     const { haltRecurringSubmissionsForEmergency } = await import("../recurring/scheduler.ts");
     haltRecurringSubmissionsForEmergency(reason);
   } catch { /* the flag above already refuses every new automatic submission */ }
-  autonomyPolicyStore.writeEmergency(true, reason, outstanding);
+  if (autonomyPolicyStore.readEmergency().active) autonomyPolicyStore.writeEmergency(true, reason, outstanding);
+  const pending = autonomyPolicyStore.readEmergency().outstanding;
   autonomyPolicyStore.journal("emergency_stop", { reason, outstanding });
   try {
     const { ActivityJournalCore } = await import("../activity-journal-core.ts");
@@ -425,7 +398,7 @@ export async function emergencyStopAutonomy(reason: string): Promise<{ outstandi
   } catch {
     // The recovery journal above is the durable record if the activity schema rejects a row.
   }
-  return { outstanding };
+  return { outstanding: pending };
 }
 
 /**
@@ -456,6 +429,7 @@ export async function recoverAutonomy(): Promise<void> {
     const { recoverProjectPermissionRequests } = await import("../project-permissions.ts");
     recoverProjectPermissionRequests();
   } catch { /* the request table is the durable record; the next read still shows it */ }
+  settleMissionStops(missionStore);
   expireDuePolicies();
   autonomyPolicyStore.journal("restart", {
     emergency: autonomyPolicyStore.readEmergency().active,

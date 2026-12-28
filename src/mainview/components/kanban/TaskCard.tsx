@@ -1,19 +1,18 @@
 import { managerStageTone, managerTaskView } from "@/lib/manager-task";
 import { staticLabel } from "@/i18n/presentation";
-import { englishPluralSuffix, t as tr } from "@/i18n/core";
+import { englishPluralSuffix, formatDate, t as tr } from "@/i18n/core";
 
 import { I18nText, useLocale as useUILocale } from "@/i18n/react";
+import { AwaitingGlow } from "@/components/ui/awaiting-glow";
 import { UsageTaskDialog } from "@/components/usage/UsageTaskDialog";
 import { memo, useState } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Archive, ArchiveRestore, Bot, FolderOpen, GitBranch, GitCompare, GripVertical, ListTodo, Paperclip, PauseCircle, Square, Terminal, Trash2 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Archive, ArchiveRestore, ArrowUpRight, Bot, Calendar, FolderOpen, GitBranch, GitCompare, GripVertical, ListTodo, MessageCircle, Paperclip, PauseCircle, Square, Terminal, Trash2 } from "lucide-react";
+import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { abbreviateHome, cn } from "@/lib/utils";
-import { AWAITING_RING_CLASS } from "@/lib/awaiting";
-import { AwaitingGlow } from "@/components/ui/awaiting-glow";
 import { taskTypeIcon } from "@/lib/task-type-icon";
 import { driftOf, driftTitle } from "@/lib/branch-drift";
 import { useCountdown, fxPausedBadgeText, fxPausedBadgeTitle } from "@/lib/fx-auto-resume";
@@ -120,10 +119,10 @@ function TaskCardImpl({ task, homeDir, assignee, onStart, onAdmitInbox, onCancel
       data-column={task.column}
       style={style}
       className={cn(
-        "group/card relative select-none border-border/70 border-l-[3px] shadow-sm hover:border-border hover:shadow-md transition-[border-color,box-shadow] duration-fast",
-        type.borderClass,
+        "kanban-card group/card relative select-none overflow-hidden border-transparent bg-card",
+        isOpen && "ring-2 ring-brand/30",
         isDragging && "opacity-70 shadow-lg ring-1 ring-primary/40",
-        awaiting && AWAITING_RING_CLASS,
+        awaiting && "shadow-[inset_3px_0_0_hsl(var(--warning))]",
         archived && "cursor-default opacity-60",
       )}
       // `onClick` (open) stays untouched by the addition below — a
@@ -182,8 +181,8 @@ function TaskCardImpl({ task, homeDir, assignee, onStart, onAdmitInbox, onCancel
           aria-label={tr("tasks.new_messages")}
         />
       )}
-      <CardHeader className="pb-1.5 space-y-1.5">
-        <CardTitle className="flex items-start gap-1.5 text-sm break-words">
+      <div className="flex flex-col gap-3 p-4">
+        <div className="flex min-w-0 items-center gap-1.5" data-testid="task-card-status-row">
           {!archived && (
             <button
               type="button"
@@ -192,11 +191,10 @@ function TaskCardImpl({ task, homeDir, assignee, onStart, onAdmitInbox, onCancel
               aria-label={tr("kanban.order.handle")}
               aria-keyshortcuts="ArrowUp ArrowDown Home End"
               title={tr("kanban.order.handle_hint")}
-              className="-ml-1 mt-px flex h-5 w-4 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground/60 hover:text-foreground focus-visible:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring active:cursor-grabbing"
+              className="absolute left-1 top-1 z-10 flex size-4 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 opacity-0 hover:text-foreground focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring group-hover/card:opacity-100 active:cursor-grabbing"
               onClick={(event) => event.stopPropagation()}
               {...attributes}
               {...listeners}
-              // dnd-kit's own keyboard sensor is not used: arrow keys on the focused handle reorder inside the group.
               aria-roledescription={undefined}
               aria-describedby={`task-title-${task.id}`}
               role="button"
@@ -210,49 +208,104 @@ function TaskCardImpl({ task, homeDir, assignee, onStart, onAdmitInbox, onCancel
                 onKeyboardReorder(task, move);
               }}
             >
-              <GripVertical className="size-3.5" aria-hidden="true" />
+              <GripVertical className="size-3" aria-hidden="true" />
             </button>
           )}
-          <TypeIcon
-            className={cn("mt-0.5 size-3.5 shrink-0", type.iconClass)}
-            aria-label={staticLabel(type.label)}
-          />
-          <button type="button" id={`task-title-${task.id}`} aria-label={task.title} title={task.title} onClick={(event) => event.currentTarget.focus({ preventScroll: true })} className="min-w-0 flex-1 rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-            {task.title}
-          </button>
-        </CardTitle>
-        {/* Status as words, not just a colour: the column name, or "Waiting for you". */}
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="task-card-status-row">
-          <Badge variant={managerStageTone[manager.stage]}
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 text-xs font-medium leading-4 text-brand">
+            <TypeIcon className={cn("size-3.5 shrink-0", type.iconClass)} aria-label={staticLabel(type.label)} />
+            {staticLabel(type.label)}
+          </span>
+          <Badge
+            variant={managerStageTone[manager.stage]}
+            className="rounded-full px-2 py-0.5 text-xs leading-4"
             data-testid="task-card-status"
             data-column={task.column}
+            title={tr(blockedForReply ? "manager.stage.reply" : `manager.stage.${manager.stage}`)}
           >
-            {tr(blockedForReply ? "manager.stage.reply" : `manager.stage.${manager.stage}`)}
+            {tr(blockedForReply ? "manager.stage.short.reply" : `manager.stage.short.${manager.stage}`)}
           </Badge>
-          <UrgencyBadge urgency={urgency} />
+          {urgency !== 3 && <UrgencyBadge urgency={urgency} />}
           <HandsoffChip task={task} />
-
+          <span className="ml-auto shrink-0 font-mono text-xs tracking-wide text-muted-foreground" title={task.id}>
+            {task.id.replace(/-/g, "").slice(0, 4).toUpperCase()}
+          </span>
         </div>
+        <button type="button" id={`task-title-${task.id}`} aria-label={task.title} title={task.title} onClick={(event) => event.currentTarget.focus({ preventScroll: true })} className="line-clamp-2 rounded-sm text-left text-[15px] font-semibold leading-5 tracking-tight text-foreground [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          {task.title}
+        </button>
+        {task.todoProgress && task.todoProgress.total > 0 && (
+          <div className="flex items-center gap-2" data-testid="task-card-progress">
+            <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-foreground/10" aria-hidden>
+              <div
+                className="h-full rounded-full bg-success-solid"
+                style={{ width: `${Math.round((100 * task.todoProgress.completed) / task.todoProgress.total)}%` }}
+              />
+            </div>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+              {task.todoProgress.completed}/{task.todoProgress.total}
+            </span>
+          </div>
+        )}
         <RecurringCardBadge recurring={task.recurring} />
         <ScheduledAvailabilityBadge
           availableFromUtc={task.availableFromUtc}
           isWaitingForTime={isWaitingForScheduledTime}
         />
-        {assignee && <p className="break-words text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="task-card-assignee">{assignee}</p>}
-      </CardHeader>
-      <CardContent className="space-y-2">
-        <div className="flex flex-wrap gap-1" onClick={(e) => e.stopPropagation()}>
-          <Button size="sm" variant={manager.needsDecision ? "default" : "secondary"} data-testid="task-card-primary" onClick={(event) => {
-            event.currentTarget.focus({ preventScroll: true });
-            if (manager.action === "answer") onOpenAttention(task); else onOpen(task);
-          }}>
-            {tr(blockedForReply ? "manager.action.reply" : manager.needsDecision ? "manager.card.review" : "common.open")}
-          </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {task.updatedAt > 0 && (
+            <span data-testid="task-card-date" className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+              <Calendar className="size-3.5 shrink-0" aria-hidden />
+              {formatDate(task.updatedAt, { month: "short", day: "numeric" })}
+            </span>
+          )}
+          {task.pendingInteractionCount > 0 && (
+            <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+              <MessageCircle className="size-3.5 shrink-0" aria-hidden />
+              {task.pendingInteractionCount}
+            </span>
+          )}
+          <span className="ml-auto inline-flex items-center -space-x-1">
+            {assignee && (
+              <span className="grid size-6 place-items-center rounded-full bg-brand/15 text-[11px] font-semibold text-brand ring-2 ring-card" data-testid="task-card-avatar" title={assignee}>
+                {assignee.slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <span className="grid size-6 place-items-center rounded-full bg-muted ring-2 ring-card" title={task.agentProfile?.name ?? task.agent}>
+              <AgentIcon kind={task.agentProfile?.harnessKind ?? task.agent} className="size-3.5" />
+            </span>
+          </span>
+          {(manager.needsDecision || stoppable) && (
+            <span className="inline-flex items-center gap-1">
+              {manager.needsDecision && (
+                <Button size="icon" variant="default" className="size-7" data-testid="task-card-primary" aria-label={tr(blockedForReply ? "manager.action.reply" : "manager.card.review")} onClick={(event) => {
+                  event.stopPropagation();
+                  event.currentTarget.focus({ preventScroll: true });
+                  if (manager.action === "answer") onOpenAttention(task); else onOpen(task);
+                }}>
+                  <ArrowUpRight className="size-3.5" aria-hidden />
+                </Button>
+              )}
+              {!archived && stoppable && <Button size="icon" variant="destructive" className="size-7" onClick={(event) => { event.stopPropagation(); onCancel(task); }} aria-label={`${tr("common.stop")}: ${task.title}`}><Square className="size-3" /></Button>}
+            </span>
+          )}
+          {!manager.needsDecision && (
+            <Button size="sm" variant="ghost" className="h-8 shrink-0 px-2" data-testid="task-card-primary" aria-label={tr("common.open")} onClick={(event) => {
+              event.stopPropagation();
+              event.currentTarget.focus({ preventScroll: true });
+              onOpen(task);
+            }}>
+              {tr("common.open")}
+              <ArrowUpRight className="size-3.5" aria-hidden />
+            </Button>
+          )}
           {!archived && <HandsoffSubmitButton task={task} />}
-          {!archived && stoppable && <Button size="sm" variant="destructive" onClick={() => onCancel(task)} aria-label={`${tr("common.stop")}: ${task.title}`}><Square className="size-3" />{tr("common.stop")}</Button>}
         </div>
-        <details onClick={(e) => e.stopPropagation()}>
-          <summary className="cursor-pointer text-xs text-muted-foreground">{tr("manager.details")}</summary>
+        <details className="min-w-0" onClick={(e) => e.stopPropagation()}>
+          <summary aria-label={tr("manager.details")} className="min-h-7 cursor-pointer rounded-sm text-xs font-medium leading-7 text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+            {tr("manager.details")}
+            {urgency === 3 && <UrgencyBadge urgency={urgency} className="float-right mt-0.5" />}
+            {assignee && <span className="block break-words text-xs font-normal" data-testid="task-card-assignee">{assignee}</span>}
+          </summary>
           <div className="mt-2 space-y-2">
             <div className="flex flex-wrap gap-1">
               {!archived && task.column === "backlog" && !task.pipelineId && !task.pipelineParentId && <Button size="sm" variant="outline" onClick={() => setEstimateOpen(true)} data-testid="task-estimate">{tr("usage.estimate")}</Button>}
@@ -382,7 +435,7 @@ function TaskCardImpl({ task, homeDir, assignee, onStart, onAdmitInbox, onCancel
         </div>
           </div>
         </details>
-      </CardContent>
+      </div>
       {/* The "waiting on you" glow — an opacity-pulsed overlay (see
           `AwaitingGlow` for why it isn't a filter/box-shadow animation). */}
       {awaiting && <AwaitingGlow />}

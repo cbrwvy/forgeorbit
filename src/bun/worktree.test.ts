@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, describe } from "bun:test";
-import { mkdtempSync, mkdirSync, existsSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -112,7 +112,9 @@ describe("approval Git capability (read-only, no development worktrees)", () => 
     const { gitWorkingTreeCapability } = await import("./worktree.ts");
     const dir = mkdtempSync(path.join(tmpdir(), "fo012c-capability-"));
     expect(await gitWorkingTreeCapability(dir)).toEqual({ kind: "non-git" });
-    const repo = path.resolve(import.meta.dir, "../..");
+    const repo = realpathSync(mkdtempSync(path.join(tmpdir(), "fo012c-git-")));
+    await git(["init", "-q"], repo);
+    mkdirSync(path.join(repo, "src"));
     expect(await gitWorkingTreeCapability(path.join(repo, "src"))).toEqual({ kind: "git", root: repo });
     const corrupt = mkdtempSync(path.join(tmpdir(), "fo012c-empty-git-"));
     mkdirSync(path.join(corrupt, ".git"));

@@ -1841,7 +1841,6 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
               {
                 db: accountCoreDb,
                 dataDir,
-                onVersionBump: () => { projects.version(); },
               },
             );
             return json(result, { headers: corsHeaders(req) });

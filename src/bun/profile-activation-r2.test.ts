@@ -38,7 +38,7 @@ import {
   ensureDir,
   isolatedProbeEnv,
   makeRoot,
-  parseProbeLines,
+  pinnedPhaseReader,
   PROBE_PATH,
   restoreCandidate,
   runProbeSync,
@@ -478,7 +478,9 @@ describe("FO-P2-005-A-R2 durable activation validation", () => {
         stderr: "pipe",
       });
       try {
-        await Bun.sleep(400);
+        const readPhase = pinnedPhaseReader(proc.stdout);
+        const initial = await readPhase("initial");
+        samePath(String(initial.dataDir), base);
         const controlDir = activationControlDir(base);
         ensureDir(controlDir);
         const canonicalB = canonicalizeProfilePath(candidate);
@@ -493,15 +495,10 @@ describe("FO-P2-005-A-R2 durable activation validation", () => {
           }),
         );
         writeFileSync(trigger, "1", { mode: 0o600 });
-        await proc.exited;
-        const stdout = new TextDecoder().decode(await new Response(proc.stdout).arrayBuffer());
-        const lines = parseProbeLines(stdout);
-        const after = lines.find((l) => (l as { phase?: string }).phase === "after-selection-change") as
-          | Record<string, unknown>
-          | undefined;
-        expect(after).toBeTruthy();
-        samePath(String(after!.dataDir), base);
-        samePath(String(after!.resolver), base);
+        const after = await readPhase("after-selection-change");
+        expect(await proc.exited).toBe(0);
+        samePath(String(after.dataDir), base);
+        samePath(String(after.resolver), base);
       } finally {
         proc.kill("SIGKILL");
         await proc.exited.catch(() => {});

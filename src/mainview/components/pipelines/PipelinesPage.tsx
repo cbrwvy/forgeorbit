@@ -1,4 +1,4 @@
-import { englishPluralSuffix, t as tr } from "@/i18n/core";
+import { getLocale, plural, t as tr } from "@/i18n/core";
 
 import { I18nText, useLocale as useUILocale } from "@/i18n/react";
 import { useState } from "react";
@@ -87,16 +87,16 @@ export function PipelinesPage({ onOpenEditor, onBack, onImported }: PipelinesPag
       className={cn("flex h-full w-full flex-col", bundle.dragging && "ring-2 ring-inset ring-info")}
       {...bundle.dropProps}
     >
-      <div className="flex items-center gap-2 border-b border-border bg-card px-4 py-2.5">
+      <div className="flex items-center gap-2 px-5 pb-2 pt-5">
         <Button type="button" variant="ghost" size="sm" data-testid="pipelines-back" onClick={onBack} className="gap-1.5">
           <ArrowLeft className="size-4" aria-hidden /><I18nText id="common.back" />{" "}</Button>
-        <h1 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold">
+        <h1 className="ds-page-title flex min-w-0 flex-1 items-center gap-2">
           <Workflow className="size-4 shrink-0 text-muted-foreground" aria-hidden /><I18nText id="common.pipelines" />{" "}</h1>
         <Button type="button" size="sm" data-testid="pipelines-new" onClick={() => onOpenEditor(null)} className="gap-1.5">
           <Plus className="size-4" aria-hidden /><I18nText id="common.new_pipeline" />{" "}</Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1.25rem+var(--shell-dock-clearance))]">
         {actionError && (
           <p data-testid="pipelines-error" className="mb-3 text-xs text-danger">
             {actionError}
@@ -128,7 +128,7 @@ export function PipelinesPage({ onOpenEditor, onBack, onImported }: PipelinesPag
                 key={pipeline.id}
                 data-testid="pipelines-row"
                 data-pipeline-id={pipeline.id}
-                className="flex items-start gap-3 rounded-lg border border-border bg-card p-3"
+                className="ds-panel flex items-start gap-3 p-3.5"
               >
                 <input
                   type="checkbox"
@@ -151,8 +151,11 @@ export function PipelinesPage({ onOpenEditor, onBack, onImported }: PipelinesPag
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{pipeline.description}</p>
                   )}
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {pipeline.graph.steps.length}{" "}<I18nText id="common.step" />{pipeline.graph.steps.length === 1 ? "" : englishPluralSuffix()}{" "}<I18nText id="common.used_by" />{" "}
-                    {pipeline.taskCount ?? 0}{" "}<I18nText id="common.task" />{(pipeline.taskCount ?? 0) === 1 ? "" : englishPluralSuffix()}
+                    {pipeline.graph.steps.length}{" "}
+                    {plural(getLocale(), pipeline.graph.steps.length, { one: tr("common.step"), few: tr("common.step_few"), many: tr("common.step_many"), other: tr("common.step_many") })}
+                    {" "}<I18nText id="common.used_by" />{" "}
+                    {pipeline.taskCount ?? 0}{" "}
+                    {plural(getLocale(), pipeline.taskCount ?? 0, { one: tr("common.task"), few: tr("common.task_few"), many: tr("common.task_many"), other: tr("common.task_many") })}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">

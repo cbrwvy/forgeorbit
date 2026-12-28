@@ -50,18 +50,18 @@ export function CompanyDashboard({
 
   return (
     <div className="flex flex-col gap-6" data-testid="company-dashboard">
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
-        <section className="min-w-0 rounded-xl border p-4" aria-label={tr("common.company")} data-testid="company-card">
+      <div className="grid items-start grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-3">
+        <section className="ds-panel min-w-0 p-3" aria-label={tr("common.company")} data-testid="company-card">
           <h2 className="text-[11px] uppercase tracking-wide text-muted-foreground"><I18nText id="common.company" /></h2>
           <p className="mt-1 truncate text-lg font-semibold" data-testid="company-name" title={tree.company.name}>{tree.company.name || FORGEORBIT_COMPANY.name}</p>
           <p className="mt-1 text-xs text-muted-foreground">{tr("employees.company_scope_counts", { clusters: metrics.clusters, projects: metrics.projects })}</p>
         </section>
-        <section className="min-w-0 rounded-xl border p-4" aria-label={tr("common.owner")} data-testid="company-owner">
+        <section className="ds-panel min-w-0 p-3" aria-label={tr("common.owner")} data-testid="company-owner">
           <h2 className="text-[11px] uppercase tracking-wide text-muted-foreground"><I18nText id="common.owner_ceo" /></h2>
           <p className="mt-1 text-lg font-semibold"><I18nText id="common.you" /></p>
           <p className="mt-1 text-xs text-muted-foreground" data-testid="company-owner-note">{tree.owner.note === OWNER_NODE.note ? tr("m0.ownerNote") : tree.owner.note}</p>
         </section>
-        <section className="min-w-0 rounded-xl border p-4" aria-label={tr("common.head_of_project_management")} data-testid="company-head">
+        <section className="ds-panel min-w-0 p-3" aria-label={tr("common.head_of_project_management")} data-testid="company-head">
           <h2 className="text-[11px] uppercase tracking-wide text-muted-foreground"><I18nText id="common.head_of_project_management" /></h2>
           {tree.head ? (
             <>
@@ -85,7 +85,7 @@ export function CompanyDashboard({
 
       <p className="text-xs text-muted-foreground" data-testid="company-identity-note"><I18nText id="employees.employees_are_identity_records_a_name_a_title" />{" "}</p>
 
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5" data-testid="company-metrics">
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="company-metrics">
         <Metric id="managers" label={tr("headPm.unified.legacy")} value={metrics.projectManagers} />
         <Metric id="workers" label={tr("employees.ai_employees")} value={metrics.workers} />
         <Metric id="active" label={tr("common.active")} value={metrics.active} />
@@ -100,7 +100,7 @@ export function CompanyDashboard({
 
       <AssignmentProposals refreshToken={data.version} onOpenProject={onOpenProject} onOpenEmployee={onOpenEmployee} onChanged={onChanged} />
 
-      <section className="flex flex-col gap-4 rounded-xl border p-4" aria-label={tr("employees.role_catalog")} data-testid="company-role-catalog">
+      <section className="ds-panel flex flex-col gap-4 p-4" aria-label={tr("employees.role_catalog")} data-testid="company-role-catalog">
         <RoleCatalog
           employees={all}
           onOpenEmployee={onOpenEmployee}
@@ -115,11 +115,11 @@ export function CompanyDashboard({
       <section className="flex flex-col gap-2" aria-label={tr("employees.structure")} data-testid="company-structure">
         <h2 className="text-sm font-semibold"><I18nText id="employees.clusters_and_projects" /></h2>
         {entries.length === 0 ? (
-          <p data-testid="company-structure-empty" className="rounded-xl border px-4 py-6 text-sm text-muted-foreground"><I18nText id="employees.no_registered_projects_yet_add_a_project_to" /></p>
+          <p data-testid="company-structure-empty" className="ds-panel px-4 py-6 text-sm text-muted-foreground"><I18nText id="employees.no_registered_projects_yet_add_a_project_to" /></p>
         ) : (
           <ul className="flex flex-col gap-1.5">
             {entries.map((entry) => (
-              <li key={entry.team.projectPath} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3 py-2" data-testid="company-project-row" data-project-path={entry.team.projectPath}>
+              <li key={entry.team.projectPath} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 ds-panel px-3.5 py-2.5" data-testid="company-project-row" data-project-path={entry.team.projectPath}>
                 <div className="min-w-0 flex-1 basis-48">
                   <button type="button" className="glass-nav-item block max-w-full truncate rounded px-1 text-sm font-medium" title={entry.team.projectPath} data-testid="company-project-open" onClick={() => onOpenProject(entry.team.projectPath)}>
                     {entry.team.projectName}
