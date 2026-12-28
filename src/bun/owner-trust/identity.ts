@@ -151,6 +151,12 @@ export function realUserHome(): string | null {
   }
 }
 
+/** QA helpers must stay in the disposable home supplied by the native runner. */
+export function ownerHelperHome(bundleId: string | null): string {
+  if (bundleId === QA_BUNDLE_ID) return process.env.HOME ?? "";
+  return realUserHome() ?? process.env.HOME ?? "";
+}
+
 /** Public fingerprint of the Owner anchor. Missing, malformed, and non-macOS results are null. */
 export function readLocalOwnerAnchor(): string | null {
   if (process.platform !== "darwin") return null;
@@ -182,7 +188,7 @@ export function readApplicationIdentity(execPath = process.execPath): Applicatio
   const result = spawnSync("codesign", ["-dv", "--verbose=4", bundle.root], { encoding: "utf8" });
   const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   const certSha256 = leafCertificateSha256(bundle.root);
-  const anchorSha256 = readLocalOwnerAnchor();
+  const anchorSha256 = bundle.bundleId === PRODUCTION_BUNDLE_ID ? readLocalOwnerAnchor() : null;
   if (!text.trim()) {
     return { bundleId: bundle.bundleId, teamId: null, signed: false, adhoc: false, trustClass: "unestablished", source: bundle.root, certSha256, anchorSha256, authority: null };
   }

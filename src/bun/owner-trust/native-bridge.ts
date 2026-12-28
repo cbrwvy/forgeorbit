@@ -12,7 +12,7 @@ import { classifyOwnerTrustState, type OwnerTrustState } from "../../shared/owne
 import { PRODUCTION_BUNDLE_ID, type OwnerOperation, type OwnerProofPayload } from "../../shared/owner-trust/protocol.ts";
 import { HELPER_BUNDLE_RELATIVE_PATH, sameCertPin } from "../../shared/owner-trust/signing-policy.ts";
 import { assessInstalledHelper, type HelperAssessment } from "./helper-integrity.ts";
-import { bundleRootFor, realUserHome } from "./identity.ts";
+import { bundleRootFor, ownerHelperHome } from "./identity.ts";
 import { readAuthoritativeOperation, type AuthoritativePreview } from "./preview.ts";
 import { verifyP256 } from "./crypto.ts";
 import type { OwnerDecision, OwnerTrustService } from "./service.ts";
@@ -25,19 +25,30 @@ export function runningInsideForgeOrbitApp(execPath = process.execPath): boolean
   return bundle?.bundleId === "app.forgeorbit" || bundle?.bundleId === "app.forgeorbit.qa";
 }
 
-function cleanEnvironment(): NodeJS.ProcessEnv {
+function cleanEnvironment(bundleId: string | null): NodeJS.ProcessEnv {
   return {
     PATH: "/usr/bin:/bin",
-    HOME: realUserHome() ?? process.env.HOME ?? "",
+    HOME: ownerHelperHome(bundleId),
     TMPDIR: process.env.TMPDIR ?? tmpdir(),
     LANG: "en_US.UTF-8",
   };
 }
 
-function spawnHelper(helper: string, args: string[], timeoutMs: number): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+function spawnHelper(bundleId: string | null, helper: string, args: string[], timeoutMs: number): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(helper, args, { stdio: ["ignore", "pipe", "pipe"], env: cleanEnvironment() });
+    // A helper that passed inspection may still be unavailable at exec time.
+    // Return no payload so an outstanding review follows the refusal path.
+    const unavailable = { status: null, stdout: "", stderr: "", timedOut: false };
+    let child;
+    try {
+      child = spawn(helper, args, { stdio: ["ignore", "pipe", "pipe"], env: cleanEnvironment(bundleId) });
+    } catch {
+      resolve(unavailable);
+      return;
+    }
     active = child;
+    let failed = false;
+    child.once("error", () => { failed = true; });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -53,7 +64,7 @@ function spawnHelper(helper: string, args: string[], timeoutMs: number): Promise
     child.on("close", (status) => {
       clearTimeout(timer);
       if (active === child) active = null;
-      resolve({ status, stdout, stderr, timedOut });
+      resolve(failed ? { ...unavailable, timedOut } : { status, stdout, stderr, timedOut });
     });
   });
 }
@@ -65,7 +76,8 @@ export async function helperAuthenticationStatus(trust: OwnerTrustService): Prom
     statusCache = { at: Date.now(), body: null };
     return null;
   }
-  const result = await spawnHelper(assessment.path, ["status"], 4000);
+  const result = await spawnHelper(trust.identity.bundleId, assessment.path, ["status"], 4000);
+  if (result.timedOut || result.status !== 0) return null;
   let body: { canEvaluate?: boolean; signed?: boolean } | null = null;
   try { body = JSON.parse(result.stdout) as { canEvaluate?: boolean; signed?: boolean }; } catch { body = null; }
   const parsed = body && typeof body.canEvaluate === "boolean"
@@ -93,7 +105,7 @@ export async function ownerTrustDiagnostics(trust: OwnerTrustService, database =
     secureEnclaveHardware: process.arch === "arm64" && process.platform === "darwin",
     enrolled: enrollmentState === "active",
     enrollmentState,
-    userAuthenticationAvailable: auth ? auth.canEvaluate : null,
+    userAuthenticationAvailable: auth?.canEvaluate === true,
     pending: false,
     refused: false,
   });
@@ -239,7 +251,7 @@ async function signAndAdmitWithHelper(params: {
       challengeId = issued.challengeId;
       enrollmentId = enrollment.id;
     }
-    const result = await spawnHelper(helper.path, [
+    const result = await spawnHelper(trust.identity.bundleId, helper.path, [
       "approve",
       "--operation", operationPath,
       "--digest", digest,

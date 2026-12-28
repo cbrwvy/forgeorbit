@@ -22,7 +22,15 @@ const artifact = process.env.FORGEORBIT_CATALOG_ARTIFACT;
     // Host Bun executes only this headless bundle. Never execute .app/bun/index.js,
     // Contents/MacOS/bun, launcher, main.js, WKWebView, or a native UI.
     const probe = path.join(app, "bun/catalog-packaging-probe.js");
-    const build = await Bun.build({ entrypoints: [path.join(import.meta.dir, "fixtures/catalog-packaging-probe.ts")], outdir: path.dirname(probe), naming: path.basename(probe), target: "bun" });
+    const build = await Bun.build({
+      entrypoints: [path.join(import.meta.dir, "fixtures/catalog-packaging-probe.ts")],
+      outdir: path.dirname(probe),
+      naming: path.basename(probe),
+      target: "bun",
+      // Match the desktop build. These dependencies resolve from the relocated
+      // app's node_modules, without bundling optional browser transports.
+      external: ["playwright", "playwright-core", "@xenova/transformers", "onnxruntime-node", "onnxruntime-web"],
+    });
     expect(build.success).toBe(true);
     const home = path.join(temp, "home");
     const unrelated = path.join(temp, "unrelated-cwd");

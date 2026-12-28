@@ -57,7 +57,9 @@ export function evaluateLocalSignature(app: string, options: { anchor?: string |
   const requireOwnerCn = options.requireOwnerCn !== false;
   const helper = path.join(app, HELPER_BUNDLE_RELATIVE_PATH);
   const bundleId = existsSync(path.join(app, "Contents/Info.plist")) ? plistBundleId(app) : null;
-  const anchor = options.anchor === undefined ? readLocalOwnerAnchor() : options.anchor;
+  const anchor = bundleId === PRODUCTION_BUNDLE_ID && options.anchor === undefined
+    ? readLocalOwnerAnchor()
+    : options.anchor ?? null;
   const empty = (code: string, reason: string): LocalSignatureReport => ({
     ok: false,
     authoritative: false,

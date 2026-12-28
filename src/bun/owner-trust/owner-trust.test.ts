@@ -1,11 +1,13 @@
 import { Database } from "bun:sqlite";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { CHALLENGE_TTL_MS, assertNoDuplicateKeys, canonicalize, expectedScope, parseOwnerOperation, sha256Hex, type OwnerOperation } from "../../shared/owner-trust/protocol.ts";
 import { createSyntheticSigner } from "./crypto.ts";
 import { classifySignature } from "./identity.ts";
+import * as helpers from "./helper-integrity.ts";
+import { ownerTrustDiagnostics } from "./native-bridge.ts";
 import { admitVerifiedFixture } from "./fixture-launch.ts";
 import { ownerTrustHttp } from "./http.ts";
 import { buildProofPayload, createOwnerTrust } from "./service.ts";
@@ -133,6 +135,83 @@ describe("owner trust protocol", () => {
     expect(classifySignature({ bundleId: "app.forgeorbit.qa", teamId: null, signed: true, adhoc: false, certSha256: pin, anchorSha256: pin })).toBe("qa-dev");
     expect(classifySignature({ bundleId: "app.forgeorbit", teamId: null, signed: true, adhoc: true, certSha256: pin, anchorSha256: pin })).toBe("unestablished");
     expect(classifySignature({ bundleId: null, teamId: null, signed: false, adhoc: false })).toBe("unestablished");
+  });
+
+  test("QA identity and signature diagnostics never query the local Owner anchor", () => {
+    const root = mkdtempSync(join(tmpdir(), "fo-identity-"));
+    try {
+      const contents = join(root, "QA.app", "Contents");
+      mkdirSync(contents, { recursive: true });
+      writeFileSync(join(contents, "Info.plist"), "<key>CFBundleIdentifier</key><string>app.forgeorbit.qa</string>");
+      // Only these synthetic tools are on the child's PATH. A lookup is a
+      // failure even when the resulting fingerprint is discarded.
+      for (const [name, script] of Object.entries({
+        plutil: "echo app.forgeorbit.qa",
+        codesign: "echo Signature=adhoc",
+        security: 'echo attempted >> "$HOME/lookups"\necho ' + "ab".repeat(32),
+      })) {
+        writeFileSync(join(root, name), "#!/bin/sh\n" + script + "\n", { mode: 0o700 });
+      }
+      const child = Bun.spawnSync({
+        cmd: [process.execPath, "--no-env-file", "-e", `
+          import { readApplicationIdentity } from "./identity.ts";
+          import { evaluateLocalSignature } from "./local-signature.ts";
+          import { existsSync } from "node:fs";
+          const app = process.env.HOME + "/QA.app";
+          const identity = readApplicationIdentity(app);
+          const report = evaluateLocalSignature(app);
+          console.log(JSON.stringify([identity.trustClass, identity.anchorSha256, report.code,
+            report.anchorSha256, existsSync(process.env.HOME + "/lookups")]));
+        `],
+        cwd: import.meta.dir,
+        env: { HOME: root, TMPDIR: root, PATH: root, BUN_CONFIG_NO_INSTALL: "1" },
+      });
+      expect(child.exitCode).toBe(0);
+      expect(JSON.parse(child.stdout.toString())).toEqual(process.platform === "darwin"
+        ? ["qa-dev", null, "qa-identity-rejected", null, false]
+        : ["unestablished", null, "qa-identity-rejected", null, false]);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("QA helper home follows the disposable profile", async () => {
+    const { ownerHelperHome } = await import("./identity.ts");
+    const before = process.env.HOME;
+    const home = mkdtempSync(join(tmpdir(), "fo-helper-home-"));
+    try {
+      process.env.HOME = home;
+      expect(ownerHelperHome("app.forgeorbit.qa")).toBe(home);
+    } finally {
+      if (before === undefined) delete process.env.HOME;
+      else process.env.HOME = before;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an unavailable helper process leaves Owner diagnostics readable and inactive", async () => {
+    const env = harness();
+    const service = {
+      ...env.service,
+      identity: { ...env.service.identity, bundleId: "app.forgeorbit.qa" },
+    };
+    // The installed helper disappears between its assessment and spawning it.
+    const assessment = spyOn(helpers, "assessInstalledHelper").mockReturnValue({
+      ok: true, code: "ok", reason: "", path: join(env.root, "missing-helper"),
+      identifier: null, teamId: null, adhoc: true, signed: true, insideBundle: true, certSha256: null,
+    });
+    try {
+      expect(await ownerTrustDiagnostics(service)).toMatchObject({
+        state: "development-or-qa",
+        userAuthenticationAvailable: false,
+        userAuthenticated: false,
+        executionReady: false,
+        providerExecutionEligible: false,
+      });
+    } finally {
+      assessment.mockRestore();
+      env.close();
+    }
   });
 
   test("a valid synthetic proof is consumed once and does not launch", async () => {
