@@ -238,6 +238,22 @@ test("a registered Codex profile is gated on the model's minimum like any other 
   expect(find(out.checks, "registration-stale")!.message).not.toMatch(/upgrade|update/i);
 });
 
+// These two tests need a signed-in default harness to reach the version gate.
+// Bun may cache the original homedir before the test changes HOME. Supply an
+// inert marker only while exercising the planted executables.
+function withDefaultCodexFixture(check: () => Promise<void>) {
+  return async () => {
+    const previous = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "synthetic-launch-target-only";
+    try {
+      await check();
+    } finally {
+      if (previous === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = previous;
+    }
+  };
+}
+
 async function reviewScenario() {
   const dir = project("employee");
   const person = new EmployeeCore(store.db).createWorker({ name: `Worker ${++counter}`, jobTitle: "QA Engineer", projectPath: dir });
@@ -246,7 +262,7 @@ async function reviewScenario() {
   return taskId;
 }
 
-test("the employee launch review shows the executable, and a refused target creates no attempt and no run", async () => {
+test("the employee launch review shows the executable, and a refused target creates no attempt and no run", withDefaultCodexFixture(async () => {
   process.env.AGETOR_CODEX_BIN = okBin;
   const ok = await run.reviewEmployeeExecution({ taskId: await reviewScenario(), harnessId: "codex" }, {});
   const blockingCodes = ok.blockingErrors.map((e) => e.code);
@@ -264,7 +280,7 @@ test("the employee launch review shows the executable, and a refused target crea
     expect(store.runs.listForTask(taskId).length).toBe(0);
   }
   expect(existsSync(log)).toBe(true);
-});
+}));
 
 test("the board's Run allows an executable whose version cannot be parsed (fail-open)", async () => {
   for (const bin of [blankBin, junkBin]) {
@@ -275,13 +291,13 @@ test("the board's Run allows an executable whose version cannot be parsed (fail-
   }
 });
 
-test("the board's Run still refuses a version below the minimum with the existing wording", async () => {
+test("the board's Run still refuses a version below the minimum with the existing wording", withDefaultCodexFixture(async () => {
   process.env.AGETOR_CODEX_BIN = oldBin;
   const taskId = await newTask(project("board-old"));
   const started = await orchestrator.startTask(taskId);
   expect("error" in started && started.error).toContain("0.159.0");
   expect(store.runs.listForTask(taskId).length).toBe(0);
-});
+}));
 
 test("an isolated outer-Seatbelt Cursor run stays refused while manual Cursor buildCommand works", async () => {
   const cursor = addHarness("cursor-spawn", "cursor", cursorBin, "Cursor (spawn fixture)");
