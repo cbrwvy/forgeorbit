@@ -63,7 +63,44 @@ ForgeOrbit is a personal, single-developer macOS project developed directly in
   Trust capabilities must fail closed on an ad-hoc preview rather than
   downgrade authorization.
 
-## Build artifact hygiene and recovery retention
+## Build Artifact Cleanup & Disk Hygiene
+
+Every agent must manage ForgeOrbit disk use during development, debugging,
+testing, audits, packaging and acceptance. Inspect generated artifacts and
+automatically remove eligible items after each successful build or packaging
+operation, after each test suite or QA session, at every stage boundary, when
+outputs accumulate during long tasks and before the final report. Routine
+cleanup within these limits needs no additional Owner approval.
+
+### Scope and safety
+
+- Remove only **project-owned, obsolete, reproducible and unused** artifacts.
+  Check canonical paths, ownership, provenance, open files, active processes,
+  dependencies and recovery needs before deletion. Check earlier tasks' abandoned
+  resources under the same rules. Age or an ignored path alone is insufficient.
+- Use explicit, bounded paths. Never follow symlinks outside authorized locations
+  or use broad destructive commands or unrestricted wildcards. Recheck the
+  selection immediately before removal. Preserve anything uncertain.
+- Never use cleanup to change source code, tracked files, uncommitted work,
+  installed apps, personal data, production databases, credentials, signing
+  identities, system configuration, active processes or their resources.
+  Protect other projects and agents, shared SDKs, global package caches and
+  shared Docker images, containers and volumes.
+- Eligible items include superseded development and QA bundles, build outputs,
+  intermediate compilation files, duplicate packaging directories and archives,
+  temporary SDK and dependency copies, disposable browser profiles, test
+  environments and databases, synthetic datasets and generated fixtures.
+  Remove redundant screenshots, traces and recordings, expired logs and dumps,
+  and disposable source exports or working copies only after confirming they
+  contain no unique work or required evidence.
+
+### Retention and recovery
+
+- Keep the latest successfully verified build, one previous verified rollback
+  build when needed, active test environments and builds, required provenance
+  and integrity records, regression evidence, acceptance reports, backups,
+  recovery materials, unique diagnostics and anything the Owner asked to keep.
+  Avoid equivalent copies of large artifacts.
 
 - Do not accumulate unnecessary historical build outputs in `build/`.
 - After a personal macOS app installation is verified, delete temporary build
@@ -78,6 +115,18 @@ ForgeOrbit is a personal, single-developer macOS project developed directly in
 - Never commit or publish build artifacts, private QA materials, personal
   configurations, or secrets; audit outgoing changes for private data before
   every `git push`.
+
+### Capacity and reporting
+
+- Check available space before storage-intensive work. Reuse verified inputs
+  and builds, avoid duplicate SDKs and dependencies, and clear obsolete outputs
+  before making large copies when safe. Bound test data, rotate or cap logs,
+  and reduce or suspend storage-intensive work when space becomes critical.
+- Record disk usage before and after cleanup at each stage. Include in every
+  final report the free space before and after, categories removed, estimated
+  artifact size, measured change in free space where available, what remains
+  and why, and any cleanup requiring Owner approval. Distinguish file sizes
+  from actual space recovered. Never claim unmeasured savings.
 
 ## Test tiers and validation policy
 
