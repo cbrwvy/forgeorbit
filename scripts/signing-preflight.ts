@@ -26,6 +26,7 @@ const localOwner = Boolean(login && findCodesigningIdentity(LOCAL_OWNER_CERT_CN,
 const pins = login ? certificatePins(LOCAL_OWNER_CERT_CN, login) : [];
 const anchor = readLocalOwnerAnchor();
 const pinned = anchor ? pins.find((pin) => pin.sha256 === anchor) ?? null : null;
+const anchorMatchesIdentity = Boolean(pinned && findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login, pinned.sha1));
 const report = {
   product: "personal-use",
   statement: "ForgeOrbit is a personal-use macOS application. Public Apple distribution requirements are not part of the product.",
@@ -38,14 +39,14 @@ const report = {
   localOwnerCertificateCount: pins.length,
   localOwnerCertificateSha256: pinned?.sha256 ?? pins[0]?.sha256 ?? null,
   localOwnerAnchorPresent: Boolean(anchor),
-  anchorMatchesIdentity: Boolean(pinned),
+  anchorMatchesIdentity,
   // The certificate is self-signed and not in the system trust store. The
   // sign script selects it by pinned fingerprint with `codesign --keychain`.
   gatekeeperTrustRequired: false,
   developerIdRequired: false,
   notarizationRequired: false,
   identities: identities.map((line) => line.replace(/[0-9A-F]{40}/, (hash) => `${hash.slice(0, 8)}…`)),
-  productionSigning: localOwner && pinned ? "local-owner-ready" : "owner-action-required",
+  productionSigning: localOwner && anchorMatchesIdentity ? "local-owner-ready" : "owner-action-required",
   notarization: "not part of personal use",
 };
 console.log(JSON.stringify(report, null, 2));

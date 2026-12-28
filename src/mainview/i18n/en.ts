@@ -361,7 +361,7 @@ export const en = {
   "ownerTrust.action.ready-for-confirmation": "Settings runs only a non-launching preview or key enrollment. Start a Developer or Reviewer run from the task when you want macOS to authorize a real launch.",
   "ownerTrust.willNotStart": "A real external provider process will not start.",
   "ownerTrust.notAuthenticated": "Not authenticated",
-  "ownerTrust.hardwareOnly": "Hardware present, no Owner key",
+  "ownerTrust.hardwareOnly": "Compatible platform, no active Owner enrollment",
   "runtime.approval.title": "Live execution approval",
   "runtime.approval.blocked": "Execution blocked",
   "runtime.approval.provider": "Provider and harness",

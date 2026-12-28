@@ -95,7 +95,7 @@ bun scripts/local-owner-identity.ts --status
 security find-identity -p codesigning
 ```
 
-`productionSigning` is `owner-action-required` until the certificate and the anchor fingerprint match. `developerIdRequired` and `notarizationRequired` are false. `--status` reports `present`, `certificateCount`, `anchorPresent`, and `anchorMatchesCertificate`.
+`productionSigning` is `owner-action-required` until the pinned certificate has its own matching signing identity in the login keychain. A different identity with the same name cannot satisfy this check. `developerIdRequired` and `notarizationRequired` are false. `--status` reports `present`, `certificateCount`, `anchorPresent`, `anchorMatchesCertificate`, and `anchorMatchesIdentity`.
 
 If `codesign` reports `no identity found`, the certificate is not in the keychain search list or the anchor does not match the certificate. Run `bun scripts/local-owner-identity.ts --status`; the sign script fails closed rather than signing with another certificate.
 

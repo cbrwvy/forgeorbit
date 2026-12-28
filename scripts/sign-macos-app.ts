@@ -247,10 +247,6 @@ function main(): void {
       process.exit(2);
     }
     assertCleanOwnerKeychainSearchList(login);
-    if (!findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login)) {
-      console.error(`The identity "${LOCAL_OWNER_CERT_CN}" is not in the keychain. Run scripts/local-owner-identity.ts --create from Terminal.`);
-      process.exit(2);
-    }
     const anchor = readLocalOwnerAnchor();
     if (!anchor) {
       console.error("The login-keychain Owner anchor is missing. Run scripts/local-owner-identity.ts --create from Terminal.");
@@ -260,6 +256,10 @@ function main(): void {
     if (!pinned) {
       console.error("No certificate with this common name matches the stored Owner anchor. Nothing was signed.");
       console.error("The old certificate stays pinned. Run scripts/local-owner-identity.ts --status.");
+      process.exit(2);
+    }
+    if (!findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login, pinned.sha1)) {
+      console.error("The pinned certificate has no matching signing identity in the login keychain. Nothing was signed.");
       process.exit(2);
     }
     signName = pinned.sha1;

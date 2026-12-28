@@ -58,12 +58,28 @@ export function certificateDerSha256(pem: string): { sha256: string; sha1: strin
  * `codesign --keychain`. The trust anchor is the pinned leaf fingerprint, not
  * the system trust store.
  */
-export function findCodesigningIdentity(commonName: string, keychain?: string): string | null {
+export function checkIdentityBeforeCreation(listing: { status: number; stdout: string }, commonName: string) {
+  if (listing.status !== 0 || !listing.stdout.trim()) return "unknown";
+  // An unfamiliar listing format must not turn an existing identity into a
+  // reason to create another one. Only readiness requires a full fingerprint.
+  return listing.stdout.includes(`"${commonName}"`) ? "present" : "absent";
+}
+
+export function matchingSigningIdentity(listing: string, commonName: string, sha1?: string): string | null {
+  for (const entry of listing.split("\n")) {
+    const match = /^\s*\d+\)\s+([0-9a-f]{40})\s+"([^"]+)"/i.exec(entry);
+    if (!match || match[2] !== commonName) continue;
+    if (sha1 !== undefined && match[1]!.toUpperCase() !== sha1.toUpperCase()) continue;
+    return entry;
+  }
+  return null;
+}
+
+export function findCodesigningIdentity(commonName: string, keychain?: string, sha1?: string): string | null {
   const args = ["find-identity", "-p", "codesigning"];
   if (keychain) args.push(keychain);
-  const listed = run(["security", ...args]).stdout;
-  const line = listed.split("\n").find((entry) => entry.includes(`"${commonName}"`));
-  return line ?? null;
+  const listed = run(["security", ...args]);
+  return listed.status === 0 ? matchingSigningIdentity(listed.stdout, commonName, sha1) : null;
 }
 
 /** Public fingerprints of every certificate with this common name. This is not a private key. */
@@ -190,7 +206,7 @@ function main(): void {
   const args = new Set(process.argv.slice(2));
   const login = loginKeychainPath();
   if (args.has("--status")) {
-    const present = Boolean(findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login || undefined));
+    const present = Boolean(login && findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login));
     const pins = login ? certificatePins(LOCAL_OWNER_CERT_CN, login) : [];
     const anchor = readLocalOwnerAnchor();
     const pinned = anchor ? pins.find((pin) => pin.sha256 === anchor) ?? null : null;
@@ -201,6 +217,7 @@ function main(): void {
       sha256: pinned?.sha256 ?? pins[0]?.sha256 ?? null,
       anchorPresent: Boolean(anchor),
       anchorMatchesCertificate: Boolean(pinned),
+      anchorMatchesIdentity: Boolean(pinned && findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login, pinned.sha1)),
       // A personal self-signed certificate is not in the system trust store.
       // Signing works through the explicit `--keychain` + pinned fingerprint.
       trustedByGatekeeper: false,
@@ -217,9 +234,19 @@ function main(): void {
     console.error(ownerInstructions());
     process.exit(2);
   }
-  const existing = findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login || undefined);
+  if (!login) {
+    console.error("The login keychain could not be resolved. No identity was created.");
+    process.exit(2);
+  }
+  const existing = checkIdentityBeforeCreation(
+    run(["security", "find-identity", "-p", "codesigning", login]), LOCAL_OWNER_CERT_CN,
+  );
+  if (existing === "unknown") {
+    console.error("Cannot check existing signing identities. No identity was created.");
+    process.exit(2);
+  }
   const replace = args.has("--replace-anchor");
-  if (existing && !replace) {
+  if (existing === "present" && !replace) {
     const sha256 = keychainCertificateSha256(LOCAL_OWNER_CERT_CN, login || undefined);
     console.log(JSON.stringify({ created: false, alreadyPresent: true, commonName: LOCAL_OWNER_CERT_CN, sha256 }, null, 2));
     console.error("The local Owner identity already exists. It was not replaced.");
@@ -228,10 +255,6 @@ function main(): void {
   if (replace && !args.has("--confirm-replace-local-owner-anchor")) {
     console.error("Replacing the Owner anchor also requires --confirm-replace-local-owner-anchor.");
     console.error("Replacement does not move the Secure Enclave key. Existing enrollments stay pinned to the old certificate.");
-    process.exit(2);
-  }
-  if (!login) {
-    console.error("The login keychain could not be resolved. No identity was created.");
     process.exit(2);
   }
   const created = importSelfSignedIdentity({
@@ -244,7 +267,7 @@ function main(): void {
   // Do not write an anchor for an identity that codesign cannot see. The
   // anchor is the only thing that authorizes this certificate, so a failed
   // import must fail closed instead of leaving a pin nobody can sign with.
-  const imported = findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login);
+  const imported = findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login, created.sha1);
   const pinned = certificatePins(LOCAL_OWNER_CERT_CN, login).some((pin) => pin.sha256 === created.sha256);
   if (!imported || !pinned) {
     console.error("The identity was imported but codesign cannot see it in the login keychain. The anchor was not written.");

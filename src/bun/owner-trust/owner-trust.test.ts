@@ -1,13 +1,17 @@
 import { Database } from "bun:sqlite";
+import * as childProcesses from "node:child_process";
+import { EventEmitter } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, spyOn, test } from "bun:test";
 import { CHALLENGE_TTL_MS, assertNoDuplicateKeys, canonicalize, expectedScope, parseOwnerOperation, sha256Hex, type OwnerOperation } from "../../shared/owner-trust/protocol.ts";
 import { createSyntheticSigner } from "./crypto.ts";
 import { classifySignature } from "./identity.ts";
+import * as identity from "./identity.ts";
 import * as helpers from "./helper-integrity.ts";
-import { ownerTrustDiagnostics } from "./native-bridge.ts";
+import { ownerTrustDiagnostics, reviewAuthoritativeOperation } from "./native-bridge.ts";
 import { admitVerifiedFixture } from "./fixture-launch.ts";
 import { ownerTrustHttp } from "./http.ts";
 import { buildProofPayload, createOwnerTrust } from "./service.ts";
@@ -211,6 +215,64 @@ describe("owner trust protocol", () => {
     } finally {
       assessment.mockRestore();
       env.close();
+    }
+  });
+
+  test("refreshing Owner status keeps first enrollment pending and refuses a second review", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fo-review-"));
+    const database = new Database(":memory:");
+    const pin = "ab".repeat(32);
+    const service = createOwnerTrust({
+      database, dataDir: root, machineId: "fixture", admission: factsFor,
+      identity: {
+        bundleId: "app.forgeorbit", trustClass: "production", signed: true, adhoc: false,
+        certSha256: pin, anchorSha256: pin, teamId: null, source: "fixture",
+      },
+    });
+    database.exec(`CREATE TABLE tasks (id, title, prompt, workdir, agent, model, mode, "column", worktree_path, archived_at, updated_at);
+      INSERT INTO tasks VALUES ('t', 'Review', 'prompt', '/tmp/project', 'codex', 'gpt-6.1-sol', 'auto', 'ready', NULL, NULL, 1)`);
+    const bundle = spyOn(identity, "bundleRootFor").mockReturnValue({ root, bundleId: "app.forgeorbit" });
+    const home = spyOn(identity, "ownerHelperHome").mockReturnValue(root);
+    const assessment = spyOn(helpers, "assessInstalledHelper").mockReturnValue({
+      ok: true, code: "ok", reason: "", path: join(root, "inert-review"),
+      identifier: "app.forgeorbit.owner-trust", teamId: null, adhoc: false, signed: true, insideBundle: true, certSha256: pin,
+    });
+    // Keep the first review open across a complete status probe. Neither fake
+    // child can sign, and closing the review only returns a cancellation.
+    const reviews: Array<() => void> = [];
+    const spawn = spyOn(childProcesses, "spawn").mockImplementation(((_file: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      const finish = (reply: object) => {
+        child.stdout.end(JSON.stringify(reply));
+        child.emit("close", 0);
+      };
+      if (args[0] === "status") queueMicrotask(() => finish({ canEvaluate: true, signed: false }));
+      else reviews.push(() => finish({ decision: "cancelled", code: "authentication-cancelled" }));
+      return child;
+    }) as unknown as typeof childProcesses.spawn);
+    try {
+      const first = reviewAuthoritativeOperation(service, "en");
+      const status = await ownerTrustDiagnostics(service);
+      const second = reviewAuthoritativeOperation(service, "en");
+      const count = reviews.length;
+      for (const cancel of reviews.splice(0)) cancel();
+      expect(await first).toMatchObject({ code: "authentication-cancelled", grantId: null, executionReady: false });
+      expect({ count, result: (await second).code, state: status.state }).toEqual({
+        count: 1, result: "owner-review-in-progress", state: "owner-authorization-pending",
+      });
+      expect(status).toMatchObject({ enrollmentState: "none", executionReady: false, userAuthenticated: false });
+      expect((await ownerTrustDiagnostics(service)).state).not.toBe("owner-authorization-pending");
+      expect(database.query("SELECT status FROM owner_trust_challenges").all()).toEqual([{ status: "cancelled" }]);
+      expect(database.query("SELECT id FROM owner_trust_grants").all()).toEqual([]);
+      expect(service.store.activeByClass("production")).toEqual([]);
+    } finally {
+      for (const cancel of reviews) cancel();
+      spawn.mockRestore();
+      assessment.mockRestore();
+      home.mockRestore();
+      bundle.mockRestore();
+      database.close();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

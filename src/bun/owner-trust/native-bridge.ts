@@ -18,7 +18,7 @@ import { verifyP256 } from "./crypto.ts";
 import type { OwnerDecision, OwnerTrustService } from "./service.ts";
 
 let active: ChildProcess | null = null;
-let statusCache: { at: number; body: { canEvaluate: boolean; signed: boolean } | null } | null = null;
+const statusCache = new WeakMap<OwnerTrustService, { at: number; body: { canEvaluate: boolean; signed: boolean } | null }>();
 
 export function runningInsideForgeOrbitApp(execPath = process.execPath): boolean {
   const bundle = bundleRootFor(execPath);
@@ -46,7 +46,8 @@ function spawnHelper(bundleId: string | null, helper: string, args: string[], ti
       resolve(unavailable);
       return;
     }
-    active = child;
+    // Status refreshes may overlap a review. Only the dialog owns the review slot.
+    if (args[0] === "approve") active = child;
     let failed = false;
     child.once("error", () => { failed = true; });
     let stdout = "";
@@ -70,10 +71,11 @@ function spawnHelper(bundleId: string | null, helper: string, args: string[], ti
 }
 
 export async function helperAuthenticationStatus(trust: OwnerTrustService): Promise<{ canEvaluate: boolean; signed: boolean } | null> {
-  if (statusCache && Date.now() - statusCache.at < 5000) return statusCache.body;
+  const cached = statusCache.get(trust);
+  if (cached && Date.now() - cached.at < 5000) return cached.body;
   const assessment = assessInstalledHelper("status", trust.identity);
   if (!assessment.path) {
-    statusCache = { at: Date.now(), body: null };
+    statusCache.set(trust, { at: Date.now(), body: null });
     return null;
   }
   const result = await spawnHelper(trust.identity.bundleId, assessment.path, ["status"], 4000);
@@ -83,7 +85,7 @@ export async function helperAuthenticationStatus(trust: OwnerTrustService): Prom
   const parsed = body && typeof body.canEvaluate === "boolean"
     ? { canEvaluate: body.canEvaluate, signed: body.signed === true }
     : null;
-  statusCache = { at: Date.now(), body: parsed };
+  statusCache.set(trust, { at: Date.now(), body: parsed });
   return parsed;
 }
 
@@ -106,7 +108,7 @@ export async function ownerTrustDiagnostics(trust: OwnerTrustService, database =
     enrolled: enrollmentState === "active",
     enrollmentState,
     userAuthenticationAvailable: auth?.canEvaluate === true,
-    pending: false,
+    pending: active !== null,
     refused: false,
   });
   return {

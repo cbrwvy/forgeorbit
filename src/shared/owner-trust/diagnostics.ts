@@ -47,11 +47,11 @@ export function classifyOwnerTrustState(input: OwnerTrustStateInput): OwnerTrust
   if (input.bundleId !== PRODUCTION_BUNDLE_ID || input.trustClass !== "production") return "trusted-signature-missing";
   if (!input.helperPresent || input.helperCode === "native-helper-unavailable") return "helper-missing";
   if (!input.helperOk) return "helper-identity-mismatch";
-  if (input.secureEnclaveHardware === false) return "secure-enclave-unavailable";
   if (input.enrollmentState === "revoked" || input.enrollmentState === "restored-inactive") return "authorization-refused";
+  if (input.pending && !input.refused) return "owner-authorization-pending";
+  if (input.secureEnclaveHardware === false) return "secure-enclave-unavailable";
   if (!input.enrolled) return "owner-not-enrolled";
   if (input.userAuthenticationAvailable === false) return "native-authentication-unavailable";
   if (input.refused) return "authorization-refused";
-  if (input.pending) return "owner-authorization-pending";
   return "ready-for-confirmation";
 }

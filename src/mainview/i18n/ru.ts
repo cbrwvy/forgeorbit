@@ -362,7 +362,7 @@ export const ru = {
   "ownerTrust.action.ready-for-confirmation": "В настройках доступен только предпросмотр без запуска и регистрация ключа. Реальные запуски Разработчика и Ревьюера подтверждаются через macOS при нажатии Start.",
   "ownerTrust.willNotStart": "Реальный внешний процесс провайдера не запустится.",
   "ownerTrust.notAuthenticated": "Аутентификация не выполнена",
-  "ownerTrust.hardwareOnly": "Аппаратно доступен, ключ владельца не создан",
+  "ownerTrust.hardwareOnly": "Совместимая платформа, нет активной регистрации владельца",
   "runtime.approval.title": "Разрешение живого исполнения",
   "runtime.approval.blocked": "Исполнение заблокировано",
   "runtime.approval.provider": "Провайдер и среда",

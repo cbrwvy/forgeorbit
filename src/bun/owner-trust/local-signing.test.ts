@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { HELPER_BUNDLE_RELATIVE_PATH, LOCAL_OWNER_CERT_CN, PRODUCTION_HELPER_ID, TEST_SIGNING_CERT_CN } from "../../shared/owner-trust/signing-policy.ts";
-import { createDisposableCodeSigningIdentity, loginKeychainPath, certificatePins, findCodesigningIdentity } from "../../../scripts/local-owner-identity.ts";
+import { createDisposableCodeSigningIdentity, loginKeychainPath, certificatePins, findCodesigningIdentity, matchingSigningIdentity, checkIdentityBeforeCreation } from "../../../scripts/local-owner-identity.ts";
 import { developmentHelperPath } from "./helper-integrity.ts";
 import { identityFromCodesign, readLocalOwnerAnchor, realUserHome } from "./identity.ts";
 import { evaluateLocalSignature } from "./local-signature.ts";
@@ -14,6 +14,22 @@ function run(command: string[]): { status: number; stdout: string; stderr: strin
   const result = spawnSync(command[0]!, command.slice(1), { encoding: "utf8" });
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
+
+test("signing readiness requires the pinned identity even among duplicate names", () => {
+  const other = "A".repeat(40);
+  const pinned = "b".repeat(40);
+  const name = TEST_SIGNING_CERT_CN;
+  expect(checkIdentityBeforeCreation({ status: 1, stdout: "failed" }, name)).toBe("unknown");
+  expect(checkIdentityBeforeCreation({ status: 0, stdout: "" }, name)).toBe("unknown");
+  expect(checkIdentityBeforeCreation({ status: 0, stdout: `? "${name}"` }, name)).toBe("present");
+  expect(checkIdentityBeforeCreation({ status: 0, stdout: "0 identities found" }, name)).toBe("absent");
+  const first = `  1) ${other} "${TEST_SIGNING_CERT_CN}"`;
+  const second = `  2) ${pinned} "${TEST_SIGNING_CERT_CN}" (CSSMERR_TP_NOT_TRUSTED)`;
+  expect(matchingSigningIdentity(first, TEST_SIGNING_CERT_CN, pinned)).toBeNull();
+  expect(matchingSigningIdentity(second, LOCAL_OWNER_CERT_CN, pinned)).toBeNull();
+  expect(matchingSigningIdentity(second, TEST_SIGNING_CERT_CN, "")).toBeNull();
+  expect(matchingSigningIdentity(first + "\n" + second, TEST_SIGNING_CERT_CN, pinned.toUpperCase())).toBe(second);
+});
 
 // These tests must never change the user's keychain search list or default
 // keychain. codesign --keychain <path> finds the disposable identity without
