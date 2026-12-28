@@ -235,6 +235,17 @@ function taskMoves(db: Database, oldPath: string, newPath: string): Map<string, 
 
 function retirePathApprovals(db: Database, oldPath: string, newPath: string): void {
   const now = Date.now();
+  // These approvals bind an exact directory. Never transfer them to a new
+  // identity or leave them effective for a different project at the old path.
+  if (db.query("SELECT 1 FROM improvement_activations WHERE scope='project' AND project_path IN (?,?) AND status='active'").get(oldPath, newPath)
+      || db.query(`SELECT 1 FROM improvement_candidates WHERE scope='project' AND project_path IN (?,?)
+        AND status IN ('observed','proposed','evaluating','evaluated','approved')`).get(oldPath, newPath)) {
+    conflict("Roll back active project improvements and resolve pending improvement candidates before relinking.");
+  }
+  if (db.query("SELECT 1 FROM project_execution_batches WHERE project_path=? AND status IN ('approved','running','paused')").get(oldPath)
+      || db.query("SELECT 1 FROM assignment_proposals WHERE project_path=? AND status='pending'").get(oldPath)) {
+    conflict("Resolve pending assignments and stop active execution batches before relinking.");
+  }
   // Policy digests cover exact project paths. Never rewrite one or silently
   // revoke a workspace policy that also governs unrelated projects.
   if (db.query(`SELECT 1 FROM autonomy_activations a
@@ -288,6 +299,19 @@ function moveProjectRecords(db: Database, oldPath: string, newPath: string): voi
     conflict("A Brain approval is still being saved. Restart to finish it before relinking this project.");
   }
   const tasks = taskMoves(db, oldPath, newPath);
+  const active = db.query<{ workdir: string | null; employee: string | null; scope: string | null }, [string]>(
+    `SELECT t.workdir, e.id AS employee, e.project_path AS scope FROM employee_task_assignments a
+       LEFT JOIN tasks t ON t.id=a.task_id LEFT JOIN ai_employees e ON e.id=a.employee_id
+      WHERE a.project_path=? AND a.status='active'`,
+  ).all(oldPath);
+  for (const row of active) {
+    if (!row.workdir || !tasks.has(row.workdir) || !row.employee || row.scope !== oldPath) {
+      conflict("Resolve the assignment whose project no longer matches its task or worker before relinking.");
+    }
+  }
+  // Preserve measured history without letting a new occupant inherit its evidence.
+  db.run(`INSERT OR IGNORE INTO relinked_improvement_observations (observation_id)
+          SELECT id FROM improvement_observations WHERE project_path IN (?,?)`, [oldPath, newPath]);
   const beforeMeta = projectMetaKey(oldPath);
   const afterMeta = projectMetaKey(newPath);
   if (db.query("SELECT 1 FROM preferences WHERE key = ?").get(afterMeta)) {
@@ -325,7 +349,18 @@ function moveProjectRecords(db: Database, oldPath: string, newPath: string): voi
     scope_id=CASE WHEN scope_kind='project' AND scope_id=? THEN ? ELSE scope_id END
     WHERE source_project_path=? OR (scope_kind='project' AND scope_id=?)`, [oldPath, newPath, oldPath, newPath, oldPath, oldPath]);
 
+  // Getters verify both the SQL scope and the root identity in serialized
+  // plans. Only the live lookup key moves. Historical events and frozen
+  // launch configurations remain byte-for-byte records of the original path.
+  for (const table of ["project_manager_proposals", "project_execution_batches"]) {
+    if (db.query(`SELECT 1 FROM ${table} WHERE project_path=? AND
+        CASE WHEN json_valid(data) THEN json_extract(data,'$.projectPath') IS NOT ? ELSE 1 END`).get(oldPath, oldPath)) {
+      conflict("Resolve inconsistent project plan records before relinking.");
+    }
+    db.run(`UPDATE ${table} SET data=json_set(data,'$.projectPath',?) WHERE project_path=?`, [newPath, oldPath]);
+  }
   for (const table of [
+    "employee_task_assignments", "assignment_proposals", "task_plan_queues", "improvement_fixtures",
     "cluster_project_memberships", "ai_employees", "project_managers", "project_rules",
     "environment_profiles", "infrastructure_project_links", "infrastructure_project_environments",
     "infrastructure_environment_links", "infra_bindings", "infra_task_gates", "project_account_preferences",

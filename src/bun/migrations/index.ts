@@ -378,4 +378,42 @@ export const migrations: Migration[] = [
         BEGIN SELECT RAISE(ABORT, 'Project relink is pending. Restart to resume recovery.'); END`);
     }
   } },
+  { id: "162_qc_draft_utf16", sql: "", apply(db) {
+    // Legacy drafts used JS slice (UTF-16 code units). SQLite substr counts
+    // Unicode code points, so 160 missed summaries containing astral text.
+    const drafts = db.query<{ id: string; content: string; summary: string }, []>(`
+      SELECT c.id,c.content,o.summary FROM brain_extraction_candidates c
+      JOIN improvement_observations o ON o.project_path=c.scope_id AND c.source_event_id='qc-pattern:' || o.source_id
+      WHERE c.scope_kind='project' AND c.status='candidate' AND c.source_event_kind='head_decision'
+        AND c.kind='observation' AND c.extraction_method='self-improvement' AND c.title='Verified QC failure pattern'
+        AND c.updated_at=c.created_at AND c.confidence=0.8 AND json_valid(c.quality_json)
+        AND c.provenance_json=json_object(
+          'source','self-improvement','verified',json('true'),'establishedFact',json('true'),
+          'note','Stored metrics from the independent checker. This is not a model self-assessment.')
+        AND o.source='qc-review' AND o.role='developer' AND o.origin='production' AND o.synthetic=0 AND o.verified=0
+        AND CASE WHEN json_valid(o.evidence_json) THEN json_extract(o.evidence_json,'$.kind') END='legacy-reviewer-summary'
+    `).all();
+    for (const draft of drafts) {
+      const original = ("Measured record: " + draft.summary).slice(0, 2000);
+      if (draft.content !== Buffer.from(original, "utf8").toString("utf8")) continue;
+      db.run(`UPDATE brain_extraction_candidates
+        SET title='Reviewer observation',content='Reviewer summary: ' || substr(content,length('Measured record: ')+1),
+            confidence=0.4,quality_json=json_set(quality_json,'$.confidence',0.4),
+            provenance_json=json_object(
+              'source','self-improvement','verified',json('false'),'establishedFact',json('false'),
+              'note','A reviewer summary without independent verification.',
+              'previousTitle',title,'previousContent',content,'previousProvenance',json(provenance_json))
+        WHERE id=? AND status='candidate'`, [draft.id]);
+    }
+  } },
+  { id: "163_relinked_improvement_observations", sql: `
+    CREATE TABLE relinked_improvement_observations (
+      observation_id TEXT PRIMARY KEY REFERENCES improvement_observations(id) ON DELETE CASCADE
+    );
+    INSERT INTO relinked_improvement_observations (observation_id)
+      SELECT o.id FROM improvement_observations o
+        JOIN task_quality_reviews q ON o.source='qc-review' AND q.id=o.source_id
+        JOIN tasks t ON t.id=q.task_id
+      WHERE t.workdir<>o.project_path AND instr(t.workdir, rtrim(o.project_path,'/') || '/')<>1;
+  ` },
 ];

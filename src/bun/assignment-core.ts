@@ -357,8 +357,11 @@ export class AssignmentCore {
       return this.pageEvents(events, limit);
     }
     const project = this.requireProject(scope.projectPath);
-    const events = this.eventRows(`WHERE project_path = ?`, [project], limit + 1).filter((event) => {
-      const visibility = this.taskVisibility(event.task_id, event.project_path);
+    const events = this.eventRows(
+      `WHERE assignment_id IN (SELECT id FROM employee_task_assignments WHERE project_path = ?)`,
+      [project], limit + 1,
+    ).filter((event) => {
+      const visibility = this.taskVisibility(event.task_id, project);
       return visibility === "in-project" || visibility === "missing" || visibility === "unattributed";
     });
     return this.pageEvents(events, limit);

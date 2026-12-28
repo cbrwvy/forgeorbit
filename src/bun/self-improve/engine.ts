@@ -5,6 +5,7 @@
  * it on frozen fixtures, and activates only inside an explicit policy.
  * Generated text is never executed and never grants permissions.
  */
+import { createFreshOwnershipResolver } from "../project-ownership.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -279,10 +280,11 @@ export function importRepeatedQcFindings(): number {
   // A review remains a reviewer observation even when several agree.
   const rows = db.query<{
     id: string; project_path: string; task_id: string; implementation_run_id: string;
-    review_run_id: string; findings_json: string;
+    review_run_id: string; findings_json: string; workdir: string;
   }, [string]>(
-    `SELECT q.id,q.project_path,q.task_id,q.implementation_run_id,q.review_run_id,q.findings_json
+    `SELECT q.id,q.project_path,q.task_id,q.implementation_run_id,q.review_run_id,q.findings_json,t.workdir
      FROM task_quality_reviews q
+     JOIN tasks t ON t.id=q.task_id
      JOIN runs i ON i.id=q.implementation_run_id AND i.task_id=q.task_id AND i.qc_review_id IS NULL
      JOIN runs r ON r.id=q.review_run_id AND r.task_id=q.task_id AND r.qc_review_id=q.id
      WHERE q.status='complete' AND q.verdict='CHANGES_REQUESTED' AND q.findings_json IS NOT NULL
@@ -296,7 +298,13 @@ export function importRepeatedQcFindings(): number {
      AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='execution-identity' ELSE 0 END`,
   );
   let created = 0;
+  const resolve = createFreshOwnershipResolver();
   for (const row of rows) {
+    // A review records its original scope. After a move, neither import
+    // it into the reused path nor infer permission to move the observation.
+    const owner = resolve(row.workdir);
+    if (owner.kind === "owned" ? owner.projectPath !== row.project_path
+      : !(owner.kind === "unattributed" && owner.reason === "outside" && row.workdir === row.project_path)) continue;
     // Older reviews have no receipt. Never let an explicit synthetic identity
     // on either side of the review become a production observation.
     if (identities.all(row.review_run_id, row.implementation_run_id)

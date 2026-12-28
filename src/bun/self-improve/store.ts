@@ -231,7 +231,9 @@ export const improvementStore = {
       evidence_kind: string | null;
     }, []>(`SELECT id, role, project_path, fingerprint, summary, verified, synthetic, origin, source, source_id,
              CASE WHEN json_valid(evidence_json) THEN json_extract(evidence_json,'$.kind') END AS evidence_kind
-             FROM improvement_observations`).all();
+             FROM improvement_observations
+             WHERE NOT EXISTS (SELECT 1 FROM relinked_improvement_observations r
+                               WHERE r.observation_id=improvement_observations.id)`).all();
     return rows.map((row) => ({
       id: row.id,
       role: row.role,

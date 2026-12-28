@@ -505,7 +505,7 @@ function policyStillCovers(row: Pick<RequestRow, "project_path">): boolean {
  * rule still wins, Emergency Stop and the project lifecycle still apply, and nothing the caller passes names a command.
  * It never starts a test the policy does not cover and never records a pass it did not observe.
  */
-export async function requestPolicyCoveredTest(input: { taskId: string; policyRevision: number }): Promise<ProjectPermissionRequest> {
+export async function requestPolicyCoveredTest(input: { taskId: string; policyRevision: number }, stillTesting?: () => boolean): Promise<ProjectPermissionRequest> {
   const gate = derivedTarget(input.taskId, null);
   if (!gate.ok) throw new ProjectPermissionError(gate.reason, 409, gate.code);
   const target = gate.target;
@@ -529,7 +529,7 @@ export async function requestPolicyCoveredTest(input: { taskId: string; policyRe
     reason: `Covered by the project's Work independently policy (revision ${input.policyRevision}).`,
   });
   emit(row);
-  await dispatch(row.id);
+  await dispatch(row.id, stillTesting);
   return requestOf(loadRequest(row.id)!);
 }
 
@@ -778,7 +778,7 @@ export function recoverProjectPermissionRequests(): { expired: number; interrupt
  * against fresh state immediately before the process could start; on any
  * mismatch nothing is spawned and the request ends `blocked`.
  */
-async function dispatch(id: string): Promise<void> {
+async function dispatch(id: string, stillTesting?: () => boolean): Promise<void> {
   const row = loadRequest(id);
   if (!row || row.status !== "running") return;
   const block = (reason: string) => finish(id, "blocked", { reason });
@@ -801,6 +801,7 @@ async function dispatch(id: string): Promise<void> {
     return block("The project rule that allowed this was revoked or changed. No process was started.");
   }
   const observed = await withPracticalTestLock(async () => {
+    if (stillTesting && !stillTesting()) return null;
     // The shared lock may have queued this behind another test: look again right before the spawn.
     const again = derivedTarget(row.task_id, target.testPath);
     if (!again.ok || again.target.commandFingerprint !== row.command_fingerprint || again.target.sourceFingerprint !== row.source_fingerprint) return null;

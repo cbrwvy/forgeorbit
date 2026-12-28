@@ -499,3 +499,27 @@ test("no automatic start, retry or account change happens while queues are read,
   expect(store.tasks.get(A)!.column).toBe("backlog");
   expect(store.tasks.get(A)!.runId).toBeNull();
 });
+
+test("relink retains a saved plan and queue order without dispatching", async () => {
+  const fs = await import("node:fs");
+  const { relinkProject } = await import("./project-relink.ts");
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "queue-move-")));
+  const oldPath = path.join(root, "original"), newPath = path.join(root, "moved");
+  try {
+    fs.mkdirSync(oldPath);
+    store.projects.upsert(oldPath, "Moved");
+    const { proposal, taskOf } = await approved(oldPath, [item("a","First"), item("b","Second")]);
+    const a = taskOf("a"), b = taskOf("b");
+    assign(a, oldPath);
+    assign(b, oldPath);
+    must(await saveQueue(oldPath, proposal.id, [b,a]));
+    fs.renameSync(oldPath, newPath);
+    relinkProject({ oldPath, newPath }, { db: store.db, dataDir: store.dataDir });
+    const moved = must(await queues.getQueue(newPath, proposal.id, deps)).queue!;
+    expect(moved.entries.map(entry => entry.title)).toEqual(["Second", "First"]);
+    expect(store.runs.listForTask(a)).toEqual([]);
+    expect(store.runs.listForTask(b)).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true });
+  }
+});

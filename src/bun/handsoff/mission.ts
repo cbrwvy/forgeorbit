@@ -76,7 +76,10 @@ async function complete(taskId: string, canComplete: CompletionCandidate["canCom
     const refusal = completionBlock(candidate, "test");
     if (refusal) return { kind: "held", reason: refusal };
     try {
-      const request = await requestPolicyCoveredTest({ taskId, policyRevision: live.revision });
+      const request = await requestPolicyCoveredTest(
+        { taskId, policyRevision: live.revision },
+        () => !completionBlock(candidate, "test"),
+      );
       if (request.status === "failed") return { kind: "held", reason: "The offline test failed, so nothing was applied." };
       if (request.status === "completed") candidate.requestId = request.id;
       else if (live.policy.requireTest) return { kind: "held", reason: testRequired };

@@ -414,10 +414,18 @@ async function runTest(run: HandsoffRun, task: Task, policy: HandsoffPolicy): Pr
     return "now";
   }
   note(run, "test-started", "Running the project's offline test in the sandbox.");
+  // The test lock and subprocess can outlive a stop or a new implementation.
+  const testing = () => {
+    const current = handsoffStore.getRun(run.id);
+    return !!current && current.finishedAt == null && current.status === "active" && current.stage === "testing"
+      && current.round === run.round && current.state.developerRunId === run.state.developerRunId
+      && !autonomyPolicyStore.readEmergency().active;
+  };
   let request;
   try {
-    request = await requestPolicyCoveredTest({ taskId: task.id, policyRevision: run.policyRevision });
+    request = await requestPolicyCoveredTest({ taskId: task.id, policyRevision: run.policyRevision }, testing);
   } catch (error) {
+    if (!testing()) return "idle";
     if (error instanceof ProjectPermissionError && error.code === "test") {
       note(run, "test-finished", "No test ran: the change contains no single test file.");
       return afterTestResult(run, task, policy, { state: "not-run", command: null, summary: "No single test file was found in the change." }, fingerprint);
@@ -427,6 +435,7 @@ async function runTest(run: HandsoffRun, task: Task, policy: HandsoffPolicy): Pr
     note(run, "test-finished", `The offline test could not run: ${reasonText(error)}`);
     return afterTestResult(run, task, policy, { state: "unavailable", command: null, summary: reasonText(error) }, fingerprint);
   }
+  if (!testing()) return "idle";
   const summary = request.summary ?? request.reason ?? null;
   if (request.status === "completed" || request.status === "failed") {
     const passed = request.status === "completed" && request.exitCode === 0;
@@ -637,11 +646,14 @@ async function closeWork(run: HandsoffRun, task: Task, policy: HandsoffPolicy, d
   if (!policy.autoDone) return finish(run, "awaiting-accept", "The work is finished and checked. Accepting it stays with you.", result);
   const refusal = completionBlock(completionCandidate(run), "done");
   if (refusal) return block(run, refusal === testRequired ? "test-blocked" : "done-refused", refusal, "open-task");
-  const done = acceptAuthorizedTaskDone(task.id);
-  if (!done.ok || done.task.column !== "done") {
-    return block(save(run, { result }), "done-refused", `The task could not be marked Done: ${done.ok ? "it did not reach Done" : done.reason}`, "open-task");
-  }
-  return finish(run, "done", delivery === "applied" ? "Applied to the project folder and marked Done." : "Checked and marked Done.", result);
+  // Board acceptance and the terminal run/event must survive a restart together.
+  return db.transaction((): Next => {
+    const done = acceptAuthorizedTaskDone(task.id);
+    if (!done.ok || done.task.column !== "done") {
+      return block(save(run, { result }), "done-refused", `The task could not be marked Done: ${done.ok ? "it did not reach Done" : done.reason}`, "open-task");
+    }
+    return finish(run, "done", delivery === "applied" ? "Applied to the project folder and marked Done." : "Checked and marked Done.", result);
+  }).immediate();
 }
 
 /* ------------------------------------------------------------------------------------------- the step */

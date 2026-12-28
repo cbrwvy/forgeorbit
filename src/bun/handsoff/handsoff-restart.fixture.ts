@@ -27,13 +27,14 @@ const append = handsoffStore.appendEvent.bind(handsoffStore);
 handsoffStore.appendEvent = (run, kind, ...rest) => {
   append(run, kind, ...rest);
   if (run.taskId !== taskId) return;
+  if (phase === "during-done" && kind === "done") process.exit(90);
   if (phase === "after-apply" && kind === "applied") process.exit(87);
   if (kind === "needs-owner" || kind === "done" || kind === "failed" || kind === "cancelled") {
     if (phase !== "recover") {
       console.error("Task settled before interruption", kind, handsoffStore.getRun(run.id)?.blocker);
       process.exit(88);
     }
-    process.exit(0);
+    queueMicrotask(() => process.exit(0));
   }
 };
 
@@ -45,7 +46,7 @@ if (phase === "recover") {
     await Promise.all([driver.wake(run.id), driver.wake(run.id)]);
     process.exit(0);
   }
-} else if (phase === "before-write" || phase === "after-apply") {
+} else if (phase === "before-write" || phase === "after-apply" || phase === "during-done") {
   if (phase === "before-write") __testing.beforePublishWrite = () => process.exit(86);
   driver.submitTask(taskId);
 } else {

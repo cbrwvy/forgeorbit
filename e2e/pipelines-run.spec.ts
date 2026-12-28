@@ -384,6 +384,13 @@ test.describe("pipelines run: executing a run", () => {
 
     const historyRows = page.locator('[data-testid="pipeline-run-history-row"]');
     await expect(historyRows).toHaveCount(3);
+    const outcome = historyRows.first().getByRole("button").first();
+    await expect(outcome).toContainText(/succeeded · (?:\d+m )?\d+s/);
+    await page.keyboard.press("Alt+Shift+L");
+    await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+    await expect(outcome).toContainText(/Успешно · (?:\d+ мин )?\d+ с/);
+    await page.keyboard.press("Alt+Shift+L");
+    await expect(outcome).toContainText(/succeeded · (?:\d+m )?\d+s/);
     // 65f8a75 added a response-kind chip under each row's toggle button
     // (`responseKind` is now stamped on every settled record, not just a
     // reminded one), which grew the row's height enough that a plain

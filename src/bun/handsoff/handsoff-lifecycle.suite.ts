@@ -130,7 +130,7 @@ const runOf = (taskId: string) => handsoff.handsoffStore.latestRunForTask(taskId
 const settledRun = (taskId: string, timeoutMs = 30_000) =>
   until(() => { const run = handsoff.handsoffStore.latestRunForTask(taskId); return run && (run.finishedAt != null || run.status === "needs-owner" || run.status === "stopped" || run.status === "waiting") ? run : null; }, timeoutMs, `run of ${taskId} to settle`);
 
-function runDriverProcess(taskId: string, phase: "before-write" | "after-apply" | "recover") {
+function runDriverProcess(taskId: string, phase: "before-write" | "after-apply" | "during-done" | "recover") {
   const child = spawnSync(process.execPath, ["--no-env-file", path.join(import.meta.dir, "handsoff-restart.fixture.ts"), taskId, phase], {
     env: {
       HOME: root, CFFIXED_USER_HOME: root, TMPDIR: root, PATH: process.env.PATH, NODE_ENV: "test",
@@ -143,10 +143,10 @@ function runDriverProcess(taskId: string, phase: "before-write" | "after-apply" 
     timeout: 35_000,
   });
   if (child.error) throw child.error;
-  expect(child.status, child.stderr.toString().slice(-1200)).toBe(phase === "recover" ? 0 : phase === "before-write" ? 86 : 87);
+  expect(child.status, child.stderr.toString().slice(-1200)).toBe(phase === "recover" ? 0 : phase === "before-write" ? 86 : phase === "during-done" ? 90 : 87);
 }
 
-for (const phase of ["before-write", "after-apply"] as const) {
+for (const phase of ["before-write", "after-apply", "during-done"] as const) {
   for (const evidence of ["valid", "interrupted"] as const) {
     test(`038 reopen ${phase} with ${evidence} test evidence, then replay`, async () => {
       const { getTaskWorkspace } = await import("../task-workspace.ts");
@@ -183,7 +183,7 @@ for (const phase of ["before-write", "after-apply"] as const) {
         if (published) expect(readProject(project, "src/profile.test.ts")).toBe(PASSING.writes[1]!.contents);
         else expect(existsSync(path.join(project, "src/profile.test.ts"))).toBe(false);
       };
-      verify(phase === "after-apply", false);
+      verify(phase !== "before-write", false);
       const valid = evidence === "valid";
       if (!valid) {
         expect(store.db.run("UPDATE project_permission_requests SET status='interrupted', exit_code=NULL WHERE id=?", [run.state.testAuthorizationId]).changes).toBe(1);
@@ -192,7 +192,7 @@ for (const phase of ["before-write", "after-apply"] as const) {
         runDriverProcess(id, "recover");
         expect(runOf(id)).toMatchObject({ id: run.id, status: valid ? "done" : "needs-owner" });
         if (!valid) expect(runOf(id).blocker?.code).toBe("test-blocked");
-        verify(valid || phase === "after-apply", valid);
+        verify(valid || phase !== "before-write", valid);
       }
     }, 110_000);
   }
@@ -867,3 +867,68 @@ for (const route of ["direct", "objective"] as const) {
     }
   }
 }
+
+for (const reason of ["cancel", "emergency"] as const) {
+  test(`late successful offline test cannot undo ${reason}`, async () => {
+    const project = await makeProject();
+    team(project);
+    await enable(project, { requireTest: true });
+    setVerdicts("PASS|ok");
+    const id = await makeTask(project);
+    const { subscribeAppEvents } = await import("../quit-guard.ts");
+    let stopped: Promise<unknown> | undefined;
+    const unsubscribe = subscribeAppEvents(event => {
+      if (event.type !== "project_permission" || event.projectPath !== project || event.status !== "completed" || stopped) return;
+      if (reason === "cancel") stopped = driver.cancelHandsoffRun(runOf(id).id);
+      else {
+        autonomyPolicyStore.writeEmergency(true, "test", []);
+        stopped = driver.stopHandsoffForEmergency("test");
+        clearEmergencyStop();
+      }
+    });
+    try {
+      driver.submitTask(id);
+      await until(() => !!stopped, 30000, "successful test");
+      await stopped;
+      const runId = runOf(id).id;
+      await driver.settled(runId);
+      driver.recoverHandsoff();
+      await driver.wake(runId);
+      await driver.settled(runId);
+      expect(runOf(id)).toMatchObject(reason === "emergency"
+        ? { status: "stopped", stage: "testing", finishedAt: null }
+        : { status: "cancelled", stage: "finished" });
+      expect(store.taskQualityReviews.listForTask(id)).toEqual([]);
+      expect(readProject(project, "src/profile.ts")).toBe(BASELINE);
+    } finally {
+      unsubscribe();
+      clearEmergencyStop();
+    }
+  }, 60000);
+}
+
+test("an Objective losing permission while queued never starts its test", async () => {
+  const { handsoffCompleteMissionTask } = await import("./mission.ts");
+  const { withPracticalTestLock } = await import("../autonomy/observed-test.ts");
+  const project = await makeProject();
+  team(project);
+  const original = readProject(project, "src/profile.ts");
+  await enable(project, { autoApply: false, runOfflineTests: false, requireTest: false });
+  setVerdicts("PASS|Independent review.");
+  const id = await makeTask(project);
+  driver.submitTask(id);
+  expect((await settledRun(id)).status).toBe("ready-to-apply");
+  await enable(project, { requireTest: true, runOfflineTests: true });
+  let eligible = true;
+  let pending!: ReturnType<typeof handsoffCompleteMissionTask>;
+  await withPracticalTestLock(async () => {
+    pending = handsoffCompleteMissionTask(id, () => eligible);
+    await until(() => !!store.db.query("SELECT id FROM project_permission_requests WHERE task_id=?").get(id), 5000, "queued test");
+    eligible = false;
+  });
+  expect((await pending).kind).toBe("held");
+  expect(store.db.query("SELECT status, exit_code FROM project_permission_requests WHERE task_id=?").all(id))
+    .toEqual([{ status: "blocked", exit_code: null }]);
+  expect(readProject(project, "src/profile.ts")).toBe(original);
+  expect(store.tasks.get(id)!.column).not.toBe("done");
+}, 45000);

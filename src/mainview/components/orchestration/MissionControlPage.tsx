@@ -188,23 +188,23 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
     }
   };
 
-  // Group tasks by project
+  const filteredTasks = useMemo(() => {
+    const query = searchFilter.trim().toLowerCase();
+    return (currentMission?.plan.tasks ?? []).filter(task =>
+      (selectedPhaseFilter === "all" || task.phase === selectedPhaseFilter) &&
+      (!query || task.taskTitle.toLowerCase().includes(query) || task.projectPath.toLowerCase().includes(query))
+    );
+  }, [currentMission, searchFilter, selectedPhaseFilter]);
+
   const tasksByProject = useMemo(() => {
-    if (!currentMission) return new Map<string, MissionTaskPlan[]>();
     const map = new Map<string, MissionTaskPlan[]>();
-    for (const task of currentMission.plan.tasks) {
-      if (searchFilter && !task.taskTitle.toLowerCase().includes(searchFilter.toLowerCase()) && !task.projectPath.toLowerCase().includes(searchFilter.toLowerCase())) {
-        continue;
-      }
-      if (selectedPhaseFilter !== "all" && task.phase !== selectedPhaseFilter) {
-        continue;
-      }
+    for (const task of filteredTasks) {
       const list = map.get(task.projectPath) || [];
       list.push(task);
       map.set(task.projectPath, list);
     }
     return map;
-  }, [currentMission, searchFilter, selectedPhaseFilter]);
+  }, [filteredTasks]);
 
   const statusTone: Record<MissionStatus, BadgeProps["variant"]> = {
     draft: "warning",
@@ -234,6 +234,13 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
   const phaseLabel = (phase: string) => {
     const key = `mc.phase.${phase}`;
     return Object.hasOwn(phaseTone, phase) ? tr(key as TranslationKey) : phase;
+  };
+  const queueState = (task: MissionTaskPlan) => {
+    if (task.recovery === "interrupted-launch") return tr("mc.recovery.interrupted");
+    if (task.recovery === "uncertain-outcome") return tr("mc.recovery.uncertain");
+    // A mission phase alone cannot establish board completion, QC or provider failure.
+    if (["completed", "failed", "awaiting_owner"].includes(task.phase)) return phaseLabel(task.phase);
+    return tr(`runtime.state.${ownerExecutionState({ phase: task.phase, reworkEpoch: task.reworkEpoch })}` as TranslationKey);
   };
   const projectName = (path: string) => projects.find((project) => project.path === path)?.name || path.split("/").pop() || path;
   // A dependency names tasks by id; show the title when the plan knows it, the id otherwise.
@@ -508,7 +515,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
       </div>}
 
       {/* Filters */}
-      {!currentMission?.plan.objective && <div className="flex flex-wrap items-center gap-3">
+      {(activeTab === "projects" || activeTab === "queue") && !currentMission?.plan.objective && <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px] max-w-sm">
           <Search className="size-3.5 absolute left-2.5 top-2.5 text-muted-foreground" />
           <Input
@@ -611,7 +618,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
       {activeTab === "queue" && currentMission && !currentMission.plan.objective && (
         <div className="space-y-2">
           <RuntimeSafetyNotice liveTestId="mission-queue-live-unavailable" />
-          {currentMission.plan.tasks.map((task) => (
+          {filteredTasks.map((task) => (
             <div
               key={task.taskId}
               className="rounded border border-border/70 bg-card/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -629,7 +636,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
                   {tr("mc.projectLine", { name: task.projectPath.split("/").pop() ?? task.projectPath })} · {task.specialistRole}
                 </div>
                 <p className="text-[11px] font-medium" data-testid={`mission-task-state-${task.taskId}`}>
-                  {tr(`runtime.state.${ownerExecutionState({ phase: task.phase, reworkEpoch: task.reworkEpoch })}` as TranslationKey)}
+                  {queueState(task)}
                   {(task.phase === "running" || task.phase === "starting" || task.phase === "qc_running") && ` · ${tr("runtime.recorded_driver")}`}
                 </p>
                 {task.accountLimit && <MissionAccountLimitNotice mission={currentMission} task={task} onChanged={() => void loadData()} />}
@@ -638,7 +645,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
                     {tr(`d6.wait.${task.waitingOn}` as TranslationKey)}
                   </p>
                 )}
-                {task.phaseReason && !task.accountLimit && <div className="text-[11px] text-muted-foreground">{task.phase === "blocked" && task.reviewerRecovery === "manual-review" ? tr("missions.review_budget") : task.phaseReason}</div>}
+                {task.phaseReason && !task.recovery && !task.accountLimit && <div className="text-[11px] text-muted-foreground">{task.phase === "blocked" && task.reviewerRecovery === "manual-review" ? tr("missions.review_budget") : task.phaseReason}</div>}
                 {task.blockers && task.blockers.length > 0 && (
                   <div className="text-[11px] text-danger font-medium">
                     {tr("mc.blockers", { list: task.blockers.join("; ") })}

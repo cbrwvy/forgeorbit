@@ -108,32 +108,37 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
     // A reviewer the Owner stopped, or that hit its time limit, did not fail: say so, and never invent a verdict.
     const summary = missionStopped ? "The mission stopped before the review settled. No verdict was accepted." : stoppedReviewSummary(runTerminations.get(runId), runStatus)
       ?? reviewerProcessFailure(review.reviewerHarness, review.reviewerModel, runId);
-    taskQualityReviews.complete(reviewId, {
-      verdict: null,
-      summary,
-      findings: [],
-      feedback: null,
-      completedAt: Date.now(),
-      status: "complete",
-    });
-    restoreConfig(review.taskId, saved);
-    const state = parseQcState(tasks.get(review.taskId)?.qcState ?? null);
-    writeQcState(review.taskId, withExtensionOutcome({
-      ...state,
-      activeReviewId: null,
-      awaitingOwnerApproval: false,
-      latestVerdict: null,
-      roundCount: Math.max(state.roundCount, review.round),
-    }, reviewId, "none"));
     const recoveryId = recoveryGrantIdForReview(reviewId);
-    if (recoveryId) {
+    // Recovery treats a terminal review as settled. Persist the board and
+    // Developer configuration in the same commit as the terminal marker.
+    db.transaction(() => {
+      taskQualityReviews.complete(reviewId, {
+        verdict: null,
+        summary,
+        findings: [],
+        feedback: null,
+        completedAt: Date.now(),
+        status: "complete",
+      });
+      restoreConfig(review.taskId, saved);
+      const state = parseQcState(tasks.get(review.taskId)?.qcState ?? null);
+      writeQcState(review.taskId, withExtensionOutcome({
+        ...state,
+        activeReviewId: null,
+        awaitingOwnerApproval: false,
+        latestVerdict: null,
+        roundCount: Math.max(state.roundCount, review.round),
+      }, reviewId, "none"));
       const current = tasks.get(review.taskId);
-      if (current && current.column !== "blocked" && current.column !== "done") moveTaskColumn(review.taskId, "blocked");
+      if (current && (recoveryId || current.runId === runId) && current.column !== "blocked" && current.column !== "done") {
+        moveTaskColumn(review.taskId, "blocked");
+      }
+    }).immediate();
+    if (recoveryId) {
       const { noteRecoverySettled } = await import("./qc-recovery.ts");
       noteRecoverySettled(recoveryId, null, runStatus);
       return;
     }
-    if (task.runId === runId) moveTaskColumn(review.taskId, "blocked");
     const workflow = await import("./pm-orchestrated-workflow.ts");
     await workflow.onOrchestratedQcSettled(review.taskId, reviewId, null, runStatus, summary);
     return;

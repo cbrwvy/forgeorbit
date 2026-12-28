@@ -135,6 +135,17 @@ for (const locale of ["en", "ru"] as const) {
     const blocked = page.getByTestId("mission-task-" + task);
     await expect(blocked).toContainText(locale === "en" ? "start a manual review" : "запустите проверку вручную");
     await expect(blocked).not.toContainText("already consumed");
+    const search = page.getByPlaceholder(locale === "en" ? "Search projects or tasks..." : "Поиск по проектам и задачам…");
+    const phase = page.getByLabel(locale === "en" ? "All Phases" : "Все стадии");
+    await search.fill("absent-task-in-this-queue");
+    await expect(blocked).toHaveCount(0);
+    await search.fill("");
+    await expect(blocked).toBeVisible();
+    await phase.selectOption("completed");
+    await expect(blocked).toHaveCount(0);
+    await phase.selectOption("blocked");
+    await expect(blocked).toBeVisible();
+    await phase.selectOption("all");
     await blocked.scrollIntoViewIfNeeded();
     await screenshot("blocked");
     expect(await taskRuns(task)).toHaveLength(1);
@@ -160,5 +171,21 @@ for (const locale of ["en", "ru"] as const) {
     }
     expect(await taskRuns(task)).toHaveLength(1);
     expect(readFileSync(join(project, "README.md"), "utf8")).toBe("Original\n");
+
+    // A plan snapshot does not contain the board or QC verdict. Recovery is
+    // a separate action from accepting a completed review.
+    const snapshot = await readMission(allowed.mission.id);
+    const first = snapshot.plan.tasks[0]!;
+    await page.getByTestId("tab-queue").click();
+    const state = page.getByTestId("mission-task-state-" + first.taskId);
+    await expect(state).toHaveText(locale === "en" ? "Completed" : "Завершена");
+    await page.route("**/api/orchestration/missions", route => route.fulfill({ json: { missions: [snapshot] } }));
+    first.phase = "awaiting_owner";
+    first.recovery = "interrupted-launch";
+    first.phaseReason = "Internal launch diagnostic";
+    await expect(state).toContainText(locale === "en" ? "Launch interrupted" : "Запуск прерван", { timeout: 10000 });
+    await expect(page.getByTestId("mission-task-" + first.taskId)).not.toContainText(first.phaseReason);
+    first.recovery = "uncertain-outcome";
+    await expect(state).toContainText(locale === "en" ? "Outcome unknown" : "Результат неизвестен", { timeout: 10000 });
   });
 }

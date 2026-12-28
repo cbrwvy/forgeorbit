@@ -759,6 +759,24 @@ describe("requestRetentionPass / configuredRetentionDays", () => {
     expect(ret.configuredRetentionDays()).toBe(45);
   });
 
+  test("a preference request during a manual pass is drained once", async () => {
+    const log = silenceLog();
+    try {
+      seedTask(Date.now() - 40 * DAY, { heavy: 60 });
+      const manual = ret.runArchivedHistoryRetentionPass({ days: 30, sliceMs: 1 });
+      expect(ret.isRetentionRunning()).toBe(true);
+      ret.requestRetentionPass();
+      await sleep(15);
+      expect(ret.isRetentionRunning()).toBe(true);
+      await manual;
+      await until(() => !ret.isRetentionRunning(), "retention to drain");
+      const passes = log.mock.calls.filter(([line]) => String(line).startsWith("[agetor] retention: trimmed"));
+      expect(passes).toHaveLength(2);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test("a request while a pass is running queues exactly one re-run", async () => {
     const log = silenceLog();
     const passLines = () =>

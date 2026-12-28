@@ -674,3 +674,31 @@ test("the manager prompt team lists only active workers of the project and who h
   expect(team.map((member) => [member.name, member.jobTitle, member.openAssignments])).toEqual([["Ada", "Backend Engineer", 1]]);
   expect(assignees.get(taskId)).toBe("Ada");
 });
+
+test("relink keeps the approved assignment and proposal with their project", async () => {
+  const fs = await import("node:fs");
+  const { relinkProject } = await import("./project-relink.ts");
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "assignment-move-")));
+  const oldPath = path.join(root, "original"), newPath = path.join(root, "moved");
+  try {
+    mkdirSync(oldPath);
+    project(oldPath, "Moved");
+    const { assignments, proposals } = cores();
+    const id = addTask(oldPath);
+    const proposal = proposals.create(id, worker(oldPath, "Ada").id, "Fits QA");
+    proposals.approve(proposal.id, approveBody(proposal));
+    expect(assignments.forProject(oldPath)).toHaveLength(1);
+    fs.renameSync(oldPath, newPath);
+    relinkProject({ oldPath, newPath }, { db, dataDir: isolated });
+    expect(assignments.forProject(newPath)).toHaveLength(1);
+    expect(assignments.history({ projectPath: newPath }).events.map(event => event.taskId)).toEqual([id]);
+    expect(proposals.list({ projectPath: newPath }).proposals.map(item => item.id)).toEqual([proposal.id]);
+    mkdirSync(oldPath);
+    project(oldPath, "Unrelated");
+    expect(assignments.forProject(oldPath)).toEqual([]);
+    expect(assignments.history({ projectPath: oldPath }).events).toEqual([]);
+    expect(proposals.list({ projectPath: oldPath }).proposals).toEqual([]);
+  } finally {
+    fs.rmSync(root, { recursive: true });
+  }
+});

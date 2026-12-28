@@ -82,6 +82,22 @@ function uncertain(id: string) {
   return outcome === "unconfirmed" || outcome === "recovered-alive" || outcome === "recovered-unknown";
 }
 
+/** Restart can fall between the terminal run write and its asynchronous QC callback. */
+export async function recoverStoppedReviews(): Promise<void> {
+  const stops = db.query<{ run_id: string; task_id: string }, []>(
+    "SELECT run_id, task_id FROM autonomy_run_stops WHERE settled_at IS NULL",
+  ).all();
+  if (!stops.length) return;
+  const { settleQcReviewRun } = await import("../task-quality-control-settle.ts");
+  for (const stop of stops) {
+    const run = runs.get(stop.run_id);
+    if (!run?.qcReviewId || run.taskId !== stop.task_id || run.status === "running" || uncertain(run.id)) continue;
+    const review = taskQualityReviews.get(run.qcReviewId);
+    if (review?.status !== "running" || review.reviewRunId !== run.id || review.taskId !== stop.task_id) continue;
+    await settleQcReviewRun(run.id, "cancelled");
+  }
+}
+
 /** Called on run settlement and after orphan recovery, even when normal scheduler ticks skip this mission. */
 export function settleMissionStops(store: MissionStore, runId?: string) {
   const rows = db.query<{run_id: string; mission_id: string; task_id: string}, [string | null, string | null]>(

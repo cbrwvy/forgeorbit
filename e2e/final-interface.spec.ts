@@ -300,3 +300,31 @@ for (const width of [390, 1280]) for (const theme of ["light", "dark"] as const)
     expect(await api(request, b, "GET", `/tasks/${task.id}/runs`)).toHaveLength(1);
   });
 }
+
+test("a rejected task creation preserves the editable draft until a successful retry", async ({ page, request, companyBackend: b }) => {
+  const dir = await registerProject(request, b, "Draft retry");
+  await gotoApp(page, b.bootBase);
+  await projectNav(page, dir, "board");
+  const panel = page.getByTestId("new-task-panel");
+  await openNewTaskAdvanced(panel);
+  const title = page.getByPlaceholder("Short description");
+  const prompt = page.getByTestId("prompt-textarea");
+  const submit = panel.getByRole("button", { name: "To backlog" });
+  await title.fill("Keep my task");
+  await prompt.fill("Preserve this draft · Сохранить");
+  let rejected = false;
+  await page.route("**/tasks", async route => {
+    if (route.request().method() !== "POST" || rejected) return route.continue();
+    rejected = true;
+    await route.fulfill({ status: 409, json: { error: "Synthetic create refusal" } });
+  });
+  await submit.click();
+  await expect(page.getByText("Synthetic create refusal", { exact: false }).first()).toBeVisible();
+  await expect(title).toHaveValue("Keep my task");
+  await expect(prompt).toHaveValue("Preserve this draft · Сохранить");
+  expect(await api(request, b, "GET", "/tasks")).toEqual([]);
+  await submit.click();
+  await expect.poll(async () => await api(request, b, "GET", "/tasks")).toEqual([
+    expect.objectContaining({ title: "Keep my task", prompt: "Preserve this draft · Сохранить", column: "backlog" }),
+  ]);
+});

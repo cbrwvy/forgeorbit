@@ -2922,6 +2922,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task) =
           projects={projects.map((project) => ({ path: project.path, name: projectLabel(project) }))}
           onRecurringCreated={() => { void refresh(); }}
           onSubmit={async (input, { start }) => {
+            let persisted = false;
             try {
               setError(null);
               // "Run task" creates the row in `ready` (so it's briefly visible in
@@ -2932,6 +2933,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task) =
                 ...input,
                 column: start ? "ready" : "backlog",
               });
+              persisted = true;
               // The server makes the branch unique within the repo, so the
               // pinned name can differ from what the sidebar showed (a
               // same-name task already exists). Surface the final name rather
@@ -2952,6 +2954,8 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task) =
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e));
             }
+            // A failed refresh or launch must not invite a duplicate creation.
+            return persisted;
           }}
         />
         <main inert={compactLayout && compactPanel !== null} className="shell-island flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="shell-island">

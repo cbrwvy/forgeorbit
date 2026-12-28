@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedReviewerFinding } from "./qc-fixture.ts";
@@ -14,6 +14,7 @@ process.env.FORGEORBIT_EMBEDDING_MODEL_ROOT = join(root, "absent");
 const { db, projects, taskQualityReviews: reviews, runs, tasks } = await import("../db.ts");
 const { settleQcReviewRun } = await import("../task-quality-control-settle.ts");
 const engine = await import("./engine.ts");
+const { relinkProject } = await import("../project-relink.ts");
 const summary = "Validation unavailable. The test fixture was offline. No code finding.";
 const projectPath = join(root, "project");
 mkdirSync(projectPath);
@@ -111,6 +112,14 @@ test("017 attributable findings support a hypothesis but never claim checker mea
   expect(engine.approveImprovementCandidate(next!.id, "owner").status).toBe("approved");
   expect(engine.activateImprovementCandidate(next!.id, { actor: "owner" }).status).toBe("monitoring");
   expect(engine.activeImprovementSnapshot({ projectPath, role: "developer" }).versions.map(row => row.version)).toEqual([3]);
+  const target = realpathSync(mkdtempSync(join(tmpdir(), "qc-guidance-")));
+  try {
+    expect(() => relinkProject({ oldPath: projectPath, newPath: target }, { db, dataDir: root })).toThrow(/improvement/i);
+    expect(projects.get(projectPath)).not.toBeNull();
+    expect(projects.get(target)).toBeNull();
+  } finally {
+    rmSync(target, { recursive: true });
+  }
   expect(engine.rollbackImprovementCandidate(next!.id, "Fixture rollback").status).toBe("rolled_back");
   expect(engine.activeImprovementSnapshot({ projectPath, role: "developer" }).versions).toHaveLength(0);
   expect(db.query("PRAGMA foreign_key_check").all()).toHaveLength(0);
@@ -120,10 +129,12 @@ test("160 corrects exact importer signatures once and preserves other measuremen
   const app = new Database(":memory:");
   try {
     migrate(app, migrations.slice(0, migrations.findIndex(m => m.id === "160_qc_observation_origin")));
-    for (const id of ["legacy", "edited", "approved", "checker"]) {
+    for (const id of ["legacy", "edited", "approved", "checker", "long", "long-edit"]) {
+      const text = id.startsWith("long") ? "😀" + "x".repeat(2100) : summary;
+      const original = ("Measured record: " + text).slice(0, 2000);
       app.run(`INSERT INTO improvement_observations (id,role,project_path,fingerprint,summary,verified,synthetic,origin,source,source_id,evidence_json,created_at)
         VALUES (?,'developer','/fixture','summary',?,1,0,'production',?,?,?,1)`, [
-        id, summary, id === "checker" ? "practical-test" : "qc-review", id, JSON.stringify({ reviewId: id, verdict: "BLOCKED" }),
+        id, text, id === "checker" ? "practical-test" : "qc-review", id, JSON.stringify({ reviewId: id, verdict: "BLOCKED" }),
       ]);
       const provenance = JSON.stringify({
         source: "self-improvement", verified: true, establishedFact: true,
@@ -133,15 +144,65 @@ test("160 corrects exact importer signatures once and preserves other measuremen
         id,status,source_event_kind,source_event_id,source_record_ids_json,scope_kind,scope_id,title,kind,content,confidence,
         extraction_method,provenance_json,quality_json,related_memory_ids_json,created_at,updated_at)
         VALUES (?,?,'head_decision',?,'[]','project','/fixture','Verified QC failure pattern','observation',?,0.8,'self-improvement',?,'{}','[]',1,1)`, [
-        id, id === "approved" ? "approved" : "candidate", "qc-pattern:" + id, id === "edited" ? "Saved owner changes" : "Measured record: " + summary, provenance,
+        id, id === "approved" ? "approved" : "candidate", "qc-pattern:" + id, id === "edited" ? "Saved owner changes" : id === "long-edit" ? original.slice(0, -1) + "!" : original, provenance,
       ]);
     }
     migrate(app, migrations);
     expect(migrate(app, migrations)).toEqual([]);
     expect(app.query("SELECT id FROM improvement_observations WHERE verified=1").all()).toEqual([{ id: "checker" }]);
-    expect(app.query("SELECT id FROM brain_extraction_candidates WHERE title='Reviewer observation'").all()).toEqual([{ id: "legacy" }]);
+    expect(app.query("SELECT id FROM brain_extraction_candidates WHERE title='Reviewer observation' ORDER BY id").all()).toEqual([{ id: "legacy" }, { id: "long" }]);
     expect(app.query("SELECT content FROM brain_extraction_candidates WHERE id='edited'").get()).toEqual({ content: "Saved owner changes" });
   } finally {
     app.close();
+  }
+});
+
+test("historical reviews cannot seed new guidance in a reused project path", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "qc-scope-")));
+  const oldPath = join(base, "before"), newPath = join(base, "after");
+  try {
+    mkdirSync(oldPath);
+    projects.upsert(oldPath, "Before");
+    const review = seedReviewerFinding(db, oldPath, "Skipped an important input check");
+    renameSync(oldPath, newPath);
+    relinkProject({ oldPath, newPath }, { db, dataDir: root });
+    mkdirSync(oldPath);
+    projects.upsert(oldPath, "Unrelated");
+    engine.setImprovementControl({ enabled: true });
+    discover();
+    expect(db.query("SELECT id FROM improvement_observations WHERE source_id=? AND project_path=?").all(review, oldPath)).toEqual([]);
+    expect(db.query("SELECT id FROM brain_extraction_candidates WHERE source_event_id=? AND scope_id=?").all("qc-pattern:" + review, oldPath)).toEqual([]);
+    expect(reviews.get(review)?.projectPath).toBe(oldPath);
+  } finally {
+    rmSync(base, { recursive: true });
+  }
+});
+
+test("previously imported evidence and private fixtures stay separate after path reuse", async () => {
+  const { improvementStore } = await import("./store.ts");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "qc-imported-")));
+  const oldPath = join(base, "before"), newPath = join(base, "after");
+  const action = "Developer skipped validation for an imported parameter";
+  try {
+    mkdirSync(oldPath);
+    projects.upsert(oldPath, "Before");
+    engine.setImprovementControl({ enabled: true });
+    const review = seedReviewerFinding(db, oldPath, action);
+    discover();
+    const fixture = improvementStore.insertFixture({
+      role: "developer", projectPath: oldPath, heldOut: true, name: "private",
+      mustInclude: ["parameter"], mustNotInclude: [], fingerprint: action, createdAt: Date.now(),
+    });
+    renameSync(oldPath, newPath);
+    relinkProject({ oldPath, newPath }, { db, dataDir: root });
+    mkdirSync(oldPath);
+    projects.upsert(oldPath, "Unrelated");
+    seedReviewerFinding(db, oldPath, action);
+    expect(discover().filter(row => row.projectPath === oldPath)).toEqual([]);
+    expect(improvementStore.fixturesFor("developer", oldPath).map(row => row.id)).not.toContain(fixture);
+    expect(improvementStore.fixturesFor("developer", newPath).map(row => row.id)).toContain(fixture);
+    expect(db.query("SELECT project_path FROM improvement_observations WHERE source_id=?").get(review)).toEqual({ project_path: oldPath });
+  } finally {
+    rmSync(base, { recursive: true });
   }
 });

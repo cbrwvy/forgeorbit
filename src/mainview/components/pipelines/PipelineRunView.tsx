@@ -192,13 +192,23 @@ function formatClockTime(ts: number): string {
   return new Date(ts).toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 
+function outcomeLabel(outcome: PipelineStepRecord["outcome"]): string {
+  switch (outcome) {
+    case "succeeded": return tr("pipeline.historySucceeded");
+    case "failed": return tr("pipeline.historyFailed");
+    case "cancelled": return tr("pipeline.historyCancelled");
+    case "advanced-manually": return tr("pipeline.historyAdvanced");
+    case null: return "…";
+  }
+}
+
 function formatDuration(ms: number): string {
   if (ms < 0) return "—";
   const totalSeconds = Math.round(ms / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60) return tr("pipeline.durationSeconds", { seconds: totalSeconds });
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return `${minutes}m ${seconds}s`;
+  return tr("pipeline.durationMinutes", { minutes, seconds });
 }
 
 /** Any execution's step task is actively running, or blocked with a
@@ -1174,7 +1184,7 @@ function HistoryRow({ record, graph }: { record: PipelineStepRecord; graph: Pipe
           #{record.seq} {stepName}
         </span>
         <span className="shrink-0 text-muted-foreground">
-          {record.outcome ?? "…"} · {duration}
+          {outcomeLabel(record.outcome)} · {duration}
         </span>
       </button>
       {(kindInfo || record.reminder) && (

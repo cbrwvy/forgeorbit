@@ -125,7 +125,7 @@ interface Props {
       pipelineId?: string;
     },
     options: { start: boolean },
-  ) => void;
+  ) => Promise<boolean>;
   agents: AgentStatus[];
   /** Registered harnesses — built-ins plus user aliases. The agent picker
    *  renders one button per harness. */
@@ -700,6 +700,7 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
 
   const scheduledInFuture = isTaskScheduledWaiting(availableFromUtc);
   const recurringScheduleValid = useMemo(() => validateScheduleConfig(recurringDraft).ok, [recurringDraft]);
+  const [creating, setCreating] = useState(false);
   const canSubmit =
     title.trim() && prompt.trim() && workdir.trim() && (accessMode !== "workspace" || wt.valid)
     && promptOverage == null;
@@ -765,48 +766,53 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
     }
   };
 
-  const submit = ({ start }: { start: boolean }) => {
-    if (!canSubmit) return;
-    if (start && !launchDiagnostics.launchAllowed) return;
-    onSubmit(
-      {
-        title: title.trim(),
-        prompt: prompt.trim(),
-        // When a profile is selected, the manual agent/mode/model/effort/
-        // fast/maxMode state above is hidden and stale — send the profile's
-        // own values instead. The server re-resolves and overrides these
-        // from the profile anyway (`createTask`); sending them here too
-        // keeps the request body self-consistent for any other consumer.
-        agent: effectiveAgent,
-        workdir: workdir.trim(),
-        accessMode,
-        // The branch is only meaningful under worktree isolation — see
-        // `worktreePayload` for the isolation/baseRef/branch mapping this
-        // spreads in.
-        ...(accessMode === "workspace" ? wt.payload() : { isolation: "none" as const }),
-        // model is always an explicit option id. effort is too, except for
-        // the Haiku-style "model doesn't accept effort" case which sends null.
-        mode: selectedProfile ? selectedProfile.mode : mode,
-        model: selectedProfile ? selectedProfile.model : model,
-        effort: selectedProfile ? selectedProfile.effort : effort,
-        fast: selectedProfile ? selectedProfile.fast : (kind === "cursor" ? fast : false),
-        maxMode: selectedProfile ? selectedProfile.maxMode : (kind === "cursor" ? maxMode : false),
-        references,
-        taskType,
-        urgency,
-        ...(availableFromUtc ? { availableFromUtc } : {}),
-        // Omit entirely when no profile/pipeline is selected — an explicit
-        // `null` still round-trips through the server's own accept-null
-        // handling, but a body that never mentions the key at all is the
-        // simplest contract for every consumer of this payload shape
-        // (finding F2-1). Mutually exclusive by construction — each
-        // picker's `onChange` clears the other — so at most one of these
-        // spreads ever contributes a key.
-        ...(pipelineId ? { pipelineId } : {}),
-        ...(agentProfileId ? { agentProfileId } : {}),
-      },
-      { start },
-    );
+  const submit = async ({ start }: { start: boolean }) => {
+    if (creating || !canSubmit || (start && !canStart)) return;
+    setCreating(true);
+    try {
+      const persisted = await onSubmit(
+        {
+          title: title.trim(),
+          prompt: prompt.trim(),
+          // When a profile is selected, the manual agent/mode/model/effort/
+          // fast/maxMode state above is hidden and stale — send the profile's
+          // own values instead. The server re-resolves and overrides these
+          // from the profile anyway (`createTask`); sending them here too
+          // keeps the request body self-consistent for any other consumer.
+          agent: effectiveAgent,
+          workdir: workdir.trim(),
+          accessMode,
+          // The branch is only meaningful under worktree isolation — see
+          // `worktreePayload` for the isolation/baseRef/branch mapping this
+          // spreads in.
+          ...(accessMode === "workspace" ? wt.payload() : { isolation: "none" as const }),
+          // model is always an explicit option id. effort is too, except for
+          // the Haiku-style "model doesn't accept effort" case which sends null.
+          mode: selectedProfile ? selectedProfile.mode : mode,
+          model: selectedProfile ? selectedProfile.model : model,
+          effort: selectedProfile ? selectedProfile.effort : effort,
+          fast: selectedProfile ? selectedProfile.fast : (kind === "cursor" ? fast : false),
+          maxMode: selectedProfile ? selectedProfile.maxMode : (kind === "cursor" ? maxMode : false),
+          references,
+          taskType,
+          urgency,
+          ...(availableFromUtc ? { availableFromUtc } : {}),
+          // Omit entirely when no profile/pipeline is selected — an explicit
+          // `null` still round-trips through the server's own accept-null
+          // handling, but a body that never mentions the key at all is the
+          // simplest contract for every consumer of this payload shape
+          // (finding F2-1). Mutually exclusive by construction — each
+          // picker's `onChange` clears the other — so at most one of these
+          // spreads ever contributes a key.
+          ...(pipelineId ? { pipelineId } : {}),
+          ...(agentProfileId ? { agentProfileId } : {}),
+        },
+        { start },
+      );
+      if (!persisted) return;
+    } finally {
+      setCreating(false);
+    }
     // Remember the model + effort for next time, per kind (aliases of the
     // same kind share cache). Fire-and-forget — preferences failures
     // shouldn't block the user. Also write into the in-memory cache so a
@@ -844,7 +850,7 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
   // browser keeps its "no drop" cursor, and the drop falls through instead of
   // silently swallowing the user's file. Expand first, then drop.
   const onAsideDragOver = (e: React.DragEvent) => {
-    if (collapsed) return;
+    if (collapsed || creating) return;
     if (!e.dataTransfer.types.includes("Files")) return;
     e.preventDefault();
     setDragging(true);
@@ -856,6 +862,7 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
     if (collapsed) return;
     e.preventDefault();
     setDragging(false);
+    if (creating) return;
     capture.clearDropHint();
     const dt = e.dataTransfer;
     const result = await captureDroppedOrPastedItems(dt, { kind: "drop" });
@@ -863,7 +870,7 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
   };
 
   const formBody = (
-          <div className={cn("flex w-full flex-col", sheet ? "h-[min(36rem,calc(100dvh-2rem))]" : "h-full")}>
+          <div inert={creating} aria-busy={creating} className={cn("flex w-full flex-col", sheet ? "h-[min(36rem,calc(100dvh-2rem))]" : "h-full")}>
             <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-3">
               <div className="flex items-center gap-1.5">
                 <span id="new-task-heading" className="text-sm font-semibold"><I18nText id="common.new_task" /></span>
@@ -1356,12 +1363,12 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
                   <Repeat className="size-3.5" aria-hidden="true" />
                   {tr("kanban.recurring.save_template")}
                 </Button>
-              ) : !advanced ? <Button className="flex-1" disabled={!simpleReady} onClick={() => submit({ start: false })} data-testid="manager-create-assignment">{tr("manager.create")}</Button> : <>
+              ) : !advanced ? <Button className="flex-1" disabled={creating || !simpleReady} onClick={() => submit({ start: false })} data-testid="manager-create-assignment">{tr("manager.create")}</Button> : <>
               <Button
                 variant="outline"
                 onClick={() => submit({ start: false })}
                 className="flex-1"
-                disabled={!canSubmit}
+                disabled={creating || !canSubmit}
                 title={
                   workdir.trim()
                     ? tr("common.create_the_task_but_don_t_start_it")
@@ -1371,7 +1378,7 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
               <Button
                 onClick={() => submit({ start: true })}
                 className="flex-1"
-                disabled={!canStart}
+                disabled={creating || !canStart}
                 title={
                   !workdir.trim()
                     ? tr("common.pick_a_project_first")

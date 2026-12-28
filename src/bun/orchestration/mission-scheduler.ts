@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db, tasks, projects, harnesses, taskQualityReviews, runs } from "../db.ts";
-import { requestMissionStop, settleMissionStops, settlePausedSlots } from "./mission-stop.ts";
+import { requestMissionStop, recoverStoppedReviews, settleMissionStops, settlePausedSlots } from "./mission-stop.ts";
 import { missionStore, MissionStore } from "./mission-store.ts";
 import { routerV2Service } from "../router-v2/router-v2-service.ts";
 import { checkProjectLaunchAdmission } from "../project-lifecycle.ts";
@@ -176,6 +176,11 @@ function admitMissionTask(input: {
     qcRequired: input.qcRequired !== false,
     phase: "planned",
   };
+}
+
+function awaitingManualReview(task: MissionTaskPlan): boolean {
+  return task.phase === "blocked" && task.blockedStage === "reviewer"
+    && task.reviewerRecovery === "manual-review" && !!task.runId;
 }
 
 export class OrchestrationError extends Error {
@@ -719,7 +724,7 @@ export class MissionScheduler {
 
   async onOwnerTaskDone(taskId: string): Promise<void> {
     const affected = this.store.listMissions({ status: "running" }).filter(mission =>
-      mission.plan.tasks.some(task => task.taskId === taskId && (task.phase === "awaiting_owner" || task.phase === "qc_running")));
+      mission.plan.tasks.some(task => task.taskId === taskId && (task.phase === "awaiting_owner" || task.phase === "qc_running" || awaitingManualReview(task))));
     for (const mission of affected) await this.tickMission(mission.id);
   }
 
@@ -1118,9 +1123,20 @@ export class MissionScheduler {
         }
       }
 
-      if (taskRecord?.column === "done" && ["awaiting_owner", "qc_running"].includes(taskPlan.phase) &&
+      // Budget refusal permits only reconciliation of an explicit Owner Done and
+      // the latest successful manual review of this exact implementation.
+      const manual = awaitingManualReview(taskPlan) && taskRecord?.column === "done"
+        ? taskQualityReviews.listForTask(taskPlan.taskId).at(-1) : undefined;
+      const manualPass = manual?.status === "complete" && manual.verdict === "PASS"
+        && manual.implementationRunId === taskPlan.runId && taskRecord?.qcState?.latestVerdict === "PASS";
+      if (taskRecord?.column === "done" && (["awaiting_owner", "qc_running"].includes(taskPlan.phase) || manualPass) &&
         !isTaskRunLive(taskPlan.taskId) && (!taskPlan.qcRequired || taskQualityReviews.listForTask(taskPlan.taskId).some(review =>
           review.status === "complete" && review.verdict === "PASS" && review.implementationRunId === taskPlan.runId))) {
+        if (manualPass) {
+          taskPlan.qcReviewId = manual.id;
+          taskPlan.blockedStage = undefined;
+          taskPlan.reviewerRecovery = undefined;
+        }
         // The board's Owner acceptance path recorded Done and acknowledged QC.
         // Reconcile it before evaluating downstream mission dependencies.
         const done = db.query<{ at: number }, [string]>(
@@ -2136,30 +2152,22 @@ export class MissionScheduler {
 
     // Check completion condition
     if (this.store.getMission(missionId)?.status !== "running") return;
-    if (objective) {
-      db.transaction(() => {
-        this.store.saveMissionPlanState(missionId, mission.plan, state);
-        if (completedCount === mission.plan.tasks.length) {
-          this.store.releaseReservations(missionId);
-          this.store.updateMissionStatus(missionId, "completed", "completed_all_tasks");
-        } else if (mission.plan.tasks.every(task => ["completed", "failed", "cancelled"].includes(task.phase))) {
-          this.store.releaseReservations(missionId);
-          this.store.updateMissionStatus(missionId, "failed", "failed");
-        }
-      }).immediate();
-      return;
-    }
-    if (completedCount === mission.plan.tasks.length && mission.plan.tasks.length > 0) {
-      mission.status = "completed";
-      this.store.releaseReservations(missionId);
-      this.store.updateMissionStatus(missionId, "completed", "completed_all_tasks");
-    }
-
-    this.store.saveMissionPlanState(missionId, mission.plan, state);
+    db.transaction(() => {
+      if (this.store.getMission(missionId)?.status !== "running") return;
+      this.store.saveMissionPlanState(missionId, mission.plan, state);
+      if (completedCount === mission.plan.tasks.length && (objective || completedCount > 0)) {
+        this.store.releaseReservations(missionId);
+        this.store.updateMissionStatus(missionId, "completed", "completed_all_tasks");
+      } else if (objective && mission.plan.tasks.every(task => ["completed", "failed", "cancelled"].includes(task.phase))) {
+        this.store.releaseReservations(missionId);
+        this.store.updateMissionStatus(missionId, "failed", "failed");
+      }
+    }).immediate();
   }
 
   // Crash / restart recovery
   async recoverOrchestrationMissions(): Promise<void> {
+    await recoverStoppedReviews();
     // Earlier releases could close a mission while leaving a consumed policy claim.
     // Reconcile those records without rearming the task or recreating its launch.
     for (const mission of this.store.listMissions({ status: "cancelled" })) {

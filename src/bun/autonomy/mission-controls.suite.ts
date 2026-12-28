@@ -573,3 +573,63 @@ for (const allowance of [1, 2, 3]) {
     }
   }, 30000);
 }
+
+test("Owner acceptance after a manual Reviewer pass releases a budget-blocked mission without replay", async () => {
+  const dir = project(), owner = activate([dir], 1);
+  const { id, task } = await prepare(owner, dir);
+  await until(() => plan(id).reviewerRecovery === "manual-review");
+  const qc = await import("../task-quality-control.ts");
+  await scheduler.onOwnerTaskDone(task);
+  expect(plan(id).phase).toBe("blocked");
+  const review = qc.prepareQcReview({ taskId: task, reviewerHarness: account.harnessId, reviewerModel: "haiku-4.5" });
+  const started = await qc.startQcReview(review.review.id);
+  expect("error" in started).toBe(false);
+  await until(() => taskQualityReviews.get(review.review.id)?.status === "complete");
+  expect(taskQualityReviews.get(review.review.id)?.verdict).toBe("PASS");
+  await scheduler.tickMission(id);
+  expect(plan(id).phase).toBe("blocked");
+  expect(qc.acceptAuthorizedTaskDone(task).ok).toBe(true);
+  await scheduler.onOwnerTaskDone(task);
+  expect(plan(id).phase).toBe("completed");
+  expect(plan(id).reviewerRecovery).toBeUndefined();
+  expect(plan(id).qcReviewId).toBe(review.review.id);
+  await reopen();
+  expect(missionStore.getMission(id)?.status).toBe("completed");
+  expect(runs.listForTask(task)).toHaveLength(2);
+  expect(store.countLaunches(owner.grant.id)).toEqual({ used: 1, inFlight: 0 });
+}, 30000);
+
+test("restart settles a stopped terminal Reviewer when its QC callback was lost", async () => {
+  const dir = project(), owner = activate([dir]);
+  process.env.AGETOR_FAKE_QC_DELAY_MS = held;
+  const { task, id } = await prepare(owner, dir);
+  await until(() => plan(id).phase === "qc_running");
+  const reviewId = plan(id).qcReviewId!;
+  const reviewer = taskQualityReviews.get(reviewId)!.reviewRunId!;
+  const saved = JSON.parse(taskQualityReviews.get(reviewId)!.savedTaskJson);
+  const complete = taskQualityReviews.complete;
+  try {
+    // Model the durable boundary after the run's terminal write but before QC settlement.
+    taskQualityReviews.complete = (key, patch) => {
+      if (key !== reviewId) complete(key, patch);
+    };
+    await scheduler.cancelMission(id);
+    await until(() => runs.get(reviewer)?.status === "cancelled");
+    expect(taskQualityReviews.get(reviewId)?.status).toBe("running");
+    // A new process has only durable state, with no original completion handler.
+    await reopen();
+    expect(taskQualityReviews.get(reviewId)).toMatchObject({ status: "complete", verdict: null });
+  } finally {
+    taskQualityReviews.complete = complete;
+  }
+  await scheduler.recoverOrchestrationMissions();
+  await scheduler.recoverOrchestrationMissions();
+  expect(taskQualityReviews.get(reviewId)).toMatchObject({ status: "complete", verdict: null });
+  expect(tasks.get(task)).toMatchObject({ column: "blocked", agent: saved.agent, model: saved.model });
+  expect(tasks.get(task)?.qcState?.activeReviewId).toBeNull();
+  expect(plan(id).phase).toBe("cancelled");
+  expect(missionStore.listActiveReservations(id)).toEqual([]);
+  expect(store.countLaunches(owner.grant.id)).toEqual({ used: 1, inFlight: 0 });
+  expect(runs.listForTask(task)).toHaveLength(2);
+  await reopen();
+}, 30000);

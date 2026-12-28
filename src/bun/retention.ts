@@ -333,6 +333,11 @@ export async function runArchivedHistoryRetentionPass(opts: {
     result.durationMs = Math.round(performance.now() - startedAt);
     running = false;
     abortRequested = false;
+    // A debounced request can arrive during either a scheduled or manual pass.
+    if (rerunQueued) {
+      rerunQueued = false;
+      if (!result.aborted) queueMicrotask(startPass);
+    }
   }
 
   if (!result.aborted) {
@@ -371,13 +376,7 @@ function startPass(): void {
     return;
   }
   void runArchivedHistoryRetentionPass({ days })
-    .catch((err) => console.warn("[agetor] retention pass failed:", err))
-    .finally(() => {
-      if (rerunQueued) {
-        rerunQueued = false;
-        startPass();
-      }
-    });
+    .catch((err) => console.warn("[agetor] retention pass failed:", err));
 }
 
 /**

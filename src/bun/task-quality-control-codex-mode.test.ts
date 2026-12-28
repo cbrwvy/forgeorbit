@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, afterAll } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,6 +25,13 @@ exit 0
 chmodSync(STUB, 0o755);
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CODEX_BIN = STUB;
+// Exercise the planted executable without requiring a personal Codex login.
+const previousKey = process.env.OPENAI_API_KEY;
+process.env.OPENAI_API_KEY = "synthetic-qc-stub-only";
+afterAll(() => {
+  if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+  else process.env.OPENAI_API_KEY = previousKey;
+});
 process.env.AGETOR_SKIP_CLI_VERSION_FLOOR = "1";
 
 async function until(check: () => boolean, ms = 20_000): Promise<void> {
