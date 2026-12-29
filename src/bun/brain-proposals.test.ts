@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -7,7 +7,7 @@ import { proposalFingerprint, type MemoryProposalDraft } from "../shared/brain/p
 import { decodeMemoryFile } from "../shared/brain/document.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "fo-brain03-"));
-process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.FORGEORBIT_DATA_DIR = process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 let db: typeof import("./db.ts");
 let proposals: typeof import("./brain-proposals.ts");
@@ -183,6 +183,111 @@ test("concurrent approvals and a crash after the write create one memory", async
   const again = await proposals.approveMemoryProposal(crash.id, crash.revision);
   expect(again.memory.id).toBe(reconciled.memory.id);
   expect(again.replayed).toBe(true);
+});
+
+test("016 a published PM request survives writer exit without accepting a rejection or edit", async () => {
+  const item = remember("project-manager", draft({ title: "Review before interruption" }));
+  const row = proposals.editMemoryProposal(item.id, { expectedRevision: item.revision, content: "  Exact reviewed text  " });
+  const child = Bun.spawnSync({
+    cmd: [process.execPath, "--no-env-file", "-e", `
+      import { approveMemoryProposal, brainProposalTestHooks } from "./brain-proposals.ts";
+      brainProposalTestHooks.setAfterMemoryCreated(() => process.exit(86));
+      await approveMemoryProposal(process.env.ID, Number(process.env.REVISION));
+    `],
+    cwd: import.meta.dir,
+    env: {
+      HOME: DATA_DIR, TMPDIR: DATA_DIR, FORGEORBIT_DATA_DIR: DATA_DIR, AGETOR_DATA_DIR: DATA_DIR,
+      ID: row.id, REVISION: String(row.revision), BUN_CONFIG_NO_INSTALL: "1", HF_HUB_OFFLINE: "1",
+      FORGEORBIT_EMBEDDING_MODEL_ROOT: path.join(DATA_DIR, "absent"),
+    },
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(86);
+  proposals.recoverBrainProposals();
+  const store = proposals.brainProposalStore();
+  const request = store.db!.query<{ memory_id: string }, [string]>("SELECT memory_id FROM brain_requests WHERE request_id=?").get(row.id)!;
+  expect(store.read(request.memory_id).content).toBe(row.content);
+  expect(() => proposals.rejectMemoryProposal(row.id, row.revision, "Too late")).toThrow(/approval/i);
+  expect(() => proposals.editMemoryProposal(row.id, { expectedRevision: row.revision, title: "Changed" })).toThrow(/approval/i);
+  expect(proposals.readMemoryProposal(row.id)).toMatchObject({ status: "pending", revision: row.revision, content: row.content });
+  const retry = await proposals.approveMemoryProposal(row.id, row.revision);
+  expect(retry).toMatchObject({ replayed: true, memory: { id: request.memory_id, content: row.content } });
+  expect(retry.proposal.events?.map(e => [e.revision, e.kind]).sort()).toEqual([[1, "created"], [2, "edited"], [3, "approved"]]);
+  expect(store.db!.query("SELECT revision FROM brain_revisions WHERE memory_id=?").all(request.memory_id)).toEqual([{ revision: 1 }]);
+});
+
+test("016 relinking waits for a published PM request and preserves its original receipt", async () => {
+  const { relinkProject } = await import("./project-relink.ts");
+  const newPath = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-proposal-move-")));
+  const oldPath = newPath + "-old";
+  try {
+    db.projects.upsert(oldPath, "Moved");
+    const [id, untouched] = proposals.recordMemoryProposals({
+      managerKind: "project-manager", sourceProjectPath: oldPath, conversationKey: oldPath,
+      turnId: randomUUID(), messageId: randomUUID(), permission: { company: false, projectPaths: [oldPath] },
+    }, [draft({ scopeId: oldPath, title: "Scope at approval" }), draft({ scopeId: oldPath, title: "Undecided" })]);
+    proposals.brainProposalTestHooks.setAfterMemoryCreated(() => { throw new Error("interrupted"); });
+    await expect(proposals.approveMemoryProposal(id!, 1)).rejects.toThrow("interrupted");
+    proposals.brainProposalTestHooks.setAfterMemoryCreated(null);
+    proposals.recoverBrainProposals();
+    const store = proposals.brainProposalStore();
+    const request = () => store.db!.query<{ memory_id: string; payload_sha256: string }, [string]>(
+      "SELECT memory_id,payload_sha256 FROM brain_requests WHERE request_id=?",
+    ).get(id!)!;
+    const original = request();
+    const move = () => relinkProject({ oldPath, newPath }, { db: db.db, dataDir: db.dataDir });
+    expect(move).toThrow(/approval/i);
+    expect(db.projects.get(newPath)).toBeNull();
+    expect(proposals.readMemoryProposal(id!)).toMatchObject({ status: "pending", sourceProjectPath: oldPath, scope: { id: oldPath } });
+    expect(store.read(original.memory_id).scope.id).toBe(oldPath);
+    expect((await proposals.approveMemoryProposal(id!, 1)).memory.id).toBe(original.memory_id);
+    expect(move().reboundBrainMemories).toBe(1);
+    db.projects.upsert(oldPath, "Unrelated");
+    expect(request()).toEqual(original);
+    const replay = await proposals.approveMemoryProposal(id!, 1);
+    expect(replay.memory).toMatchObject({ id: original.memory_id, scope: { id: newPath } });
+    expect(replay.proposal).toMatchObject({ status: "approved", sourceProjectPath: newPath, scope: { id: newPath } });
+    expect(proposals.readMemoryProposal(untouched!)).toMatchObject({ status: "pending", memoryId: null, scope: { id: newPath } });
+    expect(proposals.rejectMemoryProposal(untouched!, 1, null).status).toBe("rejected");
+    expect(store.list({ scopeKind: "project", projectPath: oldPath, inheritCompany: false, text: "", status: "active", limit: 20 }).memories).toEqual([]);
+  } finally {
+    proposals.brainProposalTestHooks.setAfterMemoryCreated(null);
+    rmdirSync(newPath);
+  }
+});
+
+test("016 matching text and request ID alone do not prove a PM approval", async () => {
+  const row = remember("project-manager", draft({ title: "Independent owner submission" }));
+  const memory = proposals.brainProposalStore().create({
+    scopeKind: "project", projectPath: ALPHA, requestId: row.id, title: row.title, kind: row.kind, content: row.content,
+  }).memory;
+  await expect(proposals.approveMemoryProposal(row.id, row.revision)).rejects.toThrow(/different memory/i);
+  expect(proposals.readMemoryProposal(row.id)).toMatchObject({ status: "pending", memoryId: null });
+  expect(proposals.brainProposalStore().read(memory.id).origin).toBe("owner");
+  expect(proposals.rejectMemoryProposal(row.id, row.revision, null).status).toBe("rejected");
+  expect(proposals.brainProposalStore().read(memory.id).content).toBe(row.content);
+});
+
+test("016 an unrelated Owner request cannot strand a project move", async () => {
+  const { relinkProject } = await import("./project-relink.ts");
+  const newPath = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-owner-move-")));
+  const oldPath = newPath + "-old";
+  try {
+    db.projects.upsert(oldPath, "Owner submission");
+    const [id] = proposals.recordMemoryProposals({
+      managerKind: "project-manager", sourceProjectPath: oldPath, conversationKey: oldPath,
+      turnId: randomUUID(), messageId: randomUUID(), permission: { company: false, projectPaths: [oldPath] },
+    }, [draft({ scopeId: oldPath, title: "Independent submission" })]);
+    const row = proposals.readMemoryProposal(id!);
+    const memory = proposals.brainProposalStore().create({
+      scopeKind: "project", projectPath: oldPath, requestId: row.id, title: row.title, kind: row.kind, content: row.content,
+    }).memory;
+    await expect(proposals.approveMemoryProposal(id!, 1)).rejects.toThrow(/different memory/i);
+    expect(relinkProject({ oldPath, newPath }, { db: db.db, dataDir: db.dataDir }).reboundBrainMemories).toBe(1);
+    expect(proposals.rejectMemoryProposal(id!, 1, null).status).toBe("rejected");
+    expect(proposals.brainProposalStore().read(memory.id)).toMatchObject({ origin: "owner", scope: { id: newPath } });
+  } finally {
+    rmdirSync(newPath);
+  }
 });
 
 test("an unregistered project is invalidated and cannot be rebound", async () => {

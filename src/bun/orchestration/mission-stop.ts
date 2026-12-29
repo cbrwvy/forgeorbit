@@ -1,4 +1,4 @@
-import { db, runs, taskQualityReviews } from "../db.ts";
+import { db, runs, tasks, taskQualityReviews } from "../db.ts";
 import { runTerminations } from "../run-terminations.ts";
 import { autonomyPolicyStore } from "../autonomy/policy-store.ts";
 import type { MissionStore } from "./mission-store.ts";
@@ -95,6 +95,42 @@ export async function recoverStoppedReviews(): Promise<void> {
     const review = taskQualityReviews.get(run.qcReviewId);
     if (review?.status !== "running" || review.reviewRunId !== run.id || review.taskId !== stop.task_id) continue;
     await settleQcReviewRun(run.id, "cancelled");
+  }
+}
+
+/** A successful exit can precede the QC callback. Only the exact current mission
+ * review may consume its persisted transcript, never a manual or replaced run. */
+export async function recoverSuccessfulMissionReviews(store: MissionStore) {
+  const slots = store.listActiveReservations().filter(slot => slot.status === "qc_running");
+  if (!slots.length) return;
+  const { settleQcReviewRun } = await import("../task-quality-control-settle.ts");
+  const { isTaskRunLive } = await import("../orchestrator.ts");
+  for (const { id, missionId, taskId, runId, qcReviewId } of slots) {
+    if (!runId || !qcReviewId || runs.get(runId)?.status !== "succeeded") continue;
+    await settleQcReviewRun(runId, "succeeded", reviewId => {
+      if (reviewId !== qcReviewId) return false;
+      const slot = store.getReservation(taskId);
+      if (slot?.id !== id || slot.missionId !== missionId || slot.status !== "qc_running" ||
+          slot.runId !== runId || slot.qcReviewId !== qcReviewId) return false;
+      const mission = store.getMission(missionId);
+      if (!mission || (mission.status !== "running" && mission.status !== "paused")) return false;
+      const plan = mission.plan.tasks.find(row => row.taskId === taskId);
+      if (!plan?.runId || plan.phase !== "qc_running" || plan.qcReviewId !== qcReviewId || plan.projectPath !== slot.projectPath) return false;
+      const task = tasks.get(taskId);
+      if (task?.runId !== runId || task.column !== "running" || task.archivedAt != null ||
+          task.qcState?.activeReviewId !== qcReviewId || isTaskRunLive(taskId)) return false;
+      const review = taskQualityReviews.getActive(taskId);
+      const resource = plan.reviewerBinding ?? plan;
+      if (review?.id !== qcReviewId || review.status !== "running" || review.reviewRunId !== runId ||
+          review.implementationRunId !== plan.runId || review.projectPath !== plan.projectPath ||
+          review.reviewerHarness !== resource.harnessId || review.reviewerModel !== resource.modelId ||
+          review.reviewerEmployeeId !== (plan.objectiveTask?.reviewerId ?? null)) return false;
+      const implementation = runs.get(plan.runId);
+      const run = runs.get(runId);
+      return implementation?.taskId === taskId && implementation.status === "succeeded" && !implementation.qcReviewId &&
+        run?.taskId === taskId && run.qcReviewId === qcReviewId && run.agent === review.reviewerHarness &&
+        run.status === "succeeded" && run.exitCode === 0 && run.endedAt != null && !uncertain(runId) && !missionRunStopped(runId);
+    });
   }
 }
 

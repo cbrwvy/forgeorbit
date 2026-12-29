@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { ActivityJournalCore } from "./activity-journal-core.ts";
 import { BrainError } from "./brain-error.ts";
-import { brainDirectory, openBrainStore, type BrainStore } from "./brain-store.ts";
+import { brainDirectory, hasProposalPublication, openBrainStore, type BrainStore } from "./brain-store.ts";
 import { dataDir, db, projects } from "./db.ts";
 import { containsCredentialMaterial, proposalProvenance, type BrainCreateInput, type BrainMemory } from "../shared/brain/document.ts";
 import {
@@ -201,6 +201,24 @@ export function readMemoryProposal(id: string): MemoryProposal {
   return toView(mustRow(id), true);
 }
 
+// Approval first reserves the proposal, then writes the Brain request. Boot
+// may clear the reservation, but only another explicit approval may complete
+// a recorded submission. Never treat a pending row alone as proof of absence.
+function changeBeforeApproval(row: ProposalRow, change: () => number): void {
+  const index = brainProposalStore().db;
+  if (!index) throw new BrainError("Cannot verify the approval request.", 409, "integrity");
+  db.transaction(() => {
+    const current = mustRow(row.id);
+    if (current.status !== "pending" || current.revision !== row.revision || current.scope_id !== row.scope_id) {
+      throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
+    }
+    if (current.approval_claim !== null || hasProposalPublication(index, current.approval_request_id)) {
+      throw new BrainError("An approval has already started. Retry approval to finish saving this proposal.", 409, "approval_in_progress");
+    }
+    if (change() !== 1) throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
+  }).immediate();
+}
+
 export function editMemoryProposal(
   id: string,
   edit: { expectedRevision: number; title?: string; kind?: MemoryProposal["kind"]; content?: string },
@@ -219,13 +237,12 @@ export function editMemoryProposal(
   }
   const fingerprint = proposalFingerprint({ scopeKind: row.scope_kind, scopeId: row.scope_id, kind, title, content });
   const now = Date.now();
-  const changed = db.run(
+  changeBeforeApproval(row, () => db.run(
     `UPDATE brain_memory_proposals
      SET title = ?, kind = ?, content = ?, content_fingerprint = ?, edited_by_owner = 1, revision = revision + 1, updated_at = ?
      WHERE id = ? AND status = 'pending' AND revision = ?`,
     [title, kind, content, fingerprint, now, id, row.revision],
-  ).changes;
-  if (changed !== 1) throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
+  ).changes);
   addEvent(id, "edited", row.revision + 1, "Owner edited the pending proposal.", now);
   return readMemoryProposal(id);
 }
@@ -237,8 +254,6 @@ export async function approveMemoryProposal(id: string, expectedRevision: number
   if (row.status !== "pending") throw new BrainError(`This proposal is ${row.status}.`, 409, "not_pending");
   assertScopeStillValid(row);
   const input = createInput(row);
-  const recalled = brainProposalStore().recallRequest(row.approval_request_id, input);
-  if (recalled) return finalize(row.id, recalled, true);
   if (row.revision !== expectedRevision) throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
   if (containsCredentialMaterial(`${row.title}\n${row.content}`)) {
     throw new BrainError("Brain refused text that looks like a secret or credential.", 400, "credential_refused");
@@ -247,20 +262,36 @@ export async function approveMemoryProposal(id: string, expectedRevision: number
   const claimed = db.run(
     `UPDATE brain_memory_proposals
      SET approval_claim = ?, updated_at = ?
-     WHERE id = ? AND status = 'pending' AND memory_id IS NULL AND approval_claim IS NULL AND revision = ?`,
-    [claim, Date.now(), id, expectedRevision],
+     WHERE id = ? AND status = 'pending' AND memory_id IS NULL AND approval_claim IS NULL AND revision = ? AND scope_id = ?`,
+    [claim, Date.now(), id, expectedRevision, row.scope_id],
   ).changes;
   if (claimed !== 1) return waitForApproval(id);
-  if (afterClaim) await afterClaim();
   try {
-    const created = brainProposalStore().createFromProposal(input, proposalProvenance({
-      proposedBy: row.manager_kind,
-      proposalId: row.id,
-      claim: row.claim,
-      editedByOwner: row.edited_by_owner === 1,
-    }));
-    afterMemoryCreated?.(created.memory.id);
-    return finalize(row.id, created.memory, created.replayed);
+    if (afterClaim) await afterClaim();
+    const store = brainProposalStore();
+    return db.transaction(() => {
+      const current = mustRow(id);
+      if (current.approval_claim !== claim || current.status !== "pending" ||
+          current.revision !== expectedRevision || current.scope_id !== row.scope_id) {
+        throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
+      }
+      // createFromProposal replays only the original digest in the same scope.
+      // Owner-created requests can use the same ID and text, so verify origin too.
+      const created = store.createFromProposal(input, proposalProvenance({
+        proposedBy: row.manager_kind,
+        proposalId: row.id,
+        claim: row.claim,
+        editedByOwner: row.edited_by_owner === 1,
+      }));
+      const provenance = created.memory.provenance;
+      if (provenance.source !== "owner-approved-proposal" || provenance.proposalId !== row.id ||
+          provenance.proposedBy !== row.manager_kind || provenance.claim !== row.claim ||
+          provenance.editedByOwner !== (row.edited_by_owner === 1)) {
+        throw new BrainError("That submission was already used for a different memory.", 409, "duplicate_request");
+      }
+      afterMemoryCreated?.(created.memory.id);
+      return finalize(row.id, created.memory, created.replayed);
+    }).immediate();
   } catch (error) {
     db.run(
       `UPDATE brain_memory_proposals SET approval_claim = NULL WHERE id = ? AND status = 'pending' AND approval_claim = ? AND memory_id IS NULL`,
@@ -279,14 +310,13 @@ export function rejectMemoryProposal(id: string, expectedRevision: number, reaso
   if (row.status !== "pending") throw new BrainError(`This proposal is ${row.status}.`, 409, "not_pending");
   if (row.revision !== expectedRevision) throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
   const now = Date.now();
-  const changed = db.run(
+  changeBeforeApproval(row, () => db.run(
     `UPDATE brain_memory_proposals
      SET status = 'rejected', decision = 'rejected', decision_reason = ?, decided_at = ?, approval_claim = NULL,
          revision = revision + 1, updated_at = ?
      WHERE id = ? AND status = 'pending' AND memory_id IS NULL AND revision = ?`,
     [reason, now, now, id, expectedRevision],
-  ).changes;
-  if (changed !== 1) throw new BrainError("This proposal changed. Review it again.", 409, "revision_conflict");
+  ).changes);
   addEvent(id, "rejected", expectedRevision + 1, reason ?? "Owner rejected the proposal. No memory was created.", now);
   journal({
     eventType: "brain.proposal.rejected",

@@ -127,12 +127,20 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
   // Invalidate synchronously, including edits made while discard confirmation or history is pending.
   const selection = useRef(0);
   const edits = useRef(0);
+  // A navigation attempt cancels pending reads. Only replacing the editor's
+  // draft can invalidate a write that may already have committed on the server.
+  const draftVersion = useRef(0);
   const editDraft = useCallback((change: (current: Draft) => Draft) => {
     ++edits.current;
     setDraft(change);
     setStatus(null);
   }, []);
   const [saved, setSaved] = useState(snapshot(EMPTY));
+  const replaceDraft = useCallback((next: Draft) => {
+    ++draftVersion.current;
+    setDraft(next);
+    setSaved(snapshot(next));
+  }, []);
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
@@ -147,7 +155,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
   const [scope, setScope] = useState<KnowledgeScope | null>(null);
   const [editing, setEditing] = useState(false);
   const requestRef = useRef(0);
-  useEffect(() => () => { ++selection.current; ++requestRef.current; }, []);
+  useEffect(() => () => { ++selection.current; ++draftVersion.current; ++requestRef.current; }, []);
   const titleRef = useRef<HTMLInputElement>(null);
   const dirty = editing && snapshot(draft) !== saved;
   const dirtyRef = useRef(dirty);
@@ -237,9 +245,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
       const [full, history] = await Promise.all([api.readKnowledge(id), api.knowledgeRevisions(id)]);
       if (intent !== selection.current || revision !== edits.current || full.id !== id
           || full.owner.kind !== owner.kind || full.owner.id !== owner.id) return;
-      const next = draftFrom(full, full.content);
-      setDraft(next);
-      setSaved(snapshot(next));
+      replaceDraft(draftFrom(full, full.content));
       setEditing(true);
       setRevisions(history.revisions);
       setConflict(null);
@@ -248,25 +254,25 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
     } catch (err) {
       if (intent === selection.current && revision === edits.current) setError(knowledgeErrorText(err));
     }
-  }, [discardConfirmed, owner.id, owner.kind]);
+  }, [discardConfirmed, owner.id, owner.kind, replaceDraft]);
 
   const startNew = useCallback(async () => {
     const intent = ++selection.current;
     const revision = edits.current;
     if (!(await discardConfirmed()) || intent !== selection.current || revision !== edits.current) return;
-    setDraft(EMPTY);
-    setSaved(snapshot(EMPTY));
+    replaceDraft(EMPTY);
     setEditing(true);
     setRevisions([]);
     setConflict(null);
     setStatus(null);
     setMode("edit");
     window.setTimeout(() => titleRef.current?.focus(), 0);
-  }, [discardConfirmed]);
+  }, [discardConfirmed, replaceDraft]);
 
   const save = useCallback(async () => {
     if (saving) return;
-    const intent = ++selection.current;
+    ++selection.current;
+    const version = draftVersion.current;
     const revision = edits.current;
     setSaving(true);
     setStatus(null);
@@ -283,22 +289,22 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
       const savedDocument = draft.id == null
         ? await api.createKnowledge({ ownerKind: owner.kind, ownerId: owner.id, ...body })
         : await api.updateKnowledge(draft.id, { expectedRevision: draft.revision ?? 0, ...body });
-      if (intent !== selection.current) return;
+      if (version !== draftVersion.current) return;
       const next = draftFrom(savedDocument, draft.content);
       // Preserve edits made during the write, including the new ID on the first save.
       setDraft(current => revision === edits.current ? next : {
-        ...current, id: next.id, revision: next.revision, createdAt: next.createdAt, updatedAt: next.updatedAt,
+        ...current, id: next.id, revision: next.revision, createdAt: next.createdAt, updatedAt: next.updatedAt, byteLength: next.byteLength,
       });
       setSaved(snapshot(next));
       setEditing(true);
       setConflict(null);
       if (revision === edits.current) setStatus("Saved");
       const history = await api.knowledgeRevisions(savedDocument.id);
-      if (intent !== selection.current) return;
+      if (version !== draftVersion.current) return;
       setRevisions(history.revisions);
       await load();
     } catch (err) {
-      if (intent !== selection.current || revision !== edits.current) return;
+      if (version !== draftVersion.current || revision !== edits.current) return;
       if (err instanceof ApiError && err.status === 409) setConflict(err.message);
       else setError(knowledgeErrorText(err));
     } finally {
@@ -313,16 +319,14 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
     try {
       const full = await api.readKnowledge(draft.id);
       if (intent !== selection.current || revision !== edits.current) return;
-      const next = draftFrom(full, full.content);
-      setDraft(next);
-      setSaved(snapshot(next));
+      replaceDraft(draftFrom(full, full.content));
       setConflict(null);
       setStatus("Reloaded the saved note");
     } catch (err) {
       if (intent !== selection.current || revision !== edits.current) return;
       setError(knowledgeErrorText(err));
     }
-  }, [draft.id]);
+  }, [draft.id, replaceDraft]);
 
   const archive = useCallback(async () => {
     if (!draft.id || draft.revision == null) return;
@@ -347,9 +351,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
       const next = await api.archiveKnowledge(draft.id, draft.revision);
       const full = await api.readKnowledge(next.id);
       if (intent !== selection.current || revision !== edits.current) return;
-      const archived = draftFrom(full, full.content);
-      setDraft(archived);
-      setSaved(snapshot(archived));
+      replaceDraft(draftFrom(full, full.content));
       setStatus("Archived");
       await load();
     } catch (err) {
@@ -357,7 +359,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
       if (err instanceof ApiError && err.status === 409) setConflict(err.message);
       else setError(knowledgeErrorText(err));
     }
-  }, [confirm, draft.id, draft.revision, load]);
+  }, [confirm, draft.id, draft.revision, load, replaceDraft]);
 
   const restore = useCallback(async () => {
     if (!draft.id || draft.revision == null) return;
@@ -367,16 +369,14 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
       const next = await api.restoreKnowledge(draft.id, draft.revision);
       const full = await api.readKnowledge(next.id);
       if (intent !== selection.current || revision !== edits.current) return;
-      const restored = draftFrom(full, full.content);
-      setDraft(restored);
-      setSaved(snapshot(restored));
+      replaceDraft(draftFrom(full, full.content));
       setStatus("Restored");
       await load();
     } catch (err) {
       if (intent !== selection.current || revision !== edits.current) return;
       setError(knowledgeErrorText(err));
     }
-  }, [draft.id, draft.revision, load]);
+  }, [draft.id, draft.revision, load, replaceDraft]);
 
   const remove = useCallback(async () => {
     if (!draft.id || draft.revision == null) return;
@@ -392,8 +392,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
     try {
       await api.deleteKnowledge(draft.id, draft.revision);
       if (intent !== selection.current || revision !== edits.current) return;
-      setDraft(EMPTY);
-      setSaved(snapshot(EMPTY));
+      replaceDraft(EMPTY);
       setEditing(false);
       setRevisions([]);
       setStatus("Deleted");
@@ -402,7 +401,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
       if (intent !== selection.current || revision !== edits.current) return;
       setError(knowledgeErrorText(err));
     }
-  }, [confirm, draft.id, draft.revision, load]);
+  }, [confirm, draft.id, draft.revision, load, replaceDraft]);
 
   const copyMarkdown = useCallback(async () => {
     try {

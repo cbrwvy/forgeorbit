@@ -81,7 +81,7 @@ function reviewerProcessFailure(reviewHarness: string, reviewModel: string, runI
   return `Reviewer process failed before a QC verdict. ${accountLabel} · ${reviewModel}. ${detail} Login status does not prove this model is usable on this account. No other model or account was selected.`;
 }
 
-export async function settleQcReviewRun(runId: string, runStatus: Run["status"]): Promise<void> {
+export async function settleQcReviewRun(runId: string, runStatus: Run["status"], canRecoverSuccess?: (reviewId: string) => boolean): Promise<void> {
   const row = db.query<{ qc_review_id: string | null }, [string]>(
     `SELECT qc_review_id FROM runs WHERE id = ?`,
   ).get(runId);
@@ -105,6 +105,7 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
   const missionStopped = missionRunStopped(runId);
   if (missionStopped) runStatus = "cancelled";
   if (runStatus !== "succeeded") {
+    if (canRecoverSuccess) return; // Stop settlement owns a stop that arrived during recovery.
     // A reviewer the Owner stopped, or that hit its time limit, did not fail: say so, and never invent a verdict.
     const summary = missionStopped ? "The mission stopped before the review settled. No verdict was accepted." : stoppedReviewSummary(runTerminations.get(runId), runStatus)
       ?? reviewerProcessFailure(review.reviewerHarness, review.reviewerModel, runId);
@@ -148,17 +149,6 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
   const verdict = parsed.verdict ?? "BLOCKED";
   const completedAt = Date.now();
 
-  taskQualityReviews.complete(reviewId, {
-    verdict,
-    summary: parsed.summary,
-    findings: parsed.findings,
-    feedback: parsed.feedback,
-    completedAt,
-    status: "complete",
-  });
-
-  restoreConfig(review.taskId, saved);
-
   const prevState = parseQcState(task.qcState ?? null);
   const roundCount = review.round;
   let nextColumn = task.column;
@@ -176,14 +166,31 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
     nextColumn = roundCount >= prevState.maxRounds ? "blocked" : "review";
   }
 
-  writeQcState(review.taskId, withExtensionOutcome({
-    ...prevState,
-    activeReviewId: null,
-    awaitingOwnerApproval,
-    latestVerdict: verdict,
-    reworkCount,
-    roundCount,
-  }, reviewId, verdict));
+  // A delayed callback and a restart may see the same terminal run. Claim the
+  // review and restore its board state together, before notifying observers.
+  const settled = db.transaction(() => {
+    if (taskQualityReviews.get(reviewId)?.status !== "running" || (canRecoverSuccess && !canRecoverSuccess(reviewId))) return false;
+    taskQualityReviews.complete(reviewId, {
+      verdict,
+      summary: parsed.summary,
+      findings: parsed.findings,
+      feedback: parsed.feedback,
+      completedAt,
+      status: "complete",
+    });
+    restoreConfig(review.taskId, saved);
+    writeQcState(review.taskId, withExtensionOutcome({
+      ...prevState,
+      activeReviewId: null,
+      awaitingOwnerApproval,
+      latestVerdict: verdict,
+      reworkCount,
+      roundCount,
+    }, reviewId, verdict));
+    if (task.runId === runId && task.column !== nextColumn) moveTaskColumn(review.taskId, nextColumn);
+    return true;
+  }).immediate();
+  if (!settled) return;
 
   // Brain 2.0 automatic knowledge extraction hook
   void (async () => {
@@ -218,10 +225,6 @@ export async function settleQcReviewRun(runId: string, runStatus: Run["status"])
       // nonblocking extraction
     }
   })();
-
-  if (task.runId === runId && task.column !== nextColumn) {
-    moveTaskColumn(review.taskId, nextColumn);
-  }
 
   const recoveryId = recoveryGrantIdForReview(reviewId);
   if (recoveryId) {

@@ -23,7 +23,7 @@ import { resolveDataDir } from "./data-dir.ts";
 import { projectMetaKey } from "../shared/project-wizard.ts";
 import { buildRoots, classifyOne, isWithin, lexicalPath, nodeOwnershipFs } from "./project-workdir.ts";
 import { invalidateRegistry } from "./project-registry-version.ts";
-import { openBrainStore, brainDirectory, type BrainStore } from "./brain-store.ts";
+import { openBrainStore, brainDirectory, hasProposalPublication, type BrainStore } from "./brain-store.ts";
 
 export class ProjectRelinkError extends Error {
   constructor(
@@ -290,13 +290,25 @@ function retirePathApprovals(db: Database, oldPath: string, newPath: string): vo
   db.run("UPDATE project_permission_rules SET revoked_at=? WHERE project_path=? AND mode='allow' AND revoked_at IS NULL", [now, oldPath]);
 }
 
-function moveProjectRecords(db: Database, oldPath: string, newPath: string): void {
+function moveProjectRecords(db: Database, oldPath: string, newPath: string, brainIndex?: Database): void {
   // A publication waiting for acknowledgement must finish under the path
   // whose digest was recorded when the Owner approved it.
   if (db.query(`SELECT 1 FROM brain_approval_publications p
       JOIN brain_extraction_candidates c ON c.id=p.candidate_id
       WHERE p.published_at IS NULL AND c.scope_kind='project' AND c.scope_id=? LIMIT 1`).get(oldPath)) {
     conflict("A Brain approval is still being saved. Restart to finish it before relinking this project.");
+  }
+  // Proposal submissions also include the original scope in their request
+  // digest. Hold the registry writer lock while checking both the live claim
+  // and a receipt left behind by a writer that exited before finalization.
+  const proposals = db.query<{ approval_request_id: string; approval_claim: string | null }, [string]>(
+    `SELECT approval_request_id,approval_claim FROM brain_memory_proposals
+     WHERE status='pending' AND scope_kind='project' AND scope_id=?`,
+  ).all(oldPath);
+  for (const proposal of proposals) {
+    if (proposal.approval_claim !== null || (brainIndex && hasProposalPublication(brainIndex, proposal.approval_request_id))) {
+      conflict("Finish the pending Brain proposal approval before relinking. For an import, finish it in the source profile and export again.");
+    }
   }
   const tasks = taskMoves(db, oldPath, newPath);
   const active = db.query<{ workdir: string | null; employee: string | null; scope: string | null }, [string]>(
@@ -446,7 +458,7 @@ export function relinkProject(
     db.run("BEGIN IMMEDIATE");
     if (db.query("SELECT 1 FROM project_relink_recovery").get()) conflict("Restart to finish the pending project relink first.");
     db.run("PRAGMA defer_foreign_keys = ON");
-    moveProjectRecords(db, oldPath, newPath);
+    moveProjectRecords(db, oldPath, newPath, brain?.db);
     // Commit the registry and the recovery receipt together, while Brain
     // still holds its write lock and can undo a rejected project commit.
     const commitProject = (ids: readonly string[]) => {

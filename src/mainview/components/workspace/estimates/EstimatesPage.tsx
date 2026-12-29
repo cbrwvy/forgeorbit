@@ -1225,7 +1225,8 @@ function SubscriptionEditor({ settings, onChange }: { settings: EstimationSettin
 
 function CapacityFields({ kind, capacity, reportCurrency, onChange }: { kind: string; capacity: ManualSubscription["capacity"]; reportCurrency: string | null; onChange: (capacity: ManualSubscription["capacity"]) => void }) {
   useUILocale();
-  const [draft, setDraft] = useState("");
+  // Only null means untouched. Clearing a known amount explicitly restores Unknown.
+  const [draft, setDraft] = useState<string | null>(null);
   if (kind === "unknown") return null;
   const label = kind === "count-requests" ? tr("common.remaining_requests") : kind === "count-tokens" ? tr("common.remaining_tokens") : kind === "credits" ? tr("common.remaining_credit_minor_units") : kind === "percent-used" ? tr("common.percent_used") : tr("common.what_you_know_without_a_number");
   return (
@@ -1233,11 +1234,12 @@ function CapacityFields({ kind, capacity, reportCurrency, onChange }: { kind: st
       {label}<I18nText id="estimates.leaving_this_blank_does_not_mean_zero" />{" "}<Input
         className="mt-1"
         data-testid="estimates-capacity-amount"
-        value={draft || shownCapacity(capacity)}
+        value={draft ?? shownCapacity(capacity)}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={() => {
-          const text = (draft || shownCapacity(capacity)).trim();
-          setDraft("");
+          if (draft === null) return;
+          const text = draft.trim();
+          setDraft(null);
           if (!text) {
             onChange(null);
             return;

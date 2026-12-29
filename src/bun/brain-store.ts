@@ -118,6 +118,16 @@ const PROVENANCE: BrainProvenance = {
   note: BRAIN_PROVENANCE_NOTE,
 };
 
+/** A direct Owner submission can share a request ID with a proposal. Only
+ * exclude a known, committed Owner receipt. Keep ambiguous requests on hold. */
+export function hasProposalPublication(index: Database, requestId: string): boolean {
+  const receipt = index.query<{ provenance_json: string | null; durability: string | null }, [string]>(
+    `SELECT m.provenance_json, m.durability FROM brain_requests r
+     LEFT JOIN brain_memories m ON m.id = r.memory_id WHERE r.request_id = ?`,
+  ).get(requestId);
+  return !!receipt && (receipt.durability !== "committed" || receipt.provenance_json !== JSON.stringify(PROVENANCE));
+}
+
 export const BRAIN_SCHEMA_SQL = `
 CREATE TABLE brain_schema (
   id INTEGER PRIMARY KEY CHECK (id = 1),

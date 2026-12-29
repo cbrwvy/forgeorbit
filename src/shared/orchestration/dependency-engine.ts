@@ -133,6 +133,7 @@ export function evaluateTaskDependencies(
   satisfiedTaskIds: Set<string>,
   failedTaskIds: Set<string> = new Set(),
   cancelledTaskIds: Set<string> = new Set(),
+  boardDone: ReadonlySet<string> = satisfiedTaskIds,
 ): TaskDependencyEvaluation {
   const blockers: string[] = [];
   const deps = task.dependencies || [];
@@ -148,7 +149,7 @@ export function evaluateTaskDependencies(
       continue;
     }
 
-    if (!satisfiedTaskIds.has(dep.taskId)) {
+    if (!satisfiedTaskIds.has(dep.taskId) || (dep.condition === "done" && !boardDone.has(dep.taskId))) {
       blockers.push(
         `Awaiting dependency ${dep.taskId} (${dep.projectPath}) condition ${dep.condition}`,
       );

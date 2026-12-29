@@ -613,7 +613,11 @@ export class MissionStore {
     const res = this.database.run(
       `UPDATE orchestration_task_dependencies
        SET satisfied_at = ?
-       WHERE mission_id = ? AND depends_on_task_id = ? AND satisfied_at IS NULL`,
+       WHERE mission_id = ? AND depends_on_task_id = ? AND satisfied_at IS NULL
+         AND (condition <> 'done' OR EXISTS (
+           SELECT 1 FROM tasks t
+           WHERE t.id = orchestration_task_dependencies.depends_on_task_id AND t."column" = 'done'
+         ))`,
       [at, missionId, dependsOnTaskId],
     );
     return res.changes;

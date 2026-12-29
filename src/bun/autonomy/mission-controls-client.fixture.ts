@@ -16,6 +16,8 @@ const { autonomyPolicyStore: store } = await import("./policy-store.ts");
 const { missionScheduler: scheduler } = await import("../orchestration/mission-scheduler.ts");
 const { recoverAutonomy } = await import("./coordinator.ts");
 const { db } = await import("../db.ts");
+// Restored QC and Done transitions enqueue workflow observers that still use SQLite.
+process.once("exit", () => db.close());
 
 writeFileSync(join(root, ready), "ready");
 const request = JSON.parse(await Bun.stdin.text()) as { action: AuthorizeInput } | { reopen: true };
@@ -28,4 +30,3 @@ if ("action" in request) {
   await scheduler.recoverOrchestrationMissions();
   console.log(JSON.stringify({ outstanding: store.readEmergency().outstanding }));
 }
-db.close();

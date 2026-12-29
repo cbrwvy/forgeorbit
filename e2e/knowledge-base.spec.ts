@@ -307,6 +307,71 @@ test("registering a project cannot silently discard a knowledge draft", async ({
   await expect(page.getByTestId("project-header-name")).toHaveText("Newly registered project");
 });
 
+test("keeping a draft during its first save preserves its ID and subsequent edits", async ({ page, freshBackend: backend }) => {
+  await gotoApp(page, backend.bootBase);
+  await openKnowledge(page);
+  await expect(page.getByTestId("knowledge-empty")).toBeVisible();
+  const create = page.getByTestId("knowledge-create");
+  const save = page.getByTestId("knowledge-save");
+  const body = page.getByTestId("knowledge-body");
+  await create.click();
+  await page.getByTestId("knowledge-title").fill("One note");
+  await body.fill("First revision");
+
+  const base = backend.apiBase + "/knowledge/documents";
+  async function holdSave(url: string) {
+    let committed!: (id: string) => void, release!: () => void;
+    const written = new Promise<string>(resolve => { committed = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url, async route => {
+      const response = await route.fetch();
+      committed((await response.json()).id);
+      await hold;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await save.click();
+    return { id: await written, release };
+  }
+  const first = await holdSave(base);
+  try {
+    await create.click();
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    await body.fill("Edited during save");
+  } finally {
+    first.release();
+  }
+  await expect(save).toBeEnabled();
+  await expect(body).toHaveValue("Edited during save");
+  await expect(page.getByTestId("knowledge-dirty")).toBeVisible();
+  const nextWrite = page.waitForRequest(req => req.url().startsWith(base) && ["PATCH", "POST"].includes(req.method()));
+  await save.click();
+  const write = await nextWrite;
+  const documentUrl = base + "/" + first.id;
+  expect([write.method(), write.url(), write.postDataJSON().expectedRevision]).toEqual(["PATCH", documentUrl, 1]);
+  await expect(page.getByTestId("knowledge-revision")).toHaveText("2");
+  await expect(save).toBeEnabled();
+  await expect(page.getByTestId("knowledge-item")).toHaveCount(1);
+
+  // A confirmed replacement must reject the late response, even for a new untitled draft.
+  await body.fill("Third revision");
+  const update = await holdSave(documentUrl);
+  try {
+    await create.click();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(body).toHaveValue("");
+    await body.fill("Different draft");
+  } finally {
+    update.release();
+  }
+  await expect(save).toBeEnabled();
+  await expect(page.getByTestId("knowledge-revision")).toHaveCount(0);
+  await expect(body).toHaveValue("Different draft");
+  await page.getByTestId("knowledge-item").click();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(body).toHaveValue("Third revision");
+  await expect(page.getByTestId("knowledge-revision")).toHaveText("3");
+});
+
 test("late note and history responses preserve selection, edits and discard decisions", async ({ page, request, freshBackend: backend }, info) => {
   const headers = auth(backend);
   const base = backend.apiBase + "/knowledge/documents";

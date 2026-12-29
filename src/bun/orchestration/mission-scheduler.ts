@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db, tasks, projects, harnesses, taskQualityReviews, runs } from "../db.ts";
-import { requestMissionStop, recoverStoppedReviews, settleMissionStops, settlePausedSlots } from "./mission-stop.ts";
+import { requestMissionStop, recoverStoppedReviews, recoverSuccessfulMissionReviews, settleMissionStops, settlePausedSlots } from "./mission-stop.ts";
 import { missionStore, MissionStore } from "./mission-store.ts";
 import { routerV2Service } from "../router-v2/router-v2-service.ts";
 import { checkProjectLaunchAdmission } from "../project-lifecycle.ts";
@@ -176,6 +176,10 @@ function admitMissionTask(input: {
     qcRequired: input.qcRequired !== false,
     phase: "planned",
   };
+}
+
+function waitingForDone(task: MissionTaskPlan): boolean {
+  return task.dependencies.some(dep => dep.condition === "done" && tasks.get(dep.taskId)?.column !== "done");
 }
 
 function awaitingManualReview(task: MissionTaskPlan): boolean {
@@ -787,7 +791,9 @@ export class MissionScheduler {
 
   async onOwnerTaskDone(taskId: string): Promise<void> {
     const affected = this.store.listMissions({ status: "running" }).filter(mission =>
-      mission.plan.tasks.some(task => task.taskId === taskId && (task.phase === "awaiting_owner" || task.phase === "qc_running" || awaitingManualReview(task))));
+      mission.plan.tasks.some(task =>
+        (task.taskId === taskId && (task.phase === "awaiting_owner" || task.phase === "qc_running" || awaitingManualReview(task))) ||
+        task.dependencies.some(dep => dep.taskId === taskId && dep.condition === "done")));
     for (const mission of affected) await this.tickMission(mission.id);
   }
 
@@ -852,6 +858,7 @@ export class MissionScheduler {
     let operationId: string | undefined;
     const retry = this.quotaRetry(mission, task, "developer");
     const verify = () => {
+      if (waitingForDone(task)) return "A required task is no longer Done.";
       if (!this.stageOpen(mission, task) || (grant && !stageReservationValid(mission, task, "developer", grant))) {
         return "Mission authority changed before launch.";
       }
@@ -1453,12 +1460,17 @@ export class MissionScheduler {
                 },
               } : undefined, undefined, exact ? undefined : {
                 verify: () => reviewOpen() ? null : "Mission authority changed before review.",
-                onRunRecorded: (runId) => this.store.updateReservationStatus(taskPlan.taskId, "qc_running", { runId }),
+                onRunRecorded: (runId) => {
+                  // For a reused Developer slot, commit the review identity in
+                  // the same transaction as the run, before any submission.
+                  taskPlan.phase = "qc_running";
+                  taskPlan.qcReviewId = prep.review.id;
+                  this.store.saveMissionPlanState(missionId, mission.plan, mission.state);
+                  this.store.updateReservationStatus(taskPlan.taskId, "qc_running", { runId });
+                },
               });
               if ("error" in started) throw new Error(started.error);
               recordPreparation({ missionId, taskId: taskPlan.taskId, revision: mission.revision, role: "reviewer", status: "completed" });
-              taskPlan.phase = "qc_running";
-              taskPlan.qcReviewId = reviewId;
               if (!exact && reservation) this.store.updateReservationStatus(taskPlan.taskId, "qc_running", { qcReviewId: reviewId });
             } catch (e) {
               dropDispatchLease(taskPlan.taskId);
@@ -1687,6 +1699,16 @@ export class MissionScheduler {
     }
 
     // Step 2: Evaluate readiness and blockers for unstarted tasks
+    // A mission can finish a Developer turn while the board still awaits Owner
+    // review. A sibling edge or an old timestamp cannot satisfy an explicit Done gate.
+    const boardDone = new Set<string>();
+    for (const dep of dependencies) {
+      const id = dep.dependsOnTaskId;
+      if (dep.condition !== "done" || !satisfiedTaskIds.has(id) || boardDone.has(id)) continue;
+      if (tasks.get(id)?.column !== "done") continue;
+      boardDone.add(id);
+      if (dep.satisfiedAt == null) this.store.markDependencySatisfied(missionId, id);
+    }
     const readyCandidates: MissionTaskPlan[] = [];
     if (objective) {
       for (const task of topologicalSortTasks(mission.plan.tasks)) {
@@ -1719,6 +1741,7 @@ export class MissionScheduler {
         satisfiedTaskIds,
         failedTaskIds,
         cancelledTaskIds,
+        boardDone,
       );
 
       // A settled Developer cannot be re-admitted because its Reviewer was refused.
@@ -1834,6 +1857,15 @@ export class MissionScheduler {
 
     for (const taskPlan of dispatchOrder) {
       if (this.store.getMission(missionId)?.status !== "running" || objective && autonomyPolicyStore.readEmergency().active) break;
+      const holdForDependency = () => {
+        if (!waitingForDone(taskPlan)) return false;
+        taskPlan.phase = "blocked";
+        taskPlan.waitingOn = "dependency";
+        taskPlan.phaseReason = "A required task is no longer Done.";
+        recordMissionWait(missionId, taskPlan.taskId, "dependency");
+        return true;
+      };
+      if (holdForDependency()) continue;
       // A stopped project is named first: a slot wait would hide the real reason, and the task holds no slot either way.
       const stopped = checkProjectLaunchAdmission(taskPlan.projectPath);
       if (!stopped.allowed) {
@@ -1972,6 +2004,10 @@ export class MissionScheduler {
         continue;
       }
       const res = reserved.reservation;
+      if (holdForDependency()) {
+        this.store.releaseTaskReservation(taskPlan.taskId);
+        continue;
+      }
       const launchGate = objective ? { kind: "legacy" as const } : autonomyLaunchDecision(mission, taskPlan);
       if (launchGate.kind === "skip") {
         this.store.releaseTaskReservation(taskPlan.taskId);
@@ -2020,7 +2056,7 @@ export class MissionScheduler {
         continue;
       }
       if (this.store.getMission(missionId)?.status !== "running" || !checkProjectLaunchAdmission(taskPlan.projectPath).allowed ||
-        objective && autonomyPolicyStore.readEmergency().active) {
+        objective && autonomyPolicyStore.readEmergency().active || holdForDependency()) {
         releaseBeforeLaunch();
         continue;
       }
@@ -2053,6 +2089,10 @@ export class MissionScheduler {
         continue;
       }
       // Recheck scheduled availability after reservation/await so an edited schedule blocks early dispatch.
+      if (holdForDependency()) {
+        releaseBeforeLaunch();
+        continue;
+      }
       const postResAvail = taskAvailabilityFor(tasks.get(taskPlan.taskId), this.now());
       if (!postResAvail.available) {
         this.store.releaseTaskReservation(taskPlan.taskId);
@@ -2107,6 +2147,7 @@ export class MissionScheduler {
         missionStage: {
           mode: exact?.mode ?? taskPlan.mode,
           verify: () => {
+            if (waitingForDone(taskPlan)) return "A required task is no longer Done.";
             if (!this.stageOpen(mission, taskPlan) ||
               launchGate.kind === "allow" && !stageReservationValid(mission, taskPlan, "developer", launchGate.reservationId)) {
               return "Mission authority changed before launch.";
@@ -2148,7 +2189,7 @@ export class MissionScheduler {
         const status = this.store.getMission(missionId)?.status;
         const admitted = status === "running" && checkProjectLaunchAdmission(taskPlan.projectPath).allowed;
         const preDispatchAvail = taskAvailabilityFor(tasks.get(taskPlan.taskId), this.now());
-        if (!admitted || !preDispatchAvail.available || this.holdForQuota(mission, taskPlan, "developer", exact ?? taskPlan, retry)) {
+        if (!admitted || !preDispatchAvail.available || holdForDependency() || this.holdForQuota(mission, taskPlan, "developer", exact ?? taskPlan, retry)) {
           dropDispatchLease(taskPlan.taskId);
           cancelEmployeeExecution(review.attempt.id, { revision: review.attempt.revision }, runDeps);
           this.store.releaseTaskReservation(taskPlan.taskId);
@@ -2283,6 +2324,7 @@ export class MissionScheduler {
   // Crash / restart recovery
   async recoverOrchestrationMissions(): Promise<void> {
     await recoverStoppedReviews();
+    await recoverSuccessfulMissionReviews(this.store);
     // Earlier releases could close a mission while leaving a consumed policy claim.
     // Reconcile those records without rearming the task or recreating its launch.
     for (const mission of this.store.listMissions({ status: "cancelled" })) {

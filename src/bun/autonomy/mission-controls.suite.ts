@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { formatQcVerdictBlock } from "../../shared/task-quality-control.ts";
 import { writeCodexProfileFixture, writeSyntheticCodexProfile } from "../../../e2e/codex-profile-fixture.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -97,8 +98,21 @@ async function reopen() {
 
 const plan = (id: string) => missionStore.getMission(id)!.plan.tasks[0]!;
 const held = "30000";
+let interruptedReviewerMission: string | undefined;
 afterEach(async () => {
   coordinator.resetAutonomyLoopForTest();
+  // A failed restart assertion leaves no live process to drain this fixture's
+  // slot. Use the existing stop path so the next mission can still dispatch.
+  if (interruptedReviewerMission) {
+    const id = interruptedReviewerMission;
+    interruptedReviewerMission = undefined;
+    if (plan(id).phase === "qc_running") {
+      const { recoverStoppedReviews, settleMissionStops } = await import("../orchestration/mission-stop.ts");
+      await scheduler.cancelMission(id);
+      await recoverStoppedReviews();
+      settleMissionStops(missionStore);
+    }
+  }
   for (const mission of missionStore.listMissions()) {
     if (mission.status === "running") await scheduler.pauseMission(mission.id);
   }
@@ -411,6 +425,79 @@ async function interruptedObjectiveReview(mode: "supervised" | "policy") {
   missionStore.saveMissionPlanState(mission.id, mission.plan, mission.state);
   return { id: mission.id, taskId, review, grant };
 }
+
+// Preserve the exact crash boundary between the terminal run write and the QC callback.
+async function terminalObjectiveReview(withVerdict = true) {
+  const fixture = await interruptedObjectiveReview("policy");
+  interruptedReviewerMission = fixture.id;
+  const { taskId, review } = fixture;
+  const reviewer = runs.insert({
+    id: crypto.randomUUID(), taskId, agent: review.reviewerHarness, qcReviewId: review.id, status: "succeeded",
+    startedAt: Date.now() - 1, endedAt: Date.now(), exitCode: 0, tmuxSession: null,
+    claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+  });
+  taskQualityReviews.markRunning(review.id, reviewer.startedAt);
+  taskQualityReviews.linkReviewRun(review.id, reviewer.id);
+  tasks.update(taskId, { column: "running", runId: reviewer.id, agent: review.reviewerHarness, model: review.reviewerModel });
+  missionStore.updateReservationStatus(taskId, "qc_running", { runId: reviewer.id });
+  if (withVerdict) runs.appendEvent(reviewer.id, "assistant", formatQcVerdictBlock({ verdict: "PASS", summary: "Verified result" }));
+  return { ...fixture, reviewer };
+}
+
+for (const paused of [false, true]) {
+  test(`restart recovers the recorded Reviewer verdict exactly once, paused = ${paused}`, async () => {
+    const { id, taskId, grant, review, reviewer } = await terminalObjectiveReview();
+    if (paused) await scheduler.pauseMission(id);
+    expect(store.countLaunches(grant!.id).inFlight).toBe(1);
+    await reopen();
+    const settled = taskQualityReviews.get(review.id)!;
+    expect(settled).toMatchObject({ status: "complete", verdict: "PASS", summary: "Verified result" });
+    expect(tasks.get(taskId)).toMatchObject({
+      column: "review", qcState: { activeReviewId: null, awaitingOwnerApproval: true, latestVerdict: "PASS", roundCount: 1 },
+    });
+    expect(missionStore.getMission(id)?.status).toBe(paused ? "paused" : "running");
+    expect(plan(id).phase).toBe(paused ? "awaiting_qc" : "awaiting_owner");
+    expect(missionStore.listActiveReservations(id)).toHaveLength(0);
+    expect(store.countLaunches(grant!.id).inFlight).toBe(0);
+    await (await import("../task-quality-control-settle.ts")).settleQcReviewRun(reviewer.id, "failed");
+    await reopen();
+    expect(taskQualityReviews.get(review.id)).toEqual(settled);
+    expect(runs.listForTask(taskId)).toHaveLength(2);
+    expect(runs.listForTask(missionStore.getMission(id)!.plan.tasks[1]!.taskId)).toHaveLength(0);
+  }, 30000);
+}
+
+test("restart never infers a Reviewer PASS from a successful exit", async () => {
+  const { id, taskId, review, reviewer } = await terminalObjectiveReview(false);
+  runs.appendEvent(review.implementationRunId!, "assistant", formatQcVerdictBlock({ verdict: "PASS", summary: "Wrong run" }));
+  runs.appendEvent(reviewer.id, "assistant", "Review interrupted without a verdict");
+  await reopen();
+  expect(taskQualityReviews.get(review.id)).toMatchObject({ status: "complete", verdict: "BLOCKED" });
+  expect(tasks.get(taskId)?.qcState?.activeReviewId).toBeNull();
+  expect(tasks.get(taskId)?.column).not.toBe("done");
+  expect(plan(id).phase).toBe("failed");
+  expect(missionStore.listActiveReservations(id)).toHaveLength(0);
+  expect(runs.listForTask(taskId)).toHaveLength(2);
+}, 30000);
+
+test("restart leaves a mismatched Reviewer reservation and a superseded task untouched", async () => {
+  const { id, taskId, review, reviewer } = await terminalObjectiveReview();
+  missionStore.updateReservationStatus(taskId, "qc_running", { runId: review.implementationRunId });
+  await reopen();
+  expect(taskQualityReviews.get(review.id)?.status).toBe("running");
+  expect(missionStore.getReservation(taskId)?.runId).toBe(review.implementationRunId);
+  missionStore.updateReservationStatus(taskId, "qc_running", { runId: reviewer.id });
+  tasks.update(taskId, { runId: review.implementationRunId });
+  await reopen();
+  expect(taskQualityReviews.get(review.id)?.status).toBe("running");
+  expect(tasks.get(taskId)?.qcState?.latestVerdict).toBeFalsy();
+  expect(tasks.get(taskId)?.runId).toBe(review.implementationRunId);
+  expect(plan(id).phase).toBe("qc_running");
+  expect(runs.listForTask(taskId)).toHaveLength(2);
+  tasks.update(taskId, { runId: reviewer.id });
+  await scheduler.recoverOrchestrationMissions();
+  expect(taskQualityReviews.get(review.id)?.status).toBe("complete");
+}, 30000);
 
 test("interrupted objective QC starts the exact supervised preview once after fresh confirmation", async () => {
   const { id, taskId, review } = await interruptedObjectiveReview("supervised");
@@ -792,6 +879,52 @@ test("Owner acceptance after a manual Reviewer pass releases a budget-blocked mi
   expect(missionStore.getMission(id)?.status).toBe("completed");
   expect(runs.listForTask(task)).toHaveLength(2);
   expect(store.countLaunches(owner.grant.id)).toEqual({ used: 1, inFlight: 0 });
+}, 30000);
+
+test("restart settles an ordinary mission's successful Reviewer without launching again", async () => {
+  const dir = project(), owner = activate([dir]);
+  const getReview = taskQualityReviews.get;
+  const update = missionStore.updateReservationStatus;
+  let persistedBeforeLaunch = false;
+  missionStore.updateReservationStatus = function (taskId, status, details) {
+    update.call(this, taskId, status, details);
+    const slot = this.getReservation(taskId);
+    if (status === "qc_running" && details?.runId && slot?.projectPath === dir) {
+      const saved = plan(slot.missionId);
+      persistedBeforeLaunch = saved.phase === "qc_running" && saved.qcReviewId === slot.qcReviewId;
+    }
+  };
+  let callbackLost = false;
+  // The fake worker still persists the real transcript and exit. Hide its review from the callback only.
+  taskQualityReviews.get = key => {
+    const review = getReview(key);
+    if (review?.projectPath === dir && review.status === "running" && review.reviewRunId &&
+        runs.get(review.reviewRunId)?.status === "succeeded") {
+      callbackLost = true;
+      return null;
+    }
+    return review;
+  };
+  try {
+    const { task, id } = await prepare(owner, dir);
+    interruptedReviewerMission = id;
+    await until(() => callbackLost && plan(id).phase === "qc_running" && !scheduler.isTickingMission(id));
+    const reviewId = plan(id).qcReviewId!;
+    expect(getReview(reviewId)?.status).toBe("running");
+    expect(persistedBeforeLaunch).toBe(true);
+    taskQualityReviews.get = getReview;
+    await reopen();
+    expect(getReview(reviewId)).toMatchObject({ status: "complete", verdict: "PASS" });
+    expect(tasks.get(task)?.column).toBe("done");
+    expect(missionStore.getMission(id)?.status).toBe("completed");
+    await reopen();
+    expect(missionStore.listActiveReservations(id)).toHaveLength(0);
+    expect(store.countLaunches(owner.grant.id)).toEqual({ used: 1, inFlight: 0 });
+    expect(runs.listForTask(task)).toHaveLength(2);
+  } finally {
+    missionStore.updateReservationStatus = update;
+    taskQualityReviews.get = getReview;
+  }
 }, 30000);
 
 test("restart settles a stopped terminal Reviewer when its QC callback was lost", async () => {

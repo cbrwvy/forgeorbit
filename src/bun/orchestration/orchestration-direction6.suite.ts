@@ -73,7 +73,7 @@ async function task(dir: string, title: string): Promise<string> {
   return created.task.id;
 }
 
-interface Spec { taskId: string; dir: string; priority?: "critical" | "high" | "normal" | "low"; dependsOn?: string }
+interface Spec { taskId: string; dir: string; priority?: "critical" | "high" | "normal" | "low"; dependsOn?: string; condition?: "done" | "qc_pass" }
 function plan(specs: Spec[], limits: { globalMax: number; perProjectMax: number; perClusterMax?: number }): MissionPlan {
   const byId = new Map(specs.map((s) => [s.taskId, s]));
   return {
@@ -83,7 +83,7 @@ function plan(specs: Spec[], limits: { globalMax: number; perProjectMax: number;
     tasks: specs.map((s): MissionTaskPlan => ({
       taskId: s.taskId, taskTitle: tasks.get(s.taskId)!.title, projectPath: s.dir, specialistRole: "developer", phase: "authorized",
       priority: s.priority ?? "normal",
-      dependencies: s.dependsOn ? [{ taskId: s.dependsOn, projectPath: byId.get(s.dependsOn)!.dir, condition: "qc_pass" as const }] : [],
+      dependencies: s.dependsOn ? [{ taskId: s.dependsOn, projectPath: byId.get(s.dependsOn)!.dir, condition: s.condition ?? "qc_pass" }] : [],
       harnessId: synthetic.harnessId, modelId: MODEL, accountId: synthetic.accountId, mode: "auto", qcRequired: false,
     })),
   };
@@ -125,6 +125,61 @@ async function stopAllRuns() {
 }
 
 describe("Direction 6: shared slots across projects", () => {
+  test("an explicit Done dependency waits for the board even after the Developer finishes", async () => {
+    const dir = project("board-gate");
+    const first = await task(dir, "Upstream");
+    const next = await task(dir, "Requires Done");
+    const m = mission([
+      { taskId: first, dir },
+      { taskId: next, dir, dependsOn: first, condition: "done" },
+    ], { globalMax: 2, perProjectMax: 2 }, "Done gate");
+    bindPolicy(m.id, [dir]);
+    missionStore.updateMissionStatus(m.id, "running", "owner started");
+    hold(FAST);
+    try {
+      await tick(m.id);
+      await until(() => runs.listForTask(first).at(-1)?.status === "succeeded");
+      for (let i = 0; i < 40 && phase(m.id, first).phase !== "completed"; i++) { await sleep(50); await tick(m.id); }
+      expect(phase(m.id, first).phase).toBe("completed");
+      expect(tasks.get(first)?.column).toBe("review");
+      await tick(m.id);
+      expect(runCount(next)).toBe(0);
+      expect(phase(m.id, next).waitingOn).toBe("dependency");
+      expect(missionStore.listMissionDependencies(m.id)[0]!.satisfiedAt).toBeNull();
+      expect(slots().some(r => r.taskId === next)).toBe(false);
+      tasks.update(first, { column: "done" });
+      // Reopen the predecessor after dependency evaluation but before launch.
+      const reserve = missionStore.tryCreateReservation;
+      let reopened = false;
+      missionStore.tryCreateReservation = function (...args) {
+        const result = reserve.apply(this, args);
+        if (args[0].taskId === next && !reopened) {
+          reopened = true;
+          tasks.update(first, { column: "review" });
+        }
+        return result;
+      };
+      try {
+        await tick(m.id);
+      } finally {
+        missionStore.tryCreateReservation = reserve;
+      }
+      expect(reopened).toBe(true);
+      expect(runCount(next)).toBe(0);
+      expect(slots().some(r => r.taskId === next)).toBe(false);
+      tasks.update(first, { column: "done" });
+      hold(HOLD);
+      await missionScheduler.onOwnerTaskDone(first);
+      await tick(m.id);
+      expect(missionStore.listMissionDependencies(m.id)[0]!.satisfiedAt).toBeNumber();
+      expect(runCount(next)).toBe(1);
+      expect(runCount(first)).toBe(1);
+    } finally {
+      await stopAllRuns();
+      await missionScheduler.cancelMission(m.id);
+    }
+  }, 30000);
+
   test("N slots, N+3 ready tasks over three projects, a stopped project and a dependency-blocked task: never more than N, nothing blocked holds a slot, a freed slot goes to the project that has waited without a turn", async () => {
     const A = project("alpha"), B = project("bravo"), C = project("charlie"), D = project("delta");
     const a1 = await task(A, "A1"), a2 = await task(A, "A2"), a3 = await task(A, "A3");

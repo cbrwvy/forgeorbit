@@ -61,6 +61,43 @@ test("an empty project opens Estimates without inventing effort", async ({ page,
   await expect(page.getByTestId("estimates-whatif-delta")).not.toContainText("no report currency");
 });
 
+test("clearing a saved capacity restores unknown and keeps explicit zero distinct", async ({ page, request, freshBackend: backend }) => {
+  const dir = await registerProject(request, backend, "Capacity");
+  await gotoApp(page, backend.bootBase);
+  await projectButton(page, dir).click();
+  await page.getByTestId("project-more").click();
+  await page.getByTestId("project-page-estimates").click();
+  const save = page.getByTestId("estimates-save");
+  await expect(save).toBeEnabled();
+  await page.getByTestId("estimates-subscription-provider").fill("test-provider");
+  await page.getByTestId("estimates-add-subscription").click();
+  const kind = page.getByTestId("estimates-capacity-kind");
+  const amount = page.getByTestId("estimates-capacity-amount");
+  await kind.selectOption("percent-used");
+  const saveAndReload = async () => {
+    const response = page.waitForResponse(backend.apiBase + "/projects/estimation");
+    await save.click();
+    expect((await response).ok()).toBeTruthy();
+    await page.reload();
+    await expect(page.getByTestId("estimates-saved")).toBeVisible();
+  };
+  await amount.fill("30");
+  await amount.blur();
+  await saveAndReload();
+  await expect(amount).toHaveValue("30");
+  await amount.fill("");
+  await amount.blur();
+  await saveAndReload();
+  await expect(kind).toHaveValue("unknown");
+  await expect(amount).toHaveCount(0);
+  await kind.selectOption("percent-used");
+  await amount.fill("0");
+  await amount.blur();
+  await saveAndReload();
+  await expect(kind).toHaveValue("percent-used");
+  await expect(amount).toHaveValue("0");
+});
+
 test("Estimates localizes forecast details and scenarios when switching languages", async ({ page, request, freshBackend: backend }) => {
   const dir = await registerProject(request, backend, "Locale");
   await createTask(request, backend, "Expected", dir);
