@@ -5,6 +5,7 @@
 import { PROVIDER_RUNTIME_CONTRACTS, PROVIDER_RUNTIME_IDS, type ProviderRuntimeId } from "./contract.ts";
 
 export type ReadinessFlag = "yes" | "no" | "unknown";
+type ManagedRole = "needs-authorization" | "fixture-only" | "blocked" | "missing-cli";
 
 export interface RuntimeReadiness {
   providerId: ProviderRuntimeId;
@@ -12,12 +13,12 @@ export interface RuntimeReadiness {
   installed: ReadinessFlag;
   cliVersion: string | null;
   adapterVersion: string;
-  authentication: "unknown" | "cli-reported" | "absent";
-  accountBinding: "exact-profile" | "partial" | "ambient-blocked" | "none" | "gateway";
+  authentication: "unknown" | "cli-reported" | "local-evidence" | "absent";
+  accountBinding: "exact-profile" | "partial" | "ambient-blocked" | "none" | "gateway" | "unknown";
   identity: "unknown";
   models: "unknown" | "catalog-only";
-  developer: "needs-authorization" | "blocked" | "missing-cli";
-  reviewer: "needs-authorization" | "blocked" | "missing-cli";
+  developer: ManagedRole;
+  reviewer: ManagedRole;
   sandbox: "outer-seatbelt" | "incompatible" | "not-verified" | "provider-policy";
   blockerCodes: string[];
   quotaSource: "unknown" | "recorded-percent" | "run-telemetry";
@@ -38,20 +39,36 @@ const LABELS: Record<ProviderRuntimeId, string> = {
   "deepseek-dsh": "DeepSeek DSH",
 };
 
-export function readinessFor(input: {
-  providerId: ProviderRuntimeId;
+interface ReadinessProbe {
   installed: boolean | null;
+  enabled?: boolean;
+  available?: boolean;
   cliVersion?: string | null;
-  authentication?: "unknown" | "cli-reported" | "absent";
-  launchTarget?: import("../provider-launch-target.ts").LaunchTargetFacts | null;
-}): RuntimeReadiness {
+  authentication?: RuntimeReadiness["authentication"];
+  launchTarget?: RuntimeReadiness["launchTarget"];
+}
+
+export function readinessFor(input: ReadinessProbe & { providerId: ProviderRuntimeId }): RuntimeReadiness {
   const contract = PROVIDER_RUNTIME_CONTRACTS[input.providerId];
   const installed: ReadinessFlag = input.installed == null ? "unknown" : input.installed ? "yes" : "no";
-  const blocked = input.providerId === "cursor" || input.providerId === "deepseek-dsh";
+  // Manual project adapters may exist without a managed production launcher.
+  const supervised = input.providerId === "codex" || input.providerId === "claude-code";
+  const fixtureOnly = input.providerId === "antigravity" || input.providerId === "gemini" || input.providerId === "fx";
   const missing = installed === "no";
-  const eligibility = blocked ? "blocked" : missing ? "missing-cli" : "needs-authorization";
-  const blockerCodes = ["live-not-authorized", "owner-proof-required", "identity-unknown"];
-  if (blocked) blockerCodes.push(input.providerId === "cursor" ? "cursor-sandbox" : "deepseek-containment");
+  let eligibility: ManagedRole = "blocked";
+  if ((supervised || fixtureOnly) && missing) eligibility = "missing-cli";
+  else if (fixtureOnly) eligibility = "fixture-only";
+  else if (supervised && installed === "yes" && input.enabled !== false && input.available !== false
+    && input.authentication !== "absent" && input.launchTarget?.verdict !== "blocked") {
+    eligibility = "needs-authorization";
+  }
+  const blockerCodes = ["live-not-authorized", "identity-unknown"];
+  if (supervised) blockerCodes.push("owner-proof-required");
+  if (fixtureOnly) blockerCodes.push("fixture-only");
+  if (input.enabled === false) blockerCodes.push("disabled");
+  if (installed === "yes" && input.available === false && input.enabled !== false) blockerCodes.push("unavailable");
+  if (input.providerId === "cursor") blockerCodes.push("cursor-sandbox");
+  if (input.providerId === "deepseek-dsh") blockerCodes.push("deepseek-containment");
   if (input.providerId === "claude-code") blockerCodes.push("claude-partial-isolation");
   if (input.providerId === "fx") blockerCodes.push("fx-gateway");
   if (missing) blockerCodes.push("missing-cli");
@@ -63,7 +80,8 @@ export function readinessFor(input: {
     cliVersion: input.cliVersion ?? null,
     adapterVersion: contract.adapterVersion,
     authentication: input.authentication ?? "unknown",
-    accountBinding: contract.isolation === "exact-profile" ? "exact-profile"
+    accountBinding: contract.capabilities.accountBinding.state === "unknown" ? "unknown"
+      : contract.isolation === "exact-profile" ? "exact-profile"
       : contract.isolation === "partial-serialize" ? "partial"
         : contract.isolation === "ambient-blocked" ? "ambient-blocked"
           : contract.isolation === "gateway-not-upstream" ? "gateway"
@@ -73,7 +91,7 @@ export function readinessFor(input: {
     developer: eligibility,
     reviewer: eligibility,
     sandbox: input.providerId === "cursor" ? "incompatible"
-      : input.providerId === "deepseek-dsh" ? "not-verified"
+      : input.providerId === "deepseek-dsh" || fixtureOnly ? "not-verified"
         : input.providerId === "codex" ? "outer-seatbelt"
           : "provider-policy",
     blockerCodes,
@@ -85,6 +103,6 @@ export function readinessFor(input: {
   };
 }
 
-export function readinessMatrix(probes: Partial<Record<ProviderRuntimeId, { installed: boolean | null; cliVersion?: string | null; authentication?: RuntimeReadiness["authentication"]; launchTarget?: RuntimeReadiness["launchTarget"] }>>): RuntimeReadiness[] {
-  return PROVIDER_RUNTIME_IDS.map((providerId) => readinessFor({ providerId, installed: probes[providerId]?.installed ?? null, cliVersion: probes[providerId]?.cliVersion, authentication: probes[providerId]?.authentication, launchTarget: probes[providerId]?.launchTarget }));
+export function readinessMatrix(probes: Partial<Record<ProviderRuntimeId, ReadinessProbe>>): RuntimeReadiness[] {
+  return PROVIDER_RUNTIME_IDS.map((providerId) => readinessFor({ ...(probes[providerId] ?? { installed: null }), providerId }));
 }

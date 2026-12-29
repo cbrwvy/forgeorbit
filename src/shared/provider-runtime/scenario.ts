@@ -81,7 +81,7 @@ export function runProviderRuntimeScenario(): ScenarioEvidence {
   const codexFixture = parseCodexFixture([
     JSON.stringify({ method: "thread/started", params: { threadId: "thr-fixture-1" } }),
     JSON.stringify({ method: "turn/completed", params: { turnId: "turn-1", model: "gpt-6.1-sol", usage: { input_tokens: 20, output_tokens: 5, cached_input_tokens: 4, cache_creation_input_tokens: 1 } } }),
-  ].join("\n"));
+  ].join("\n"), "gpt-6.1-sol");
   checks.structuredCodex = codexFixture.ok && codexFixture.sessionId === "thr-fixture-1" && codexFixture.processStarted === false;
   const devReceipt = buildUsageReceipt({
     providerId: "codex", accountId: codexA.id, modelId: "gpt-6.1-sol", runId: "run-dev", taskId: "task-dev", missionId: "mission-1",
@@ -104,7 +104,7 @@ export function runProviderRuntimeScenario(): ScenarioEvidence {
 
   const reviewerFixture = parseClaudeFixture([
     JSON.stringify({ type: "system", subtype: "init", model: "haiku-5.5", session_id: "claude-session-1", tools: ["Read", "Glob", "Grep"] }),
-    JSON.stringify({ type: "result", subtype: "success", session_id: "claude-session-1", usage: { input_tokens: 8, output_tokens: 3, cache_read_input_tokens: 2 } }),
+    JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Reviewed", session_id: "claude-session-1", usage: { input_tokens: 8, output_tokens: 3, cache_read_input_tokens: 2 } }),
   ].join("\n"), "haiku-5.5", true);
   checks.structuredReviewer = reviewerFixture.ok && reviewerFixture.tools.every((tool) => ["Read", "Glob", "Grep"].includes(tool));
 
@@ -156,13 +156,22 @@ export function runProviderRuntimeScenario(): ScenarioEvidence {
   checks.deepseekBlocked = !deepseek.ok && balance.apiBalanceIdentifiesHarness === false && balance.processStarted === false;
 
   const agy = parseAcpFixture("antigravity", [
-    JSON.stringify({ method: "session/new", params: { sessionId: "agy-1", model: "gemini-2.5-pro" } }),
-    JSON.stringify({ method: "session/update", params: { tools: ["read"] } }),
+    JSON.stringify({ id: 1, method: "session/new", params: { cwd: base.projectPath, mcpServers: [] } }),
+    JSON.stringify({ id: 1, result: { sessionId: "agy-1", configOptions: [{ category: "model", currentValue: "gemini-2.5-pro" }] } }),
+    JSON.stringify({ id: 2, method: "session/prompt", params: { sessionId: "agy-1", prompt: [{ type: "text", text: "Review the fixture." }] } }),
+    JSON.stringify({ method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "tool_call", kind: "read" } } }),
+    JSON.stringify({ id: 2, result: { stopReason: "end_turn" } }),
   ].join("\n"), "gemini-2.5-pro", true);
   checks.antigravityFixture = agy.ok && agy.sessionId === "agy-1" && agy.processStarted === false;
-  const gemini = parseGeminiFixture(JSON.stringify({ model: "gemini-2.5-flash", sessionId: "gem-1", stats: { inputTokens: 3, outputTokens: 1 }, tools: [] }), "gemini-2.5-flash", true);
+  const gemini = parseGeminiFixture(JSON.stringify({
+    session_id: "gem-1", response: "Reviewed", stats: { models: { "gemini-2.5-flash": { tokens: { prompt: 3, candidates: 1 } } } },
+  }, null, 2), "gemini-2.5-flash", true);
   checks.geminiFixture = gemini.ok && gemini.turnUsage != null;
-  const fx = parseAcpFixture("fx", JSON.stringify({ method: "session/new", params: { sessionId: "fx-1", model: "gpt-6.1-sol", gatewayAccount: "fx-gateway-fixture" } }), "gpt-6.1-sol", false);
+  const fx = parseAcpFixture("fx", [
+    JSON.stringify({ method: "session/new", params: { sessionId: "fx-1", model: "gpt-6.1-sol", gatewayAccount: "fx-gateway-fixture" } }),
+    JSON.stringify({ id: 2, method: "session/prompt", params: { sessionId: "fx-1", prompt: [{ type: "text", text: "Read the fixture." }] } }),
+    JSON.stringify({ id: 2, result: { stopReason: "end_turn" } }),
+  ].join("\n"), "gpt-6.1-sol", false);
   checks.fxGateway = fx.ok && fx.gatewayAccount === "fx-gateway-fixture" && fx.upstreamAccount == null;
 
   const slots = concurrencyPlan([

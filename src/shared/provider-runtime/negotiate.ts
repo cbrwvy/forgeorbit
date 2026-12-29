@@ -187,25 +187,6 @@ export function planProviderExecution(request: RuntimeExecutionRequest): Runtime
       },
     };
   }
-  if (request.providerId === "gemini" && !request.installed && request.transport === "recorded-fixture") {
-    return {
-      ok: true,
-      plan: {
-        providerId: "gemini",
-        harnessId: request.harnessId,
-        accountId: request.accountId,
-        modelId: request.modelId,
-        role: request.role,
-        transport: "recorded-fixture",
-        processStarted: false,
-        argv: ["gemini", "--output-format", "json", "--model", request.modelId],
-        envBinding: request.profileDirectory ? { GEMINI_CLI_HOME: request.profileDirectory } : {},
-        readOnly: request.role === "reviewer",
-        serializeKey: "gemini-unproven-subject",
-        sessionScope: request.accountId,
-      },
-    };
-  }
   if (request.providerId === "antigravity" || request.providerId === "fx" || request.providerId === "gemini") {
     const serializeKey = request.providerId === "fx" ? `fx-gateway:${request.accountId}` : `${request.providerId}-unproven-subject`;
     return {
@@ -219,7 +200,8 @@ export function planProviderExecution(request: RuntimeExecutionRequest): Runtime
         transport: "recorded-fixture",
         processStarted: false,
         argv: request.providerId === "fx" ? ["fx", "acp"] : request.providerId === "antigravity" ? ["agy", "acp"] : ["gemini", "--output-format", "json", "--model", request.modelId],
-        envBinding: {},
+        envBinding: request.providerId === "gemini" && request.profileDirectory
+          ? { GEMINI_CLI_HOME: request.profileDirectory } : {},
         readOnly: request.role === "reviewer",
         serializeKey,
         sessionScope: request.accountId,
@@ -233,29 +215,34 @@ export function claudeIsolationDisclosure(): readonly string[] {
   return CLAUDE_UNISOLATED_ARTIFACTS;
 }
 
-/** Distinct directories may run together. Incomplete isolation serializes. */
+/** A concurrency estimate for recorded requests. Never authorizes a launch. */
 export function concurrencyPlan(requests: readonly { accountId: string; providerId: ProviderRuntimeId; profileDirectory: string | null }[]): {
   parallel: string[];
   serialized: string[];
+  unavailable: string[];
   reason: string;
 } {
-  const claude = requests.filter((row) => row.providerId === "claude-code").map((row) => row.accountId);
-  const codexDirs = new Map<string, string>();
-  const parallel: string[] = [];
-  for (const row of requests) {
-    if (row.providerId !== "codex" || !row.profileDirectory) continue;
-    const previous = codexDirs.get(row.profileDirectory);
-    if (previous && previous !== row.accountId) {
-      return { parallel: [], serialized: [previous, row.accountId], reason: "Two registrations point at one CODEX_HOME. They cannot run together." };
+  const directories = new Map<string, number>();
+  for (const { providerId, profileDirectory } of requests) {
+    if (providerId === "codex" && profileDirectory) {
+      directories.set(profileDirectory, (directories.get(profileDirectory) ?? 0) + 1);
     }
-    codexDirs.set(row.profileDirectory, row.accountId);
-    parallel.push(row.accountId);
+  }
+  const parallel: string[] = [];
+  const serialized: string[] = [];
+  const unavailable: string[] = [];
+  for (const { accountId, providerId, profileDirectory } of requests) {
+    if (providerId === "cursor" || providerId === "deepseek-dsh" ||
+      (!profileDirectory && (providerId === "codex" || providerId === "claude-code"))) {
+      unavailable.push(accountId);
+    } else if (providerId === "codex" && profileDirectory && directories.get(profileDirectory) === 1) {
+      parallel.push(accountId);
+    } else {
+      serialized.push(accountId);
+    }
   }
   return {
-    parallel,
-    serialized: claude,
-    reason: claude.length > 1
-      ? "Claude profiles share the credential store, so they run one at a time."
-      : "Codex profiles with distinct directories can run together. Claude profiles serialize.",
+    parallel, serialized, unavailable,
+    reason: "Only distinct Codex homes are counted as parallel. Shared storage and unverified account isolation require serialization.",
   };
 }

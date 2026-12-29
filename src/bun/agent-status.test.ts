@@ -882,3 +882,29 @@ test("FO-009F: dashboard Codex status checks binary presence without even a vers
   expect(codexStatus).toMatchObject({ available: true, path: bin, version: null });
   expect(existsSync(marker)).toBe(false);
 });
+
+test("passive inventory finds a disabled provider without invoking its executable or guessing login", async () => {
+  sandbox = mkdtempSync(path.join(tmpdir(), "fo-passive-inventory-"));
+  const bin = path.join(sandbox, "fake-provider");
+  const marker = path.join(sandbox, "calls");
+  writeFileSync(marker, "");
+  writeFileSync(bin, `#!/bin/sh\necho "$*" >> '${marker}'\necho "fake-cli 1.2.3"\n`, { mode: 0o700 });
+  const keys = ["CODEX", "CLAUDE", "CURSOR", "GEMINI", "ANTIGRAVITY", "FX", "TMUX"].map((name) => `AGETOR_${name}_BIN`);
+  const saved = keys.map((key) => [key, process.env[key]] as const);
+  const { harnesses } = await import("./db.ts");
+  const enabled = harnesses.get("gemini")!.enabled;
+  try {
+    for (const key of keys) process.env[key] = "/bin/echo";
+    process.env.AGETOR_GEMINI_BIN = bin;
+    harnesses.setEnabled("gemini", false);
+    const statuses = await checkAllHarnesses();
+    expect(readFileSync(marker, "utf8")).toBe("");
+    expect(statuses.find((s) => s.harnessId === "gemini")).toMatchObject({ path: bin, version: null, loggedIn: null });
+  } finally {
+    harnesses.setEnabled("gemini", enabled);
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

@@ -921,6 +921,19 @@ export function checkAllHarnesses(): Promise<HarnessStatus[]> {
   return Promise.all(
     harnesses.list().map(async (h) => {
       try {
+        // Keep disabled installations visible without invoking their CLI or
+        // reading a disabled profile's account data during a dashboard poll.
+        if (!h.enabled) {
+          const bin = resolveBin(h);
+          const path = resolveBinPath(bin);
+          return {
+            harnessId: h.id, kind: h.kind, bin, path, available: path !== null,
+            version: lastProbedVersion(h, path).raw,
+            reason: path ? null : `\`${bin}\` not found on PATH`,
+            installHint: path ? null : INSTALL_HINTS[h.kind],
+            loggedIn: null, authHelp: null, account: null, usage: null,
+          } satisfies HarnessStatus;
+        }
         return await checkHarness(
           h,
           h.kind === "codex" || h.kind === "custom" || isClaudeProfile(h)

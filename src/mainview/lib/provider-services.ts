@@ -44,6 +44,7 @@ export type ProviderShortStatus =
   | "connected"
   | "manual_only"
   | "auth_needed"
+  | "unavailable"
   | "not_installed"
   | "detected"
   | "disabled";
@@ -160,7 +161,7 @@ function evaluateAccountItem(
   profile: ExecutionProfile | null,
   capabilities: CliCapabilities,
 ): { light: ProviderStatusLight; shortStatus: ProviderShortStatus; available: boolean; loggedIn: boolean | null } {
-  const enabled = profile ? !profile.disabled : (harness?.enabled ?? false);
+  const enabled = profile ? !profile.disabled && harness?.enabled !== false : (harness?.enabled ?? false);
   const available = status ? status.available : profile ? profile.authentication !== "unavailable" : false;
   const loggedIn =
     profile?.authentication === "authenticated"
@@ -173,16 +174,16 @@ function evaluateAccountItem(
     return { light: "muted", shortStatus: "disabled", available, loggedIn };
   }
   if (!available) {
-    return { light: "red", shortStatus: "not_installed", available, loggedIn };
+    return { light: "red", shortStatus: status?.path ? "unavailable" : "not_installed", available, loggedIn };
   }
   if (loggedIn === false) {
     return { light: "red", shortStatus: "auth_needed", available, loggedIn };
   }
-  if (loggedIn === true) {
-    return { light: "green", shortStatus: "ready", available, loggedIn };
-  }
-  if (!capabilities.autonomousDeveloper && harness?.kind === "custom") {
+  if (harness?.kind === "custom" || (!capabilities.autonomousDeveloper && !capabilities.autonomousReviewer)) {
     return { light: "yellow", shortStatus: "manual_only", available, loggedIn };
+  }
+  if (loggedIn === true && (!profile || profile.executionReady)) {
+    return { light: "green", shortStatus: "ready", available, loggedIn };
   }
   return { light: "yellow", shortStatus: "connected", available, loggedIn };
 }
@@ -263,7 +264,7 @@ export function buildProviderServiceGroups(input: {
         executionProfile: prof,
         displayName,
         isPrimary: h.isBuiltin || serviceHarnesses[0]?.id === h.id,
-        enabled: prof ? !prof.disabled : h.enabled,
+        enabled: h.enabled && !prof?.disabled,
         available: evalRes.available,
         loggedIn: evalRes.loggedIn,
         light: evalRes.light,
@@ -294,8 +295,7 @@ export function buildProviderServiceGroups(input: {
     }
 
     const enabled = accounts.some((a) => a.enabled);
-    const anyAvailable = accounts.some((a) => a.available);
-    const installed = anyAvailable || (discovered?.installed ?? false) ||
+    const installed = accounts.some((a) => a.available || a.status?.path) || (discovered?.installed ?? false) ||
       (serviceId === "deepseek" && Boolean(deepseekInst && deepseekInst.status !== "missing" && deepseekInst.status !== "unidentified"));
     const connected = serviceHarnesses.length > 0 || serviceProfiles.length > 0;
 
@@ -316,16 +316,13 @@ export function buildProviderServiceGroups(input: {
       shortStatus = "ready";
     } else if (accounts.some((a) => a.enabled && a.light === "yellow")) {
       light = "yellow";
-      shortStatus =
-        primaryKind === "custom" || serviceId === "cursor" || serviceId === "deepseek"
-          ? "manual_only"
-          : "connected";
+      shortStatus = accounts.some((a) => a.enabled && a.shortStatus === "connected") ? "connected" : "manual_only";
     } else if (accounts.some((a) => a.enabled && a.shortStatus === "auth_needed")) {
       light = "red";
       shortStatus = "auth_needed";
     } else {
       light = "red";
-      shortStatus = "not_installed";
+      shortStatus = accounts.some((a) => a.enabled && a.shortStatus === "unavailable") ? "unavailable" : "not_installed";
     }
 
     const primaryStatus = primaryHarness ? statusMap.get(primaryHarness.id) ?? null : null;

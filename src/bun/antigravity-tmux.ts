@@ -131,6 +131,7 @@ export interface AntigravityMapResult {
 function errMessage(e: AntigravityEvent["error"] | AntigravityEvent["result"], fallback: string): string {
   if (!e) return fallback;
   if (typeof e === "string") return e;
+  if (typeof e !== "object") return fallback;
   if ("error" in e && e.error) {
     const inner = e.error;
     if (typeof inner === "string") return inner;
@@ -200,11 +201,13 @@ export function mapAntigravityEvent(
 
     case "result": {
       const res = evt.result;
-      const ok = res?.status === "SUCCESS";
+      const error = res?.error ?? evt.error;
+      const ok = res?.status === "SUCCESS" && !error
+        && (res.response === undefined || typeof res.response === "string");
       if (!ok) {
         onChunk(
           "stderr",
-          errMessage(res?.error ?? res, `antigravity turn failed (status: ${res?.status ?? "unknown"})`),
+          errMessage(error ?? res, `antigravity turn failed (status: ${res?.status ?? "unknown"})`),
           `antigravity:result:${lineIndex}`,
         );
       } else if (!priorAssistantText && res?.response) {
@@ -219,7 +222,7 @@ export function mapAntigravityEvent(
 
     case "error": {
       onChunk("stderr", errMessage(evt.error, "antigravity error"), `antigravity:error:${lineIndex}`);
-      return { sessionId };
+      return { sessionId, done: 1 };
     }
 
     default:
@@ -267,14 +270,14 @@ function disposeAntigravityState(state: AntigravitySessionState): void {
   if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
 }
 
-function flushAntigravityLog(state: AntigravitySessionState): void {
+function readAntigravityLog(state: AntigravitySessionState): string {
   let fd: number;
   try {
     const st = fsStatSync(state.logPath);
-    if (st.size <= state.offset) return;
+    if (st.size <= state.offset) return "";
     fd = fsOpenSync(state.logPath, "r");
   } catch {
-    return;
+    return "";
   }
   try {
     const buf = Buffer.alloc(64 * 1024);
@@ -284,42 +287,60 @@ function flushAntigravityLog(state: AntigravitySessionState): void {
       state.offset += bytesRead;
       text += state.decoder.write(buf.subarray(0, bytesRead));
     }
-    if (!text) return;
-    const combined = state.partial + text;
-    const lines = combined.split("\n");
-    state.partial = lines.pop() ?? "";
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const lineIndex = state.nextLineIndex++;
-      let parsed: AntigravityEvent;
-      try {
-        parsed = JSON.parse(trimmed) as AntigravityEvent;
-      } catch {
-        // Plain text banner or non-JSON chatter
-        onChunkDedup(state, "stdout", trimmed, `antigravity:${lineIndex}`);
-        continue;
-      }
-
-      const res = mapAntigravityEvent(
-        parsed,
-        (stream, data, lineUuid) => onChunkDedup(state, stream, data, lineUuid),
-        lineIndex,
-        state.assistantTextEmitted,
-      );
-      if (res.assistantTextEmitted) state.assistantTextEmitted = true;
-      if (res.sessionId && !state.sessionIdSent && state.onSessionId) {
-        state.sessionIdSent = true;
-        try { state.onSessionId(res.sessionId); } catch { /* noop */ }
-      }
-      if (res.done !== undefined && state.lastCode === null) {
-        state.lastCode = res.done;
-      }
-    }
+    return text;
   } finally {
     try { fsCloseSync(fd); } catch { /* noop */ }
   }
+}
+
+function flushAntigravityLog(state: AntigravitySessionState, sessionGone = false): void {
+  if (state.resolved || state.terminating) return;
+  // The wrapper writes the exit file after the one-shot process closes its log.
+  // Check it before the read so the final drain includes every byte before exit.
+  const exitCode = existsSync(antigravityExitPath(state.runId)) ? readAntigravityExitCode(state.runId) : null;
+  const final = sessionGone || exitCode !== null;
+  const text = readAntigravityLog(state);
+  if (!text && !final) return;
+  const lines = (state.partial + text + (final ? state.decoder.end() : "")).split("\n");
+  state.partial = final ? "" : lines.pop() ?? "";
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const lineIndex = state.nextLineIndex++;
+    let parsed: AntigravityEvent;
+    try {
+      parsed = JSON.parse(trimmed) as AntigravityEvent;
+    } catch {
+      // The wrapper also captures plain-text diagnostics.
+      onChunkDedup(state, "stdout", trimmed, `antigravity:${lineIndex}`);
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    const res = mapAntigravityEvent(
+      parsed,
+      (stream, data, lineUuid) => onChunkDedup(state, stream, data, lineUuid),
+      lineIndex,
+      state.assistantTextEmitted,
+    );
+    if (res.assistantTextEmitted) state.assistantTextEmitted = true;
+    if (res.sessionId && !state.sessionIdSent && state.onSessionId) {
+      state.sessionIdSent = true;
+      try { state.onSessionId(res.sessionId); } catch { /* noop */ }
+    }
+    // A single -p prompt has exactly one terminal result. A late success
+    // cannot erase an earlier error, and conflicting results are ambiguous.
+    if (res.done !== undefined) state.lastCode = state.lastCode === null ? res.done : 1;
+  }
+  if (!final || state.terminating) return;
+  if (exitCode === null) {
+    state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}antigravity session vanished mid-turn`);
+  } else if (state.lastCode === null) {
+    state.onChunk("stderr", "Antigravity exited without a structured result.");
+  } else if (exitCode !== 0 && state.lastCode === 0) {
+    state.onChunk("stderr", `Antigravity exited with code ${exitCode} after reporting success.`);
+  }
+  resolveSession(state, state.lastCode === 0 && exitCode === 0 ? 0 : 1);
 }
 
 function onChunkDedup(
@@ -349,10 +370,7 @@ function startAntigravityTailer(state: AntigravitySessionState): Promise<number>
     antigravitySessions.set(state.taskId, state);
 
     flushAntigravityLog(state);
-    if (state.lastCode !== null) {
-      resolveSession(state, state.lastCode);
-      return;
-    }
+    if (state.resolved) return;
 
     try {
       state.watcher = fsWatch(state.logPath, () => flushAntigravityLog(state));
@@ -360,12 +378,7 @@ function startAntigravityTailer(state: AntigravitySessionState): Promise<number>
       // transient watch error, poll covers it
     }
 
-    state.pollTimer = setInterval(() => {
-      flushAntigravityLog(state);
-      if (state.lastCode !== null) {
-        resolveSession(state, state.lastCode);
-      }
-    }, POLL_MS);
+    state.pollTimer = setInterval(() => flushAntigravityLog(state), POLL_MS);
 
     const probe = createDeathProbe({
       sessionName: state.sessionName,
@@ -389,22 +402,7 @@ function startAntigravityTailer(state: AntigravitySessionState): Promise<number>
           });
           if (outcome === "reset") { misses = 0; return; }
           if (outcome === "wait") { misses++; return; }
-          setTimeout(() => {
-            flushAntigravityLog(state);
-            if (state.lastCode !== null) {
-              resolveSession(state, state.lastCode);
-              return;
-            }
-            const exitCode = readAntigravityExitCode(state.runId);
-            if (exitCode !== null) {
-              resolveSession(state, exitCode === 0 ? 0 : 1);
-              return;
-            }
-            if (!state.resolved) {
-              state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}antigravity session vanished mid-turn`);
-            }
-            resolveSession(state, 1);
-          }, DEATH_GRACE_MS);
+          setTimeout(() => flushAntigravityLog(state, true), DEATH_GRACE_MS);
           if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
         } catch {
           // ignore
@@ -439,7 +437,9 @@ export async function spawnAntigravityViaTmux(opts: AntigravityLaunchOptions): P
   const exitPath = antigravityExitPath(opts.runId);
   writeFileSync(promptPath, opts.promptText);
   writeFileSync(logPath, "");
-  try { unlinkSync(exitPath); } catch { /* noop */ }
+  try { unlinkSync(exitPath); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
 
   const sessionName = sessionNameFor(opts.taskId);
   await killSessionByName(sessionName);

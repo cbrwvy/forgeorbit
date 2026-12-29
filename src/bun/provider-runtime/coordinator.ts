@@ -28,7 +28,7 @@ export interface RecordedRunResult {
 }
 
 function transportFor(request: RuntimeExecutionRequest, fixture: string): ParsedTransport {
-  if (request.providerId === "codex") return parseCodexFixture(fixture);
+  if (request.providerId === "codex") return parseCodexFixture(fixture, request.modelId);
   if (request.providerId === "claude-code") return parseClaudeFixture(fixture, request.modelId, request.role === "reviewer");
   if (request.providerId === "cursor") return parseCursorFixture(fixture);
   if (request.providerId === "deepseek-dsh") return parseDeepSeekFixture(fixture);
@@ -66,6 +66,13 @@ export function executeRecordedProviderRun(input: RecordedRunInput): RecordedRun
   }
   if (!transport.ok) {
     return { launched: false, processStarted: false, code: transport.errorClass ?? "provider-error", reason: transport.message, receipt: null, transport, rateLimitRemainingRequests: null };
+  }
+  if (input.request.providerId === "fx" && transport.gatewayAccount !== decision.plan.accountId) {
+    return {
+      launched: false, processStarted: false, code: "account-mismatch",
+      reason: "The fx recording does not confirm the selected gateway account.",
+      receipt: null, transport, rateLimitRemainingRequests: null,
+    };
   }
   const receipt = buildUsageReceipt({
     providerId: input.request.providerId,

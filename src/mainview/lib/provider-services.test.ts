@@ -3,6 +3,8 @@ import { buildProviderServiceGroups, profileCheckNotice } from "./provider-servi
 import { buildAllTopbarServices } from "../components/usage/service-status.ts";
 import type { Harness, HarnessStatus } from "../../shared/types.ts";
 import type { ExecutionProfile } from "../../shared/accounts/execution-profile.ts";
+import { readinessFor } from "../../shared/provider-runtime/readiness.ts";
+import { providersSimplifyEn, providersSimplifyRu } from "../i18n/providers-simplify.ts";
 
 function makeHarness(partial: Partial<Harness> & Pick<Harness, "id" | "kind" | "label">): Harness {
   return {
@@ -33,6 +35,60 @@ function makeStatus(harnessId: string, kind: Harness["kind"], available = true, 
 }
 
 describe("Provider check feedback", () => {
+  test("an installed CLI that fails a prerequisite is unavailable, a missing executable stays missing", () => {
+    const harness = makeHarness({ id: "claude-code", kind: "claude-code", label: "Claude Code", isBuiltin: true });
+    const missing = makeStatus(harness.id, harness.kind, false);
+    const prerequisite = { ...missing, path: "/tmp/fixture/claude", reason: "tmux not found" };
+    const [failed] = buildProviderServiceGroups({ harnesses: [harness], statuses: [prerequisite] });
+    expect(failed).toMatchObject({ installed: true, light: "red", shortStatus: "unavailable" });
+    expect(failed!.accounts[0]).toMatchObject({ available: false, light: "red", shortStatus: "unavailable" });
+    const [absent] = buildProviderServiceGroups({ harnesses: [harness], statuses: [missing] });
+    expect(absent).toMatchObject({ installed: false, light: "red", shortStatus: "not_installed" });
+    expect(absent!.accounts[0]!.shortStatus).toBe("not_installed");
+  });
+
+  test("DeepSeek detection makes no promise of headless access in either locale", () => {
+    const key = "providersUi.limit.deepseek_containment";
+    expect(providersSimplifyEn[key]).toContain("Headless access is unverified.");
+    expect(providersSimplifyRu[key]).toContain("Доступ к запуску без терминала не проверен.");
+  });
+
+  test("recorded adapters cannot become managed Developer or Reviewer launches on login", () => {
+    for (const providerId of ["antigravity", "gemini", "fx"] as const) {
+      const row = readinessFor({ providerId, installed: true, cliVersion: "1.2.3", authentication: "cli-reported" });
+      expect(row).toMatchObject({
+        developer: "fixture-only", reviewer: "fixture-only", executableNow: false,
+        accountBinding: providerId === "fx" ? "gateway" : "unknown",
+        identity: "unknown", sandbox: "not-verified", genuineExecution: "not-verified",
+      });
+      expect(row.blockerCodes).toContain("fixture-only");
+      expect(row.blockerCodes).not.toContain("owner-proof-required");
+      const missing = readinessFor({ providerId, installed: false });
+      expect(missing.developer).toBe("missing-cli");
+      expect(missing.blockerCodes).toContain("fixture-only");
+    }
+  });
+
+  test("missing evidence, disabled harnesses and explicit sign-out cannot look one approval away", () => {
+    for (const providerId of ["codex", "claude-code"] as const) {
+      const disabled = { providerId, installed: true, enabled: false, authentication: "cli-reported" } as const;
+      expect(readinessFor(disabled)).toMatchObject({ developer: "blocked", reviewer: "blocked", executableNow: false });
+      expect(readinessFor(disabled).blockerCodes).toContain("disabled");
+      expect(readinessFor({ providerId, installed: null }).developer).toBe("blocked");
+      expect(readinessFor({ providerId, installed: true, authentication: "absent" }).reviewer).toBe("blocked");
+      expect(readinessFor({ providerId, installed: true, authentication: "cli-reported" }).developer).toBe("needs-authorization");
+    }
+  });
+
+  test("login on a manual adapter never gives the account or service a green ready badge", () => {
+    for (const kind of ["cursor", "antigravity", "gemini", "fx", "custom"] as const) {
+      const harness = makeHarness({ id: kind, kind, label: kind, isBuiltin: kind !== "custom" });
+      const [group] = buildProviderServiceGroups({ harnesses: [harness], statuses: [makeStatus(kind, kind, true, true)] });
+      expect(group).toMatchObject({ light: "yellow", shortStatus: "manual_only" });
+      expect(group!.accounts[0]).toMatchObject({ light: "yellow", shortStatus: "manual_only", loggedIn: true });
+    }
+  });
+
   test("profile checks distinguish required sign-in, HOME acceptance, unavailable and unknown", () => {
     expect(profileCheckNotice({ availability: "authentication-required", authentication: "required" }))
       .toEqual({ kind: "warning", key: "providersUi.check.auth_needed" });

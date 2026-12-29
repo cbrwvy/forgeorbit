@@ -29,6 +29,46 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test("a recorded run never issues a receipt for missing completion or a mismatched model", () => {
+  const run = (method: string, model?: string, prefix = "") => executeRecordedProviderRun({
+    fixture: prefix + JSON.stringify({ method, params: { turnId: "t", model, usage: { input_tokens: 3 } } }),
+    request: {
+      providerId: "codex", harnessId: "fixture", accountId: "fixture", boundAccountId: "fixture",
+      modelId: "gpt-6.1-sol", role: "developer", permissionMode: "auto", projectPath: path.join(root, "project"),
+      taskId: "task", missionId: "mission", runId: "run", attemptId: "attempt", profileDirectory: ownerHome,
+      homeAccessAccepted: true, transport: "recorded-fixture", installed: true,
+    },
+  });
+  expect(run("turn/completed", "other")).toMatchObject({ code: "unsupported-model", receipt: null, processStarted: false });
+  expect(run("turn/completed").receipt).toBeNull();
+  expect(run("turn/start", "gpt-6.1-sol").receipt).toBeNull();
+  const request = JSON.stringify({ method: "turn/start", params: { turnId: "t", model: "gpt-6.1-sol" } }) + "\n";
+  expect(run("turn/completed", undefined, request).receipt).toBeNull();
+  expect(run("turn/completed", "gpt-6.1-sol", request).receipt).not.toBeNull();
+});
+
+test("fx receipts require the selected gateway even when a different upstream account is known", () => {
+  const record = (gatewayAccount?: string) => executeRecordedProviderRun({
+    fixture: [
+      JSON.stringify({ method: "session/new", params: { sessionId: "s", model: "m", gatewayAccount, upstreamAccount: "upstream" } }),
+      JSON.stringify({ id: 2, method: "session/prompt", params: { sessionId: "s", prompt: [] } }),
+      JSON.stringify({ id: 2, result: { stopReason: "end_turn", usage: { inputTokens: 2 } } }),
+    ].join("\n"),
+    request: {
+      providerId: "fx", harnessId: "fixture", accountId: "gateway", boundAccountId: "gateway",
+      modelId: "m", role: "developer", permissionMode: "auto", projectPath: path.join(root, "project"),
+      taskId: "task", missionId: "mission", runId: "run", attemptId: "attempt", profileDirectory: null,
+      homeAccessAccepted: true, transport: "recorded-fixture", installed: true,
+    },
+  });
+  expect(record("gateway")).toMatchObject({
+    receipt: { accountId: "gateway", inputTokens: 2, rankingEligible: false },
+    transport: { gatewayAccount: "gateway", upstreamAccount: "upstream" },
+  });
+  expect(record("another")).toMatchObject({ code: "account-mismatch", receipt: null });
+  expect(record()).toMatchObject({ code: "account-mismatch", receipt: null });
+});
+
 test("registered synthetic Codex profiles bind exactly and a recorded run starts no process", () => {
   const directoryA = path.join(ownerHome, "codex-a");
   const directoryB = path.join(ownerHome, "codex-b");

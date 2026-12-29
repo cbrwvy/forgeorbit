@@ -54,11 +54,12 @@ const child=Bun.spawn(p.argv,{stdin:new Blob([p.prompt]),stdout:'pipe',stderr:'p
 const drain=(async()=>{let n=0;for await(const c of child.stderr)n+=c.length;return n;})();
 const decoder=new TextDecoder();let pending='';
 const line=s=>{try{const e=JSON.parse(s);if(e.type==='message'&&e.role==='user')return;
-if(e.type==='error'||(e.type==='result'&&e.status!=='success'))e.error={message:'Gemini reported an error; raw diagnostics withheld'};
+if(e.type==='error'||(e.type==='result'&&(e.status!=='success'||e.error!=null))){
+delete e.message;e.error={message:'Gemini reported an error; raw diagnostics withheld'};}
 console.log(JSON.stringify(e));}catch{if(s.trim())console.log(JSON.stringify({type:'error',error:'Gemini diagnostic withheld'}));}};
 for await(const c of child.stdout){pending+=decoder.decode(c,{stream:true});let i;while((i=pending.indexOf('\\n'))>=0){line(pending.slice(0,i));pending=pending.slice(i+1);}}
 pending+=decoder.decode();if(pending.trim())line(pending);
-const code=await child.exited;if(await drain)console.log(JSON.stringify({type:'error',error:'Gemini stderr diagnostics withheld'}));
+const code=await child.exited;if(await drain)console.log(JSON.stringify({type:'error',severity:'warning',error:'Gemini stderr diagnostics withheld'}));
 process.exit(code);
 }catch{console.log(JSON.stringify({type:'error',error:'Gemini stdin transport interrupted; delivery Unknown'}));process.exit(1);}
 `;

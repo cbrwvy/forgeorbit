@@ -151,7 +151,7 @@ import { approvePlan, effectiveContent, planSlug, setEditedContent } from "./tas
 import { checkAllHarnesses, checkHarness } from "./agent-status.ts";
 import { discoverDeepSeekInstallation } from "./deepseek-installation.ts";
 import { cursorProviderDiagnostic, deepseekProviderDiagnostic } from "../shared/provider-readiness.ts";
-import { readinessMatrix } from "../shared/provider-runtime/readiness.ts";
+import { readinessMatrix, type RuntimeReadiness } from "../shared/provider-runtime/readiness.ts";
 import { profileLaunchTarget } from "./launch-target.ts";
 import { accountUsageDays } from "./account-usage.ts";
 import { discoverClaudeAccounts, effectiveClaudeConfigDir } from "./harness-discovery.ts";
@@ -5539,38 +5539,51 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
       "/harnesses": {
         GET: authed(async (req) => {
           const statuses = await checkAllHarnesses();
+          const list = harnesses.list();
           // Fire-and-forget: feeds the transition detector (docs/plans/
           // fx-model-catalog-refresh.md §3 D4) so an availability/login
           // flip noticed by this poll (fx login, an install, a version
           // bump) schedules a debounced model-catalog refresh without this
           // request waiting on it — never throws, so it can't affect the
           // response below either way.
-          noteHarnessStatuses(statuses);
+          const enabled = new Set(list.filter((h) => h.enabled).map((h) => h.id));
+          noteHarnessStatuses(statuses.filter((status) => enabled.has(status.harnessId)));
           const installations = [discoverDeepSeekInstallation()];
-          const cursorStatus = statuses.find((status) => status.kind === "cursor");
           const deepseek = installations[0]!;
-          const probe = (kind: string) => statuses.find((status) => status.kind === kind);
-          const auth = (kind: string): "unknown" | "cli-reported" | "absent" => {
-            const status = probe(kind);
-            return status?.loggedIn === true ? "cli-reported" : status?.loggedIn === false ? "absent" : "unknown";
+          // An alias has its own executable and login. Never combine its status
+          // with a different launch target or substitute it for a missing built-in.
+          const builtin = (kind: string) => list.find((h) => h.isBuiltin && h.kind === kind && h.id === kind);
+          const probe = (kind: string) => statuses.find((s) => s.harnessId === kind && s.kind === kind);
+          const cursorStatus = builtin("cursor") && probe("cursor");
+          const inventory = (kind: string) => {
+            const harness = builtin(kind);
+            const status = harness && probe(kind);
+            const launchTarget = harness ? profileLaunchTarget(harness.id) : null;
+            const authentication: RuntimeReadiness["authentication"] =
+              status?.loggedIn === true ? (kind === "fx" || kind === "cursor" ? "cli-reported" : "local-evidence")
+              : status?.loggedIn === false ? "absent" : "unknown";
+            return {
+              installed: status ? status.path !== null : null,
+              enabled: harness?.enabled,
+              available: status?.available,
+              cliVersion: launchTarget?.version.raw ?? null,
+              authentication,
+              launchTarget,
+            };
           };
-          // The built-in harness of each kind, resolved by the launch's own resolver. A read starts no process:
-          // the version is whatever an earlier explicit probe read of the same file (or "not checked").
-          const target = (kind: string) => profileLaunchTarget(kind);
           const runtimeReadiness = readinessMatrix({
-            codex: { installed: probe("codex") ? probe("codex")!.available : null, cliVersion: probe("codex")?.version ?? null, authentication: auth("codex"), launchTarget: target("codex") },
-            "claude-code": { installed: probe("claude-code") ? probe("claude-code")!.available : null, cliVersion: probe("claude-code")?.version ?? null, authentication: auth("claude-code"), launchTarget: target("claude-code") },
-            cursor: { installed: cursorStatus?.available === true, cliVersion: cursorStatus?.version ?? null, authentication: auth("cursor"), launchTarget: target("cursor") },
-            antigravity: { installed: probe("antigravity") ? probe("antigravity")!.available : null, cliVersion: probe("antigravity")?.version ?? null, authentication: auth("antigravity"), launchTarget: target("antigravity") },
-            gemini: { installed: probe("gemini") ? probe("gemini")!.available : null, cliVersion: probe("gemini")?.version ?? null, authentication: auth("gemini"), launchTarget: target("gemini") },
-            fx: { installed: probe("fx") ? probe("fx")!.available : null, cliVersion: probe("fx")?.version ?? null, authentication: auth("fx"), launchTarget: target("fx") },
+            codex: inventory("codex"),
+            "claude-code": inventory("claude-code"),
+            cursor: inventory("cursor"),
+            antigravity: inventory("antigravity"),
+            gemini: inventory("gemini"),
+            fx: inventory("fx"),
             "deepseek-dsh": {
-              installed: deepseek.status !== "missing" && deepseek.status !== "unidentified",
+              installed: deepseek.status === "unidentified" ? null : deepseek.status !== "missing",
               cliVersion: deepseek.version,
               authentication: "unknown",
             },
           });
-          const list = harnesses.list();
           const discoveredClis = discoverInstalledClis(list);
           return json(
             {

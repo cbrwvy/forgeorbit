@@ -43,6 +43,31 @@ test("stdin pipe interruption does not expose payload or retry the child", async
   } finally { input.cleanup(); }
 });
 
+test("a contradictory Gemini result cannot leak an error payload into the recoverable log", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "fo-gemini-result-"));
+  const worker = path.join(root, "worker.ts");
+  writeFileSync(worker, `const marker = await Bun.stdin.text();
+    console.log(JSON.stringify({type:"error", severity:"warning", message:marker}));
+    console.log(JSON.stringify({type:"result", status:"success", error:{message:marker}}));`);
+  const input = prepareGeminiStdinLaunch(root, [process.execPath, worker], "SYNTHETIC_DIAGNOSTIC");
+  try {
+    const proc = Bun.spawn(["/bin/sh", "-c", input.command], {
+      cwd: root, env: { HOME: root, PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect(code).toBe(0);
+    expect(out + err).not.toContain("SYNTHETIC_DIAGNOSTIC");
+    const rows = out.trim().split("\n").map(line => JSON.parse(line));
+    expect(rows[0]).toMatchObject({ type: "error", severity: "warning" });
+    expect(rows[1]).toMatchObject({ type: "result", status: "success" });
+    expect(rows[1].error.message).toContain("withheld");
+  } finally {
+    input.cleanup();
+    rmSync(worker);
+    rmSync(root, { recursive: true });
+  }
+});
+
 test("full composed payload is bounded below upstream truncation; malformed Unicode is refused", () => {
   expect(() => validateGeminiStdinPrompt("x".repeat(GEMINI_PROMPT_MAX_BYTES))).not.toThrow();
   for (const prompt of ["x".repeat(GEMINI_PROMPT_MAX_BYTES + 1), "bad\ud800", "bad\0", ""]) expect(() => validateGeminiStdinPrompt(prompt)).toThrow("no truncation");

@@ -1,6 +1,6 @@
-import { test, expect } from "bun:test";
+import { afterAll, test, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -10,7 +10,7 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-gemini-tmu
 
 process.env.HOME = process.env.AGETOR_DATA_DIR;
 process.env.FORGEORBIT_DATA_DIR = process.env.AGETOR_DATA_DIR;
-const { mapGeminiEvent, geminiLogPath, spawnGeminiViaTmux } = await import("./gemini-tmux.ts");
+const { mapGeminiEvent, geminiLogPath, reattachGeminiSession, spawnGeminiViaTmux } = await import("./gemini-tmux.ts");
 import type { RunEventStream } from "../shared/types.ts";
 
 type Chunk = { stream: RunEventStream; data: string; lineUuid?: string };
@@ -133,6 +133,13 @@ test("result with a non-success status emits stderr and resolves done=1", () => 
   expect(chunks).toEqual([{ stream: "stderr", data: "503 Service Unavailable", lineUuid: "result:0" }]);
 });
 
+test("a Gemini result cannot report success alongside an error", () => {
+  const { chunks, onChunk } = collect();
+  const result = mapGeminiEvent({ type: "result", status: "success", error: { message: "failure" } }, onChunk, { n: 0 });
+  expect(result.done).toBe(1);
+  expect(chunks[0]?.stream).toBe("stderr");
+});
+
 test("result with a non-success status and no error field falls back to a generic message", () => {
   const { chunks, onChunk } = collect();
   mapGeminiEvent({ type: "result", status: "turn_limit_exceeded" }, onChunk, { n: 0 });
@@ -200,8 +207,8 @@ function readArgvLog(logPath: string): Array<{ argv: string[] }> {
 
 test("spawnGeminiViaTmux's new-session argv pins -x 200 -y 50 and forwards GEMINI_CLI_HOME via -e", async () => {
   const { bin, logPath } = fakeFailingTmuxBin();
-  const prevBin = process.env.AGETOR_TMUX_BIN;
-  process.env.AGETOR_TMUX_BIN = bin;
+  const prevBin = process.env.FORGEORBIT_TMUX_BIN;
+  process.env.FORGEORBIT_TMUX_BIN = bin;
   try {
     const { chunks, onChunk } = collect();
     const taskId = `task-geminisize-${randomUUID()}`;
@@ -218,6 +225,8 @@ test("spawnGeminiViaTmux's new-session argv pins -x 200 -y 50 and forwards GEMIN
     // Sanity: the deliberately-failing new-session surfaced as a stderr chunk
     // (proves we exercised the real spawn path, not a short-circuit).
     expect(chunks.some((c) => c.stream === "stderr")).toBe(true);
+    expect(existsSync(geminiLogPath(runId))).toBe(false);
+    expect(existsSync(geminiLogPath(runId) + ".exit")).toBe(false);
 
     const entries = readArgvLog(logPath);
     const newSession = entries.find((e) => e.argv.includes("new-session"));
@@ -246,7 +255,150 @@ test("spawnGeminiViaTmux's new-session argv pins -x 200 -y 50 and forwards GEMIN
     expect(inner).toContain("payload.json");
     expect(inner).toContain("Bun.spawn");
   } finally {
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
+    if (prevBin === undefined) delete process.env.FORGEORBIT_TMUX_BIN;
+    else process.env.FORGEORBIT_TMUX_BIN = prevBin;
+  }
+});
+
+// Run the fixed stdin supervisor with a disposable local emitter. The shim
+// reports a successful tmux creation independently of the worker's exit.
+const fixtureHome = process.env.AGETOR_DATA_DIR!;
+const shim = path.join(fixtureHome, "gemini-fake-tmux");
+writeFileSync(shim, `#!/bin/sh
+case " $* " in
+  *" new-session "*)
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+    shift
+    "$@"
+    ;;
+  *" has-session "*"=fixture-reattach "*) exit 0 ;;
+  *" has-session "*) echo "no such session" >&2; exit 1 ;;
+  *" list-panes "*) /bin/sleep 0.35 ;;
+esac
+exit 0
+`, { mode: 0o700 });
+afterAll(() => unlinkSync(shim));
+
+const sessionId = randomUUID();
+const init = { type: "init", session_id: sessionId, model: "gemini-2.5-pro" };
+const success = { type: "result", status: "success" };
+
+async function runFixture(events: object[], options: { exit?: number; stop?: boolean; model?: string } = {}) {
+  const runId = randomUUID();
+  const worker = path.join(fixtureHome, `${runId}.ts`);
+  writeFileSync(worker, `await Bun.stdin.text();
+    for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
+    process.exit(${options.exit ?? 0});`);
+  const { chunks, onChunk } = collect();
+  const previous = process.env.FORGEORBIT_TMUX_BIN;
+  process.env.FORGEORBIT_TMUX_BIN = shim;
+  try {
+    const agent = await spawnGeminiViaTmux({
+      taskId: runId, runId, expectedSessionId: sessionId, promptText: "synthetic fixture", cwd: fixtureHome,
+      argv: [process.execPath, worker, "-m", options.model ?? init.model, "--session-id", sessionId,
+        "--output-format", "stream-json", "-p", ""],
+      env: {
+        GEMINI_CLI_HOME: fixtureHome,
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: path.join(fixtureHome, "system.json"),
+        GEMINI_CLI_SYSTEM_DEFAULTS_PATH: path.join(fixtureHome, "defaults.json"),
+      },
+      onChunk,
+    });
+    const stopping = options.stop ? agent.terminate!() : null;
+    if (existsSync(geminiLogPath(runId))) utimesSync(geminiLogPath(runId), 1, 1);
+    const code = await agent.done;
+    if (stopping) await stopping;
+    expect(existsSync(geminiLogPath(runId))).toBe(false);
+    expect(existsSync(geminiLogPath(runId) + ".exit")).toBe(false);
+    return { code, chunks };
+  } finally {
+    if (previous === undefined) delete process.env.FORGEORBIT_TMUX_BIN;
+    else process.env.FORGEORBIT_TMUX_BIN = previous;
+    unlinkSync(worker);
+  }
+}
+
+test("Gemini accepts the exact requested alias and a nonfatal warning", async () => {
+  const { code, chunks } = await runFixture([
+    { ...init, model: "auto" }, { type: "error", severity: "warning" },
+    { type: "message", role: "assistant", content: "ok" }, success,
+  ], { model: "auto" });
+  expect(code).toBe(0);
+  expect(chunks.filter(c => c.stream === "assistant").map(c => c.data)).toEqual(["ok"]);
+});
+
+test("Gemini requires a matching init before accepting a response", async () => {
+  const { code, chunks } = await runFixture([{ type: "message", role: "assistant", content: "unbound" }, success]);
+  expect(code).toBe(1);
+  expect(chunks.some(c => c.stream === "assistant")).toBe(false);
+});
+
+test("Gemini refuses a different model, including an implicit fallback to auto", async () => {
+  const { code, chunks } = await runFixture([{ ...init, model: "auto" }, success]);
+  expect(code).toBe(1);
+  expect(chunks.some(c => c.stream === "status" && /model/i.test(c.data))).toBe(true);
+});
+
+test("Gemini requires the expected session and model metadata", async () => {
+  expect((await runFixture([{ ...init, session_id: randomUUID() }, success])).code).toBe(1);
+  expect((await runFixture([{ type: "init", session_id: sessionId }, success])).code).toBe(1);
+});
+
+test("Gemini cannot settle successfully before a failing supervisor exit", async () => {
+  expect((await runFixture([init, success], { exit: 53 })).code).toBe(1);
+});
+
+test("Gemini exit zero alone is not completion", async () => {
+  expect((await runFixture([init])).code).toBe(1);
+});
+
+test("Gemini discards assistant and tool activity after a terminal result", async () => {
+  for (const event of [
+    { type: "message", role: "assistant", content: "late content" },
+    { type: "tool_use", tool_name: "read_file" },
+  ]) {
+    const { code, chunks } = await runFixture([init, success, event]);
+    expect(code).toBe(1);
+    expect(chunks.some(chunk => chunk.stream === "assistant" && chunk.data === "late content")).toBe(false);
+  }
+});
+
+test("Gemini requires a declared warning for a nonfatal error event", async () => {
+  expect((await runFixture([init, { type: "error", message: "unclassified" }, success])).code).toBe(1);
+});
+
+test("Gemini rejects an error severity or conflicting terminal results despite exit zero", async () => {
+  expect((await runFixture([init, { type: "error", severity: "error" }, success])).code).toBe(1);
+  expect((await runFixture([init, success, { type: "result", status: "error" }])).code).toBe(1);
+});
+
+test("Gemini Stop owns settlement even if a success races with termination", async () => {
+  expect((await runFixture([init, success], { stop: true })).code).toBe(1);
+});
+
+test("Gemini reattach checks the stored session and model and deduplicates replay at EOF", async () => {
+  const previous = process.env.FORGEORBIT_TMUX_BIN;
+  process.env.FORGEORBIT_TMUX_BIN = shim;
+  try {
+    for (const metadata of [init, { ...init, session_id: randomUUID() }, { ...init, model: "auto" }]) {
+      const runId = randomUUID();
+      const log = geminiLogPath(runId);
+      const { chunks, onChunk } = collect();
+      mkdirSync(path.dirname(log), { recursive: true });
+      writeFileSync(log, [metadata, { type: "message", role: "assistant", content: "seen" }, success]
+        .map(event => JSON.stringify(event)).join("\n"));
+      writeFileSync(log + ".exit", JSON.stringify(init.model) + "\n0\n");
+      const agent = await reattachGeminiSession({
+        expectedSessionId: sessionId, runId, taskId: runId, sessionName: "fixture-reattach",
+        seenLineUuids: new Set(["message:0"]), onChunk,
+      });
+      expect(await agent?.done).toBe(metadata === init ? 0 : 1);
+      expect(chunks.some(c => c.stream === "assistant")).toBe(false);
+      expect(existsSync(log)).toBe(false);
+      expect(existsSync(log + ".exit")).toBe(false);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.FORGEORBIT_TMUX_BIN;
+    else process.env.FORGEORBIT_TMUX_BIN = previous;
   }
 });

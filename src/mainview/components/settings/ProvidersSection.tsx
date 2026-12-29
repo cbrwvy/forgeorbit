@@ -241,7 +241,7 @@ export function ProvidersSection({
         await api.refreshHarnessUsage(item.harness.id).catch(() => {});
         await onRefresh();
         if (!st.available) {
-          toast.error(tr("providersUi.check.missing", { label: item.displayName }));
+          toast.error(tr(st.path ? "providersUi.check.unavailable" : "providersUi.check.missing", { label: item.displayName }));
         } else if (st.loggedIn === false) {
           toast.warning(tr("providersUi.check.auth_needed", { label: item.displayName }));
         } else if (st.loggedIn !== true) {

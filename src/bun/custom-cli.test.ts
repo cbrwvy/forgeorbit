@@ -9,7 +9,7 @@ process.env.AGETOR_DATA_DIR = path.join(tempRoot, "data");
 const { harnesses, db } = await import("./db.ts");
 const { buildCustomCliCommand, spawnCustomCli } = await import("./custom-cli.ts");
 const { discoverInstalledClis } = await import("./cli-discovery.ts");
-const { buildCommand, buildHarnessTerminalCommand, harnessEnv } = await import("./agents.ts");
+const { buildCommand, buildHarnessTerminalCommand, harnessEnv, spawnAgent } = await import("./agents.ts");
 const { checkHarness } = await import("./agent-status.ts");
 const { minCliVersionError } = await import("./orchestrator.ts");
 const { parseArgString, formatArgString, isValidCustomBin } = await import("../shared/custom-cli.ts");
@@ -186,6 +186,22 @@ describe("FO-PROVIDERS-SIMPLIFY01 custom CLI & discovery", () => {
     expect(assistantOut).toContain("STDOUT_ARGS:--mode test --model mystery-model-x --prompt fix the bug");
     expect(assistantOut).toContain("CUSTOM_ENV:orbit-42");
     expect(stderrOut).toContain("STDERR_NOTE");
+  });
+
+  test("a completed generic command cannot establish external model use", async () => {
+    const harness = harnesses.insert({
+      id: "custom-local-tool", kind: "custom", label: "Local tool", home: null, bin: echoCli, env: {},
+      cliConfig: { args: [], promptDelivery: "arg", interactionMode: "automated" },
+    });
+    const events: string[] = [];
+    const proc = await spawnAgent({
+      harness, taskId: "local-task", runId: "local-run", prompt: "hello", cwd: workDir,
+      onChunk(stream, text) { if (stream === "status") events.push(text); },
+    });
+    expect(await proc.done).toBe(0);
+    const identities = events.filter(line => line.includes("execution-identity")).map(line => JSON.parse(line));
+    expect(identities).toHaveLength(1);
+    expect(identities[0]).toMatchObject({ provider: "custom", executionType: "unknown" });
   });
 
   test("delivers prompt via stdin when promptDelivery === 'stdin'", async () => {

@@ -3008,7 +3008,10 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<SpawnedAgent> {
       ? { id: lease.accountId, displayName: selectedProfile?.displayName ?? lease.accountId, harnessId: harness.id }
       : selectedProfile ? { id: selectedProfile.id, displayName: selectedProfile.displayName, harnessId: harness.id } : null,
     kind: "execution-identity",
-    executionType: recorded ? (agentDriverIsFake(harness.kind) ? "synthetic" : "fixture") : agentDriverIsFake(harness.kind) ? "synthetic" : fixture ? "fixture" : "real-provider",
+    // A successful custom executable can be a local tool with no model at all.
+    executionType: agentDriverIsFake(harness.kind) ? "synthetic"
+      : recorded || fixture ? "fixture"
+      : harness.kind === "custom" ? "unknown" : "real-provider",
     source: recorded ? "recorded-fixture" : undefined,
     usageSource: recorded ? "recorded-fixture" : undefined,
     provider: harness.kind, model: opts.model ?? null, mode: opts.mode ?? defaultModeFor(harness.kind),

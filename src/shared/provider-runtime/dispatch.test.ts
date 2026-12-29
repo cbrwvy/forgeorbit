@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { selectProductionTransport, type OwnerLiveAuthorization, type ProductionTransportInput } from "./dispatch.ts";
-import type { RuntimeExecutionRequest } from "./negotiate.ts";
+import { planProviderExecution, concurrencyPlan, type RuntimeExecutionRequest } from "./negotiate.ts";
 
 function request(overrides: Partial<RuntimeExecutionRequest> = {}): RuntimeExecutionRequest {
   return {
@@ -113,4 +113,38 @@ test("live authorization mismatches, blocked providers, and consumed work are re
     filesystem: "read-only",
   }, { role: "reviewer", permissionMode: "ask", transport: "live" }));
   expect(reviewerWrite).toMatchObject({ ok: false, processStarted: false });
+});
+
+test("installed and absent Gemini recordings preserve the selected CLI home", () => {
+  for (const installed of [true, false]) {
+    const decision = planProviderExecution(request({
+      providerId: "gemini", harnessId: "gemini", modelId: "gemini-2.5-flash",
+      profileDirectory: "/profiles/gemini", installed,
+    }));
+    expect(decision).toMatchObject({ ok: true, plan: {
+      envBinding: { GEMINI_CLI_HOME: "/profiles/gemini" },
+      serializeKey: "gemini-unproven-subject", processStarted: false,
+    } });
+  }
+});
+
+test("shared directories and serialized accounts never disappear from a mixed concurrency plan", () => {
+  const rows = [
+    { accountId: "first", providerId: "codex", profileDirectory: "/profiles/shared" },
+    { accountId: "second", providerId: "codex", profileDirectory: "/profiles/shared" },
+    { accountId: "gateway", providerId: "fx", profileDirectory: null },
+    { accountId: "agy", providerId: "antigravity", profileDirectory: null },
+    { accountId: "gem", providerId: "gemini", profileDirectory: null },
+    { accountId: "claude", providerId: "claude-code", profileDirectory: "/profiles/claude" },
+    { accountId: "separate", providerId: "codex", profileDirectory: "/profiles/separate" },
+  ] as const;
+  expect(concurrencyPlan(rows)).toMatchObject({
+    parallel: ["separate"], serialized: ["first", "second", "gateway", "agy", "gem", "claude"],
+  });
+  expect(concurrencyPlan([
+    { ...rows[0], profileDirectory: null },
+    { ...rows[1], providerId: "cursor" },
+    { ...rows[2], providerId: "deepseek-dsh" },
+  ])).toMatchObject({ parallel: [], serialized: [], unavailable: ["first", "second", "gateway"] });
+  expect(concurrencyPlan([rows[6], rows[6]])).toMatchObject({ parallel: [], serialized: ["separate", "separate"] });
 });

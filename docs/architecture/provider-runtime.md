@@ -1,6 +1,6 @@
 # Provider runtime
 
-FO-PROVIDERS-RUNTIME01 is the execution contract between Router 2.0, AccountCore, and the supported harnesses. It does not replace those services. A recorded fixture can be parsed. A live provider process is not started by opening AI Resources or Settings.
+FO-PROVIDERS-RUNTIME01 is the execution contract between Router 2.0, AccountCore, and the supported harnesses. Opening AI Resources or Settings can check enabled executables and display recorded fixtures. It sends no inference request.
 
 ## Capability states
 
@@ -11,10 +11,19 @@ Each capability is `supported`, `unsupported`, or `unknown`. Unsupported is repo
 | Codex | Exact `CODEX_HOME` | `workspace-write` when authorized later | `read-only` | Distinct directories | Unknown | Not authorized |
 | Claude Code | `CLAUDE_CONFIG_DIR` after HOME-access acceptance | Bounded edit tools | Read, Glob, Grep | Serialized | Unknown | Not authorized |
 | Cursor | Ambient Keychain only | Blocked | Blocked | Unsupported | Unknown | Not authorized |
-| Antigravity | ACP session | Recorded fixture | Read tools only | Serialized while subjects are unproven | Unknown | Not authorized |
-| Gemini CLI | Headless JSON | Recorded fixture, including when the CLI is missing | Read tools only | Serialized while subjects are unproven | Unknown | Not authorized |
-| fx | Gateway account, not the upstream account | Recorded ACP fixture | Read tools only | Same gateway serializes | Upstream Unknown | Not authorized |
+| Antigravity | ACP session | Recorded fixture | Recorded read-only fixture | Serialized while subjects are unproven | Unknown | No managed launcher |
+| Gemini CLI | Headless JSON | Recorded fixture, including when the CLI is missing | Recorded read-only fixture | Serialized while subjects are unproven | Unknown | No managed launcher |
+| fx | Gateway account | Recorded ACP fixture | Recorded read-only fixture | Same gateway serializes | Upstream unknown | No managed launcher |
 | DeepSeek DSH | No admitted account adapter | Blocked | Blocked | Unsupported | Unknown | Not authorized |
+| OpenCode, Copilot and other custom commands | Command configuration only | No managed adapter | No managed adapter | Unknown | Unknown | No managed launcher |
+
+Passive inventory uses the exact built-in harness for each service. Disabled harnesses can still have an executable path. They are excluded from login and version probes during inventory. A missing prerequisite can make an installed harness unavailable. An alias cannot supply the built-in's authentication or version. A manual login cannot qualify a managed role.
+
+## Completion evidence
+
+Recorded transports check the terminal event and reject contradictory or failed outcomes. A Codex receipt requires the selected model to be confirmed. The fx receipt binds the selected gateway. Upstream identity and billing remain separate. Gemini plans retain the selected CLI home. A recorded plan starts no provider process, even when the executable exists.
+
+The project CLI drivers have separate lifecycles. Antigravity's headless driver checks the structured result and process termination. The Gemini stream needs a matching initialization, a single successful terminal result and successful supervisor exit. A stop request takes precedence over a racing success. Generic command completion alone leaves model use unknown, including whether inference was local or external.
 
 The API balance at `https://api-docs.deepseek.com/api/get-user-balance/` describes DeepSeek API credit. It does not identify the DSH harness account. This milestone does not call it.
 

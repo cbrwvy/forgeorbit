@@ -8,6 +8,7 @@ import {
   readSync as fsReadSync,
   closeSync as fsCloseSync,
   statSync as fsStatSync,
+  readFileSync,
   writeFileSync,
   chmodSync,
   unlinkSync,
@@ -60,10 +61,8 @@ import { makeTerminator, type TerminationEvidence } from "./process-termination.
  *     before writing the recoverable NDJSON log. Interactive mode and upstream
  *     sandbox relaunch cannot meet this contract and are refused.
  *
- * Capture mechanism, same as codex: wrap the gemini argv in
- * `sh -c 'exec <argv> > <log-file> 2>&1'`. gemini's `stream-json` stdout is
- * redirected straight to a file we own, so the tail is a clean, re-readable
- * NDJSON stream (no pane decoration, no race). Validated against gemini-cli
+ * The wrapper writes sanitized supervisor stdout to a per-run NDJSON log
+ * and records the supervisor exit after its final write. Validated against gemini-cli
  * 0.54.0 — confirmed the stream-json output is flushed incrementally (not
  * buffered to process exit), so live tailing observes events as they happen.
  */
@@ -79,6 +78,31 @@ export function geminiLogPath(runId: string): string {
 }
 function ensureLogDir(): void {
   if (!existsSync(GEMINI_LOG_DIR)) mkdirSync(GEMINI_LOG_DIR, { recursive: true });
+}
+
+// Keep the exact selected model (including aliases) across a restart. The
+// wrapper appends its exit code on a separate line only after the log closes.
+function readGeminiReceipt(logPath: string): { model: string; exit: number | null } | null {
+  try {
+    const lines = readFileSync(`${logPath}.exit`, "utf8").split("\n");
+    const model: unknown = JSON.parse(lines[0]!);
+    if (typeof model !== "string" || !model.trim()) return null;
+    const complete = lines.length === 3 && lines[2] === "" && /^(0|[1-9]\d{0,2})$/.test(lines[1]!);
+    return { model, exit: complete ? Number(lines[1]) : null };
+  } catch {
+    return null;
+  }
+}
+
+function selectedGeminiModel(argv: string[]): string {
+  const flags = argv.flatMap((arg, index) => {
+    if (arg === "-m" || arg === "--model") return [argv[index + 1]];
+    if (/^(?:-m|--model)=/.test(arg)) return [arg.slice(arg.indexOf("=") + 1)];
+    return [];
+  });
+  const model = flags[0]?.trim();
+  if (flags.length !== 1 || !model || model.startsWith("-")) throw new Error("Gemini requires one explicit model.");
+  return model;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -181,7 +205,7 @@ export function mapGeminiEvent(
     }
 
     case "result": {
-      const ok = evt.status === "success";
+      const ok = evt.status === "success" && evt.error == null;
       if (!ok) {
         onChunk("stderr", errMessage(evt.error, `gemini turn failed (status: ${evt.status ?? "unknown"})`), `result:${seq.n++}`);
       }
@@ -229,6 +253,8 @@ interface GeminiSessionState {
   resolveDone: (code: number) => void;
   inputCleanup?: () => void;
   expectedSessionId?: string;
+  expectedModel: string | null;
+  initialized: boolean;
 }
 
 const geminiSessions = new Map<string, GeminiSessionState>(); // taskId -> state
@@ -249,10 +275,8 @@ function disposeGeminiState(state: GeminiSessionState): void {
   if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
 }
 
-/** Read any bytes appended since `state.offset`, split into complete lines,
- *  and dispatch each through the mapper. Tolerates the file not existing yet
- *  (the shell redirect creates it within a few ms of spawn). */
-function flushGeminiLog(state: GeminiSessionState): void {
+/** Read all available bytes, including short reads at the final drain. */
+function readGeminiLog(state: GeminiSessionState): void {
   let fd: number;
   try {
     const st = fsStatSync(state.logPath);
@@ -262,20 +286,25 @@ function flushGeminiLog(state: GeminiSessionState): void {
     return; // file not created yet, or transient stat error
   }
   try {
-    const len = fsStatSync(state.logPath).size - state.offset;
-    if (len <= 0) return;
-    const buf = Buffer.allocUnsafe(len);
-    const read = fsReadSync(fd, buf, 0, len, state.offset);
-    state.offset += read;
-    // Decode through the StringDecoder so a multi-byte char split across this
-    // read boundary is held back (not turned into replacement chars).
-    state.partial += state.decoder.write(buf.subarray(0, read));
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let read: number;
+    while ((read = fsReadSync(fd, buf, 0, buf.length, state.offset)) > 0) {
+      state.offset += read;
+      state.partial += state.decoder.write(buf.subarray(0, read));
+    }
   } finally {
     fsCloseSync(fd);
   }
+}
 
+function flushGeminiLog(state: GeminiSessionState, sessionGone = false): void {
+  if (state.resolved || state.terminating) return;
+  const receipt = readGeminiReceipt(state.logPath);
+  const final = sessionGone || receipt?.exit != null;
+  readGeminiLog(state);
+  if (final) state.partial += state.decoder.end();
   const lines = state.partial.split("\n");
-  state.partial = lines.pop() ?? ""; // keep the trailing partial line
+  state.partial = final ? "" : lines.pop() ?? "";
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -283,26 +312,48 @@ function flushGeminiLog(state: GeminiSessionState): void {
     try {
       evt = JSON.parse(trimmed);
     } catch {
-      // Not JSON — gemini emits plenty of human-readable stderr text
-      // (YOLO-mode banners, ripgrep-fallback notices, trust warnings, retry
-      // backoff logs) onto the SAME stream we redirect into this file.
-      // Surface it as a raw stderr chunk rather than drop it — verified in
-      // the spike this is common, not exceptional, output.
-      state.onChunk("stderr", trimmed, undefined);
+      // The supervisor emits only sanitized NDJSON. A truncated record
+      // cannot be trusted or forwarded as raw text.
+      state.onChunk("stderr", "Gemini stream is incomplete. Raw diagnostics withheld.");
+      state.lastCode = 1;
       continue;
     }
-    dispatchGeminiEvent(state, evt);
+    if (evt && typeof evt === "object") dispatchGeminiEvent(state, evt);
+    if (state.terminating) return;
   }
+  if (!final) return;
+  if (receipt?.exit == null || receipt.model !== state.expectedModel) {
+    state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}Gemini exited without a matching launch receipt — task blocked`);
+  } else if (state.lastCode === null) {
+    state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}Gemini exited without a structured result — task blocked`);
+  } else if (receipt.exit !== 0 && state.lastCode === 0) {
+    state.onChunk("stderr", `Gemini exited with code ${receipt.exit} after reporting success.`);
+  }
+  const success = state.initialized && state.lastCode === 0 && receipt?.exit === 0 && receipt.model === state.expectedModel;
+  resolveGeminiDone(state, success ? 0 : 1);
 }
 
 function dispatchGeminiEvent(state: GeminiSessionState, evt: GeminiEvent): void {
-  if (evt.type === "init" && state.expectedSessionId && evt.session_id !== state.expectedSessionId) {
-    state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}approved Gemini session identity mismatch — task blocked`);
+  if (state.lastCode !== null && evt.type !== "error") {
     state.lastCode = 1;
-    killGeminiState(state);
     return;
   }
-  if (state.lastCode === 1 && state.expectedSessionId && evt.type !== "init") return;
+  if (evt.type === "init") {
+    if (state.initialized || typeof evt.session_id !== "string" || !evt.session_id.trim()
+        || (state.expectedSessionId && evt.session_id !== state.expectedSessionId)) {
+      state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}approved Gemini session identity mismatch — task blocked`);
+      return killGeminiState(state);
+    }
+    if (!state.expectedModel || evt.model !== state.expectedModel) {
+      state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}approved Gemini model mismatch — task blocked`);
+      return killGeminiState(state);
+    }
+    state.initialized = true;
+  } else if (!state.initialized && (evt.type === "message" || evt.type === "tool_use" ||
+      evt.type === "tool_result" || (evt.type === "result" && evt.status === "success"))) {
+    state.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}missing Gemini session identity — task blocked`);
+    return killGeminiState(state);
+  }
   // Wrap onChunk to apply the seenLineUuids dedup (idempotent reattach replay).
   const onChunk: ChunkHandler = (stream, data, lineUuid) => {
     if (lineUuid) {
@@ -312,9 +363,11 @@ function dispatchGeminiEvent(state: GeminiSessionState, evt: GeminiEvent): void 
     state.onChunk(stream, data, lineUuid);
   };
   const result = mapGeminiEvent(evt, onChunk, state.seq);
+  // Warnings and sanitized stderr notices are nonterminal. A hard stream
+  // error or a second terminal result cannot be undone by a late success.
+  if (evt.type === "error" && evt.severity !== "warning") state.lastCode = 1;
   if (typeof result.done === "number") {
-    state.lastCode = result.done;
-    resolveGeminiDone(state, result.done);
+    state.lastCode = state.lastCode === null ? result.done : 1;
   }
 }
 
@@ -329,8 +382,13 @@ function resolveGeminiDone(state: GeminiSessionState, code: number): void {
   // turns, so the per-run log file is dead weight. Prune it best-effort so
   // dataDir/gemini-logs/ doesn't grow unbounded. Timers are already cleared
   // above, so nothing will try to read it after this.
-  try { unlinkSync(state.logPath); } catch { /* already gone */ }
+  removeGeminiLogs(state.logPath);
   state.resolveDone(code);
+}
+
+function removeGeminiLogs(logPath: string): void {
+  try { unlinkSync(logPath); } catch { /* already gone */ }
+  try { unlinkSync(`${logPath}.exit`); } catch { /* already gone */ }
 }
 
 /** Begin tailing the run's log + watching for session death. Shared by the
@@ -353,12 +411,8 @@ function startGeminiTailer(state: GeminiSessionState): Promise<number> {
   };
   tryWatch();
 
-  // Death watch: when the tmux session disappears, the gemini process has
-  // exited. Flush whatever's left, then resolve. A `result` event normally
-  // resolves us first (via the mapper); this catches an early failure that
-  // exits before ever emitting JSON at all — verified in the spike this
-  // happens for real (the untrusted-directory rejection, exit 55, produced
-  // zero stdout JSON lines, only stderr text). Only a definitive `gone` probe
+  // The death watch catches a session lost before it wrote its exit code.
+  // Only a definitive `gone` probe
   // (server up, this session absent) counts toward death — an `unreachable`
   // tmux hiccup on the shared socket resets the counter, and a gemini log
   // written a beat ago vetoes it — so a live one-shot run is never wrongly
@@ -394,25 +448,7 @@ function startGeminiTailer(state: GeminiSessionState): Promise<number> {
         });
         if (outcome === "reset") { misses = 0; return; }
         if (outcome === "wait") { misses++; return; }
-        // Session gone. Give the FS a beat to surface the final bytes, flush, then
-        // resolve with whatever terminal code we saw (default: failed — a gemini
-        // process that vanished without a `result` event did not succeed).
-        setTimeout(() => {
-          flushGeminiLog(state);
-          // If the final flush surfaced a terminal `result` event,
-          // resolveGeminiDone already fired — this was an orderly finish, not a
-          // death, so don't emit the "session ended" sentinel.
-          if (!state.resolved) {
-            // Emit the shared sentinel so the orchestrator flips the card to
-            // `blocked` (via makeChunkHandler) and the user sees WHY the run
-            // stopped in the stream, instead of a silent drop to `ready`.
-            state.onChunk(
-              "status",
-              `${SESSION_DIED_STATUS_PREFIX}tmux session ${state.sessionName} ended unexpectedly — task blocked`,
-            );
-          }
-          resolveGeminiDone(state, state.lastCode ?? 1);
-        }, DEATH_GRACE_MS);
+        setTimeout(() => flushGeminiLog(state, true), DEATH_GRACE_MS);
         if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
       } catch {
         /* never crash the watch */
@@ -451,25 +487,22 @@ export interface GeminiLaunchOptions {
 /**
  * Spawn one gemini turn in a detached tmux session and start tailing its
  * `stream-json` log. Returns a `SpawnedAgent` whose `done` resolves when the
- * turn ends (0 on a `result` event with `status: "success"`, 1 otherwise).
+ * turn ends with matching metadata, a successful result, and a clean exit.
  */
 export async function spawnGeminiViaTmux(opts: GeminiLaunchOptions): Promise<SpawnedAgent> {
   verifyGeminiStdinConfiguration(opts.cwd, opts.env, opts.argv);
+  const expectedModel = selectedGeminiModel(opts.argv);
   ensureLogDir();
   const logPath = geminiLogPath(opts.runId);
-  // Truncate/create the log up front so the tailer's first stat succeeds and
-  // offsets start at 0 cleanly even if a stale file from a reused id lingers.
-  writeFileSync(logPath, "", { mode: 0o600 });
-  chmodSync(logPath, 0o600);
-
   const sessionName = sessionNameFor(opts.taskId);
-  // Defensive: a zombie session under this name would make new-session fail.
-  await killSessionByName(sessionName);
 
   const tmux = resolveTmuxBin();
   // Only fixed supervisor code and a private manifest path reach tmux argv.
   const input = prepareGeminiStdinLaunch(path.join(dataDir, "gemini-inputs"), opts.argv, opts.promptText);
-  const inner = `${input.command} > ${sq(logPath)} 2>/dev/null`;
+  const receiptPath = `${logPath}.exit`;
+  // The supervisor command starts with exec. Run it in a subshell so that
+  // the wrapper can record its actual status without exposing the prompt.
+  const inner = `( ${input.command} ) > ${sq(logPath)} 2>/dev/null; echo $? >> ${sq(receiptPath)}`;
   const envArgs: string[] = [];
   // Forward PATH so gemini's own shell-tool invocations resolve dev binaries,
   // plus the harness env (GEMINI_CLI_HOME) that controls gemini's login/history.
@@ -485,9 +518,20 @@ export async function spawnGeminiViaTmux(opts: GeminiLaunchOptions): Promise<Spa
     "--", "sh", "-c", inner,
   ];
   let res;
-  try { res = await spawnTmuxNewSession(tmux, args, opts.authorize); }
-  catch (error) { input.cleanup(); throw error; }
-  if (res.status !== 0) input.cleanup();
+  let created = false;
+  try {
+    writeFileSync(receiptPath, JSON.stringify(expectedModel) + "\n", { mode: 0o600, flag: "wx" });
+    created = true;
+    writeFileSync(logPath, "", { mode: 0o600 });
+    chmodSync(logPath, 0o600);
+    await killSessionByName(sessionName);
+    res = await spawnTmuxNewSession(tmux, args, opts.authorize);
+  } finally {
+    if (res?.status !== 0) {
+      input.cleanup();
+      if (created) removeGeminiLogs(logPath);
+    }
+  }
 
   const state: GeminiSessionState = {
     taskId: opts.taskId,
@@ -496,6 +540,8 @@ export async function spawnGeminiViaTmux(opts: GeminiLaunchOptions): Promise<Spa
     logPath,
     inputCleanup: input.cleanup,
     expectedSessionId: opts.expectedSessionId,
+    expectedModel,
+    initialized: false,
     offset: 0,
     decoder: new StringDecoder("utf8"),
     partial: "",
@@ -530,13 +576,8 @@ export async function spawnGeminiViaTmux(opts: GeminiLaunchOptions): Promise<Spa
   };
 }
 
-/**
- * Interrupt a gemini turn: kill its tmux session and resolve `done` promptly.
- * We don't wait for the death-poll because we know the session is gone — a
- * brief grace lets the final appended bytes flush first. The orchestrator
- * decides cancelled-vs-failed from its own `handle.cancelled` flag, so the
- * resolution code here is immaterial to the recorded status.
- */
+// The orchestrator distinguishes cancellation from failure. A late result
+// must not fulfill done before the terminator confirms the process is gone.
 const geminiTerminators = new WeakMap<GeminiSessionState, () => Promise<TerminationEvidence>>();
 
 /** One terminator per session: a stop kills the tmux session, escalates, and settles only when the process is gone. */
@@ -546,12 +587,7 @@ function geminiTerminator(state: GeminiSessionState): () => Promise<TerminationE
     terminator = makeTerminator({
       sessionName: state.sessionName,
       begin: () => { state.terminating = true; },
-      settle: () => {
-        setTimeout(() => {
-          flushGeminiLog(state);
-          resolveGeminiDone(state, state.lastCode ?? 1);
-        }, DEATH_GRACE_MS);
-      },
+      settle: () => resolveGeminiDone(state, 1),
     });
     geminiTerminators.set(state, terminator);
   }
@@ -582,11 +618,15 @@ export interface GeminiReattachOptions {
  */
 export async function reattachGeminiSession(opts: GeminiReattachOptions): Promise<SpawnedAgent | null> {
   if (!(await sessionExistsByName(opts.sessionName))) return null;
+  const logPath = geminiLogPath(opts.runId);
   const state: GeminiSessionState = {
     taskId: opts.taskId,
     runId: opts.runId,
     sessionName: opts.sessionName,
-    logPath: geminiLogPath(opts.runId),
+    logPath,
+    expectedSessionId: opts.expectedSessionId,
+    expectedModel: readGeminiReceipt(logPath)?.model ?? null,
+    initialized: false,
     offset: 0,
     decoder: new StringDecoder("utf8"),
     partial: "",
@@ -623,8 +663,8 @@ export function geminiSessionActive(taskId: string): boolean {
 export async function dropGeminiSession(taskId: string): Promise<void> {
   const state = geminiSessions.get(taskId);
   if (state) {
-    disposeGeminiState(state);
-    geminiSessions.delete(taskId);
+    await geminiTerminator(state)();
+    return;
   }
   await killSessionByName(sessionNameFor(taskId));
 }
