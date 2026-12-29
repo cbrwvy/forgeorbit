@@ -173,6 +173,7 @@ import {
   withdrawQcOwnerAcceptance,
   assertCanMoveTaskToDone,
   cancelPendingQcReview,
+  conflictsWithRunningReview,
   getTaskQcBundle,
   prepareQcReview,
   authorizeQcExtension,
@@ -7196,6 +7197,12 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
                 { status: 409, headers: corsHeaders(req) },
               );
             }
+          }
+          if (conflictsWithRunningReview(before, patch)) {
+            return json(
+              { error: "Wait for the quality review to finish before editing the task folder, prompt or execution settings.", code: "active-review" },
+              { status: 409, headers: corsHeaders(req) },
+            );
           }
           // A task bound to an agent profile (docs/plans/agent-profiles.md
           // D5) has its agent/mode/model/effort/fast/maxMode locked — the

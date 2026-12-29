@@ -684,8 +684,7 @@ test("4. Valid Developer proof reaches exactly one inert spawn, enforces single-
   expect(readSpawnRecords()).toHaveLength(0);
 });
 
-test("5. Independent read-only Reviewer enforces exact read-only operation, blocks concurrent starts, reaches one inert spawn, and leaves task in Review", async () => {
-  const repo = makeGitRepo("qc-valid");
+async function prepareReviewer(repo: string) {
   const created = await orchestrator.createTask({
     title: "Clamp review",
     prompt: "Review clamp.ts",
@@ -717,12 +716,18 @@ test("5. Independent read-only Reviewer enforces exact read-only operation, bloc
   });
   dbMod.tasks.update(created.task.id, { runId: implRunId });
 
-  // Ensure a non-read-only reviewer mode is refused if requested at operation construction.
   const prepared = qc.prepareQcReview({
     taskId: created.task.id,
     reviewerHarness: codexProfile.harnessId,
     reviewerModel: "gpt-6.1-sol",
   });
+  return { created, prepared, implRunId };
+}
+
+test("5. Independent read-only Reviewer enforces exact read-only operation, blocks concurrent starts, reaches one inert spawn, and leaves task in Review", async () => {
+  const repo = makeGitRepo("qc-valid");
+  const { created, prepared } = await prepareReviewer(repo);
+  // Ensure a non-read-only reviewer mode is refused if requested at operation construction.
   const badContract = gateMod.buildQcReviewOperation({
     review: prepared.review,
     task: dbMod.tasks.get(created.task.id)!,
@@ -777,4 +782,38 @@ test("5. Independent read-only Reviewer enforces exact read-only operation, bloc
     "SELECT COUNT(*) AS n FROM owner_trust_grant_uses WHERE task_id = ? AND role = 'reviewer'",
   ).get(created.task.id)?.n;
   expect(reviewerGrantUses).toBe(1);
+});
+
+test("6. Cancelling a pending Reviewer while Owner approval is open prevents a late start and preserves the next review", async () => {
+  const { created, prepared, implRunId } = await prepareReviewer(makeGitRepo("qc-cancel"));
+  const taskId = created.task.id;
+  const reviewId = prepared.review.id;
+  const operations: OwnerOperation[] = [];
+  const dialog = holdApprovalDialog(operations);
+  const starting = qc.startQcReview(reviewId);
+  const snapshot = () => ({
+    task: dbMod.tasks.get(taskId),
+    reviews: dbMod.taskQualityReviews.listForTask(taskId),
+  });
+  let before: ReturnType<typeof snapshot>;
+  try {
+    await dialog.waitForOpen(starting);
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({ taskId, attemptId: reviewId, role: "reviewer", filesystem: "read-only" });
+    expect(qc.cancelPendingQcReview(reviewId)).toMatchObject({ status: "cancelled", reviewRunId: null });
+    const next = qc.prepareQcReview({ taskId, reviewerHarness: codexProfile.harnessId, reviewerModel: "gpt-6.1-sol" });
+    expect(next.review.id).not.toBe(reviewId);
+    before = snapshot();
+    expect(before.task?.qcState?.activeReviewId).toBe(next.review.id);
+    expect(next.review).toMatchObject({ status: "pending", implementationRunId: implRunId });
+  } finally {
+    dialog.release();
+  }
+  const result = await starting;
+  expect("error" in result).toBe(true);
+  expect(snapshot()).toEqual(before);
+  expect(dbMod.runs.listForTask(taskId).map(run => run.id)).toEqual([implRunId]);
+  expect(dbMod.db.query("SELECT run_id FROM owner_trust_grant_uses WHERE task_id = ?").all(taskId)).toEqual([]);
+  expect(operations).toHaveLength(1);
+  expect(readSpawnRecords()).toHaveLength(0);
 });

@@ -38,7 +38,7 @@ import { recheckReviewEvidence, recordedSourceAlignment } from "./review-evidenc
 import { getTaskWorkspace, publicationAlignmentForRun } from "./task-workspace.ts";
 import { snapshotProjectRules } from "../shared/project-rules.ts";
 import { harnesses, projectRules, projects, runs, taskQualityReviews, tasks } from "./db.ts";
-import { ownershipOf } from "./project-ownership.ts";
+import { ownershipOf, taskInProject } from "./project-ownership.ts";
 import { checkProjectLaunchAdmission } from "./project-lifecycle.ts";
 import { loadEffectiveKnowledgeForProject } from "./knowledge-effective.ts";
 import { moveTaskColumn, startTask } from "./orchestrator.ts";
@@ -104,6 +104,14 @@ function writeQcState(taskId: string, state: TaskQcState): void {
 
 function activeReviewForTask(taskId: string): TaskQcReview | null {
   return taskQualityReviews.getActive(taskId);
+}
+
+/** Protect the review folder and fields settlement restores. */
+export function conflictsWithRunningReview(task: Task, patch: Partial<Task>): boolean {
+  if (!task.qcState?.activeReviewId) return false;
+  const protectedFields = { ...saveConfig(task), workdir: task.workdir };
+  return (Object.keys(patch) as (keyof Task)[]).some(key => Object.hasOwn(protectedFields, key) && patch[key] !== task[key])
+    && activeReviewForTask(task.id)?.status === "running";
 }
 
 export function getTaskQcBundle(taskId: string): { state: TaskQcState; reviews: TaskQcReview[]; timeLimitSeconds: number | null } {
@@ -227,7 +235,10 @@ export function prepareQcReview(body: {
     }
   }
 
-  const saved = saveConfig(task);
+  // A recovery may target the Developer while the task points at a prior
+  // Reviewer. Freeze the current pointer separately from implementationRunId.
+  // These scope fields are checked at launch, never restored at settlement.
+  const saved = { ...saveConfig(task), workdir: task.workdir, runId: task.runId };
   const reviewId = randomUUID();
   const now = Date.now();
   const review = taskQualityReviews.insert({
@@ -436,11 +447,28 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
   const allowColumns = recovery?.allowColumns ?? ["review"];
   if (!allowColumns.includes(task.column as "review" | "blocked")) throw new QcError("Task must stay in Review to start a QC run.", 409, "wrong-column");
 
-  let saved: SavedTaskConfig;
+  let saved: SavedTaskConfig & Partial<Pick<Task, "workdir" | "runId">>;
   try {
-    saved = JSON.parse(review.savedTaskJson) as SavedTaskConfig;
+    saved = JSON.parse(review.savedTaskJson);
+    if (!saved || typeof saved !== "object") throw new Error();
   } catch {
     throw new QcError("Corrupt review record.", 500, "corrupt");
+  }
+  // The review preview and restoration snapshot were frozen at preparation.
+  // Compare the Developer fields before applying any Reviewer overrides.
+  const { workdir = task.workdir, runId = task.runId, ...developer } = saved;
+  const preparedConfig = JSON.stringify(developer);
+  const matchesPreparation = (current: Task) => {
+    if (current.workdir !== workdir || current.runId !== runId || JSON.stringify(saveConfig(current)) !== preparedConfig
+      || !taskInProject(current, review.projectPath, { fresh: true })) return false;
+    const impl = runs.get(review.implementationRunId ?? "");
+    if (!impl || impl.taskId !== current.id || impl.status !== "succeeded" || impl.qcReviewId) return false;
+    // Older pending records have no task pointer. Check the latest Developer
+    // turn without treating a later Reviewer as a new implementation.
+    return saved.runId !== undefined || runs.listForTask(current.id).find(run => !run.qcReviewId)?.id === impl.id;
+  };
+  if (!matchesPreparation(task)) {
+    throw new QcError("Task changed since review preparation. Cancel this review and prepare a new one.", 409, "task-changed");
   }
 
   // Capture the candidate before assembling the review, never from the files at acceptance.
@@ -506,6 +534,15 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
     if (remaining <= 0) return "Launch limit reached.";
     return workflowResourceBlock(g, true);
   };
+  // Preparation, native confirmation and evidence validation all yield. A
+  // cancellation can replace the pending review during any of those waits.
+  const ownsPendingReview = () => {
+    const current = tasks.get(review.taskId);
+    return current?.qcState?.activeReviewId === reviewId
+      && taskQualityReviews.get(reviewId)?.status === "pending";
+  };
+  const superseded = { error: "This review is no longer pending.", code: "not-pending" };
+  if (!ownsPendingReview()) return superseded;
   const blocked = (recovery?.verify ?? verify)();
   if (blocked) return { error: blocked };
 
@@ -525,19 +562,14 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
     const supply = ordinary?.howToSupply ?? "Run the approved offline test for the current source fingerprint first.";
     return { error: `${missing} ${supply}`, code: "incomplete-evidence" };
   }
-  // An ordinary review (no recovery grant, no frozen workflow mode) used to
-  // inherit the Developer's mode, so a Codex Reviewer ran `--sandbox
-  // workspace-write` with the project folder writable. A Codex Reviewer is
-  // read-only (`ask`); `savedTaskJson` restores the Developer's mode at settle.
+  // Approval and the temporary task configuration must use the same
+  // read-only contract. Settlement restores the saved Developer mode.
   const reviewerContract = readOnlyReviewerContract(harnesses.getByIdOrKind(review.reviewerHarness)?.kind ?? "");
-  const ordinaryReviewerMode = !recovery && !workflow?.grant.execution && harnesses.getByIdOrKind(review.reviewerHarness)?.kind === "codex"
-    ? reviewerContract!.mode
-    : null;
   const effectiveReviewerMode = recovery
     ? recovery.mode
     : workflow?.grant.execution
       ? workflow.grant.execution.reviewerMode
-      : (ordinaryReviewerMode ?? reviewerContract?.mode ?? task.mode);
+      : (reviewerContract?.mode ?? task.mode);
   const effectiveReviewerEffort = recovery ? recovery.effort : task.effort;
 
   if (ownerGate) {
@@ -568,6 +600,7 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
       return { error: auth.reason, code: auth.code };
     }
     ownerLaunchGrantId = auth.grantId;
+    if (!ownsPendingReview()) return superseded;
   }
 
   // Revalidate evidence right before spawning so any source change made before
@@ -616,24 +649,27 @@ export async function startQcReview(reviewId: string, orchestratedWorkflowId?: s
     : recovery?.expectedEvidenceBundle?.status === "complete"
       ? "complete"
       : null;
-  if (resolvedEvidenceState) {
-    taskQualityReviews.setEvidenceState(reviewId, resolvedEvidenceState);
-  }
-
-  tasks.update(review.taskId, {
-    ...(recovery
-      ? { mode: recovery.mode, effort: recovery.effort }
-      : workflow?.grant.execution ? { mode: workflow.grant.execution.reviewerMode }
-      : ordinaryReviewerMode ? { mode: ordinaryReviewerMode } : {}),
-    agent: review.reviewerHarness,
-    model: review.reviewerModel,
-  });
-  tasks.setAgentProfile(review.taskId, null, null);
-
-  if (staged) {
-    db.run("UPDATE task_quality_reviews SET staged_fingerprint = ? WHERE id = ? AND status = 'pending'", [staged, reviewId]);
-  }
-  taskQualityReviews.markRunning(reviewId, Date.now());
+  const claimed = db.transaction(() => {
+    if (!ownsPendingReview()) return false;
+    const current = tasks.get(review.taskId)!;
+    if (current.column !== task.column || !matchesPreparation(current)) {
+      throw new QcError("Task changed during review preparation.", 409, "task-changed");
+    }
+    if (resolvedEvidenceState) taskQualityReviews.setEvidenceState(reviewId, resolvedEvidenceState);
+    if (staged) {
+      db.run("UPDATE task_quality_reviews SET staged_fingerprint = ? WHERE id = ? AND status = 'pending'", [staged, reviewId]);
+    }
+    taskQualityReviews.markRunning(reviewId, Date.now());
+    tasks.update(review.taskId, {
+      ...(recovery ? { effort: recovery.effort } : {}),
+      mode: effectiveReviewerMode,
+      agent: review.reviewerHarness,
+      model: review.reviewerModel,
+    });
+    tasks.setAgentProfile(review.taskId, null, null);
+    return true;
+  }).immediate();
+  if (!claimed) return superseded;
 
   let started: Awaited<ReturnType<typeof startTask>>;
   try {
@@ -693,6 +729,7 @@ function assistantTextForRun(runId: string): string {
  */
 function closeCancelledReview(review: TaskQcReview): void {
   const state = parseQcState(tasks.get(review.taskId)?.qcState ?? null);
+  if (state.activeReviewId !== review.id) return;
   if (review.round > QC_LIMITS.maxRounds) {
     writeQcState(review.taskId, withExtensionOutcome({ ...state, activeReviewId: null, awaitingOwnerApproval: false, roundCount: Math.max(state.roundCount, review.round) }, review.id, "none"));
     const current = tasks.get(review.taskId);
@@ -777,12 +814,14 @@ export function assertCanMoveTaskToDone(task: Task): string | null {
 }
 
 export function cancelPendingQcReview(reviewId: string): TaskQcReview {
-  const review = taskQualityReviews.get(reviewId);
-  if (!review) throw new QcError("Review not found.", 404, "not-found");
-  if (review.status !== "pending") throw new QcError("Only pending reviews can be cancelled.", 409, "not-pending");
-  taskQualityReviews.markCancelled(reviewId, Date.now());
-  closeCancelledReview(review);
-  return taskQualityReviews.get(reviewId)!;
+  return db.transaction(() => {
+    const review = taskQualityReviews.get(reviewId);
+    if (!review) throw new QcError("Review not found.", 404, "not-found");
+    if (review.status !== "pending") throw new QcError("Only pending reviews can be cancelled.", 409, "not-pending");
+    taskQualityReviews.markCancelled(reviewId, Date.now());
+    closeCancelledReview(review);
+    return taskQualityReviews.get(reviewId)!;
+  }).immediate();
 }
 
 /**

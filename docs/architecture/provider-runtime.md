@@ -24,6 +24,10 @@ Codex plans use `codex exec --sandbox workspace-write` for Developer and `read-o
 
 Claude plans use `--permission-mode dontAsk` with an allow-list. `--dangerously-skip-permissions` and `bypassPermissions` are refused. `~/.claude.json`, HOME, and the macOS credential store are not isolated by `CLAUDE_CONFIG_DIR`. Concurrent Claude profiles take one credential-store lock. A session from another profile cannot resume.
 
+For registered profiles, passive status uses the selected registration’s recent check. A missing check leaves authentication unknown. Claude checks require HOME consent and the registered directory identity. Changing the selected Claude executable path invalidates its cached status. A competing account or QA storage override blocks the managed check. Neither the ambient account metadata nor its usage establishes a profile balance. Recorded checks are labeled as fixtures.
+
+Managed Claude profiles share one credential-store slot. The scheduler caps reservations and the run transaction checks for a conflicting active Claude run before consuming approval. Ordinary Claude quality reviews use bounded print with read-only tools. Codex reviews use ask mode. A cancelled review cannot claim the task after a late approval.
+
 ## Cursor
 
 Cursor's CLI checks that `/usr/bin/sandbox-exec` is executable and then applies a nested seatbelt. ForgeOrbit's outer Seatbelt returns `EPERM` for that check. Allowing the helper still returns `sandbox_apply: Operation not permitted`. A successful nested apply would also be rejected, because a replacement profile could drop ForgeOrbit's file rules. The production profile does not grant `sandbox-exec`.

@@ -5,6 +5,8 @@ import { assertCodexProfileAuthentication, isCodexProfile, selectedCodexAccount 
 import { assertClaudeProfileAuthentication, isClaudeProfile, selectedClaudeAccount } from "../claude-profiles.ts";
 import { db, harnesses } from "../db.ts";
 import { isBlockedProvider } from "../../shared/autonomy-policy.ts";
+import { executionFromEvents } from "../../shared/run-execution.ts";
+import type { Harness } from "../../shared/types.ts";
 import { executionFingerprint, type FrozenExecutionResource } from "../../shared/accounts/execution-profile.ts";
 import { readExecutionMeta } from "./registry.ts";
 
@@ -108,7 +110,12 @@ export function profileCapacityAllows(
   const provider = database.query<{ provider: string }, [string]>("SELECT provider FROM resource_accounts WHERE id = ?").get(accountId)?.provider;
   if (provider) {
     const siblings = database.query<{ id: string }, [string]>("SELECT id FROM resource_accounts WHERE provider = ?").all(provider);
-    let shared: number | null = null;
+    // A registered Claude config directory still shares the machine's
+    // credential store. A higher user-configured limit cannot isolate it.
+    const managedClaude = provider === "anthropic" && database.query(
+      "SELECT 1 FROM resource_accounts WHERE id = ? AND json_extract(data, '$.claudeProfile.harnessId') IS NOT NULL",
+    ).get(accountId);
+    let shared: number | null = managedClaude ? 1 : null;
     for (const sibling of siblings) {
       const limit = readExecutionMeta(database, sibling.id).providerSharedLimit;
       if (limit != null) shared = shared == null ? limit : Math.min(shared, limit);
@@ -123,6 +130,26 @@ export function profileCapacityAllows(
     }
   }
   return { allow: true };
+}
+
+/** Check inside the same immediate transaction that inserts the running row.
+ * Direct supervised work can race mission scheduling. A pending spawn has no
+ * identity event yet, so treat it as occupying the slot until it settles. */
+export function claudeProfileRunBlocked(database: Database, harness: Pick<Harness, "id" | "kind">): boolean {
+  if (harness.kind !== "claude-code") return false;
+  const active = database.query<{ id: string; identity: string | null }, []>(`
+    SELECT r.agent AS id,
+      (SELECT e.data FROM run_events e WHERE e.run_id = r.id AND e.stream = 'status'
+       AND e.data LIKE '%"kind":"execution-identity"%' ORDER BY e.id LIMIT 1) AS identity
+    FROM runs r JOIN harnesses h ON h.id = r.agent
+    WHERE r.status = 'running' AND h.kind = 'claude-code'
+  `).all();
+  return active.some(row => {
+    if (!isClaudeProfile(harness) && !isClaudeProfile(row)) return false;
+    if (!row.identity) return true;
+    const { type } = executionFromEvents([{ stream: "status", data: row.identity }], "running");
+    return type !== "synthetic" && type !== "fixture";
+  });
 }
 
 export function reservationBlocksRelaunch(status: string | null | undefined): boolean {

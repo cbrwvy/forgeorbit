@@ -6,6 +6,8 @@
  * ONE card per service without deleting or merging any database records.
  */
 import type { AgentKind, Harness, HarnessStatus } from "../../shared/types.ts";
+import type { ClaudeProfileView } from "../../shared/accounts/claude-profile.ts";
+import type { CodexProfileView } from "../../shared/accounts/codex-profile.ts";
 import type { ExecutionProfile } from "../../shared/accounts/execution-profile.ts";
 import type { CliCapabilities, DiscoveredCli } from "../../shared/custom-cli.ts";
 import { capabilitiesForKind } from "../../shared/custom-cli.ts";
@@ -14,6 +16,28 @@ import type { ProviderDiagnostic } from "../../shared/provider-readiness.ts";
 import type { RuntimeReadiness } from "../../shared/provider-runtime/readiness.ts";
 
 export type ProviderStatusLight = "green" | "yellow" | "red" | "muted";
+
+/** A profile probe reports its own result. Launch eligibility has separate checks. */
+export function profileCheckNotice(
+  result: Pick<ClaudeProfileView, "availability" | "authentication"> & Pick<CodexProfileView, "diagnostic">,
+) {
+  if (result.availability === "acceptance-required") {
+    return { kind: "warning", key: "providersUi.check.acceptance_needed" } as const;
+  }
+  if (result.availability === "unavailable" || result.authentication === "unavailable") {
+    return { kind: "error", key: "providersUi.check.profile_unavailable" } as const;
+  }
+  if (result.availability === "authentication-required" || result.authentication === "required") {
+    return { kind: "warning", key: "providersUi.check.auth_needed" } as const;
+  }
+  if (result.diagnostic === "recorded-fixture") {
+    return { kind: "info", key: "providersUi.check.recorded" } as const;
+  }
+  if (result.availability === "ready" && result.authentication === "authenticated" && !result.diagnostic) {
+    return { kind: "success", key: "providersUi.check.profile_passed" } as const;
+  }
+  return { kind: "info", key: "providersUi.check.unknown" } as const;
+}
 
 export type ProviderShortStatus =
   | "ready"

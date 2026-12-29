@@ -1,5 +1,6 @@
-import { isCodexProfile, selectedCodexAccount, CodexProfiles } from "./codex-profiles.ts";
-import { isClaudeProfile, selectedClaudeAccount, ClaudeProfiles } from "./claude-profiles.ts";
+import { isCodexProfile, selectedCodexAccount, cachedCodexAuthentication, CodexProfiles } from "./codex-profiles.ts";
+import { isClaudeProfile, selectedClaudeAccount, cachedClaudeAuthentication, ClaudeProfiles } from "./claude-profiles.ts";
+import type { ProfileAuthentication } from "../shared/accounts/execution-profile.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path, { isAbsolute } from "node:path";
@@ -741,7 +742,20 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
         reason: "Selected Codex profile is missing or changed; no default fallback.", authHelp: null, installHint: null, account: null, usage: null };
     }
   }
-  if (isClaudeProfile(harness)) {
+  // Registered profiles use provider-specific config directories with home=null.
+  // A passive read or launch review can only use that registration's cached
+  // check. The ambient login and its usage belong to a different resource.
+  let profileAuth: ProfileAuthentication | null = null;
+  if (isCodexProfile(harness)) {
+    try {
+      selectedCodexAccount(harness);
+      profileAuth = cachedCodexAuthentication(harness);
+    } catch {
+      return { harnessId: harness.id, kind: harness.kind, bin, path: resolveBinPath(bin), version: null, available: false, loggedIn: null,
+        reason: "Selected Codex profile is missing or changed; no default fallback.",
+        authHelp: "Check this profile in Settings → Accounts.", installHint: null, account: null, usage: null };
+    }
+  } else if (isClaudeProfile(harness)) {
     if (opts?.freshAuth) {
       try {
         const account = selectedClaudeAccount(harness);
@@ -760,7 +774,8 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
       }
     }
     try {
-      selectedClaudeAccount(harness);
+      const account = selectedClaudeAccount(harness);
+      profileAuth = cachedClaudeAuthentication(harness.id, account.claudeProfile!);
     } catch (err) {
       return { harnessId: harness.id, kind: harness.kind, bin, path: resolveBinPath(bin), version: null, available: false, loggedIn: null,
         reason: err instanceof Error ? err.message : "Selected Claude profile is unavailable; no default fallback.",
@@ -768,7 +783,7 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
     }
   }
   const path = resolveBinPath(bin);
-  const accountFields = claudeAccountFields(harness);
+  const accountFields = profileAuth === null ? claudeAccountFields(harness) : { account: null, usage: null };
   if (!path) {
     return {
       harnessId: harness.id,
@@ -855,7 +870,10 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
     ({ loggedIn, authHelp } = status);
   }
 
-  if (harness.kind === "cursor" && version !== null) {
+  if (profileAuth !== null) {
+    loggedIn = profileAuth === "authenticated" ? true : profileAuth === "required" ? false : null;
+    if (loggedIn === false) authHelp = "Check this profile in Settings → Accounts.";
+  } else if (harness.kind === "cursor" && version !== null) {
     const env = harnessEnv(harness);
     ({ loggedIn, authHelp } = await getCachedStatus(harness, path, env, opts));
   } else if (harness.kind === "codex") {

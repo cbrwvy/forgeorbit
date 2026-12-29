@@ -1,6 +1,6 @@
 /** FO-MULTIACCOUNT02 acceptance. Synthetic profiles and fake drivers only. */
-import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { evaluateCandidates, type EvaluatorCandidateInput } from "../shared/router-v2/evaluator.ts";
@@ -11,11 +11,14 @@ import { writeCodexProfileFixture, writeSyntheticCodexProfile } from "../../e2e/
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-multiaccount02-")));
 const ownerHome = path.join(root, "owner");
+const projectDir = path.join(root, "project");
 mkdirSync(ownerHome);
+mkdirSync(projectDir);
 process.env.HOME = ownerHome;
 process.env.AGETOR_DATA_DIR = path.join(root, "data");
 process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
+process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_USAGE_OFFLINE = "1";
 process.env.AGETOR_DISABLE_UPDATES = "1";
 process.env.AGETOR_CODEX_BIN = writeCodexProfileFixture(root, process.execPath);
@@ -27,7 +30,7 @@ const { LegacyUsageBridge } = await import("./account-usage-bridge.ts");
 const { CodexProfiles } = await import("./codex-profiles.ts");
 const { ClaudeProfiles, __setClaudeAuthProbeForTest } = await import("./claude-profiles.ts");
 const { harnessEnv, buildCommand } = await import("./agents.ts");
-const { explainBinding, authenticateBinding, profileCapacityAllows, reservationBlocksRelaunch } = await import("./multiaccount/binding.ts");
+const { explainBinding, authenticateBinding, profileCapacityAllows, claudeProfileRunBlocked, reservationBlocksRelaunch } = await import("./multiaccount/binding.ts");
 const { listExecutionProfiles, noteAuthenticationCheck, setProjectAccountPreference, writeExecutionMeta, loadAccountAnswerSnapshot } = await import("./multiaccount/registry.ts");
 const { missionStore } = await import("./orchestration/mission-store.ts");
 const { RouterV2Service } = await import("./router-v2/router-v2-service.ts");
@@ -116,6 +119,24 @@ test("synthetic profiles bind exactly, keep Unknown identity, and do not invent 
   expect(checkedA.support).toBe("partial");
   expect(checkedA.availability).toBe("ready");
   expect(checkedB.availability).toBe("authentication-required");
+  // A registered profile must never display the ambient account or its usage.
+  const { checkHarness } = await import("./agent-status.ts");
+  const ambient = claudeDir("ambient");
+  writeFileSync(path.join(ambient, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "ambient@example.invalid" } }));
+  const overrides = { CLAUDE_CONFIG_DIR: ambient, AGETOR_CLAUDE_BIN: "/bin/echo", FORGEORBIT_TMUX_BIN: "/bin/echo" };
+  const previous = Object.keys(overrides).map((key) => [key, process.env[key]] as const);
+  try {
+    Object.assign(process.env, overrides);
+    for (const [profile, loggedIn] of [[claudeA, true], [claudeB, false]] as const) {
+      const status = await checkHarness(harnesses.get(profile.harnessId)!, { probeVersion: false });
+      expect(status).toMatchObject({ available: true, loggedIn, account: null, usage: null });
+    }
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
   noteAuthenticationCheck(db, work.accountId, "authenticated", Date.now());
   noteAuthenticationCheck(db, claudeA.accountId, "authenticated", Date.now());
   noteAuthenticationCheck(db, claudeB.accountId, "required", Date.now());
@@ -234,6 +255,109 @@ test("synthetic profiles bind exactly, keep Unknown identity, and do not invent 
   expect(cursor.selected).toBeNull();
 });
 
+test("Claude follow-ups refuse a busy shared slot before either pasting or respawning", async () => {
+  const agents = await import("./agents.ts");
+  const tmux = await import("./claude-tmux.ts");
+  const worktree = await import("./worktree.ts");
+  const { sendInput } = await import("./orchestrator.ts");
+  const selected = claude.register({ displayName: "Turn", directory: claudeDir("turn-claude-a"), homeAccessAccepted: true });
+  // Exercise normal capacity accounting while keeping both transports inert.
+  const driver = spyOn(agents, "agentDriverIsFake").mockReturnValue(false);
+  const state = spyOn(tmux, "hasSessionState");
+  const liveness = spyOn(tmux, "sessionLiveness").mockResolvedValue("alive");
+  const paste = spyOn(tmux, "sendTurn").mockImplementation(async () => { throw new Error("Unexpected paste"); });
+  const spawn = spyOn(agents, "spawnAgent").mockImplementation(async () => { throw new Error("Unexpected spawn"); });
+  const restore = spyOn(worktree, "prepareWorkdir").mockImplementation(async () => { throw new Error("Unexpected checkout restore"); });
+  try {
+    db.run(`INSERT INTO tasks (id, title, prompt, "column", agent, workdir, created_at, updated_at, run_id)
+            VALUES ('turn-a', 'Busy', 'Check', 'running', 'claude-code', ?, 1, 1, 'busy-run'),
+                   ('turn-b', 'Idle', 'Check', 'review', ?, ?, 1, 1, 'prior-run')`, [projectDir, selected.harnessId, projectDir]);
+    db.run(`INSERT INTO runs (id, task_id, agent, status, started_at)
+            VALUES ('busy-run', 'turn-a', 'claude-code', 'running', 1),
+                   ('prior-run', 'turn-b', ?, 'succeeded', 1)`, [selected.harnessId]);
+    for (const live of [false, true, false]) {
+      state.mockReturnValue(live);
+      const result = await sendInput("prior-run", "continue");
+      expect(result.delivered).toBe(false);
+      if (!result.delivered) expect(result.reason).toContain("active Claude run");
+    }
+    expect(liveness).toHaveBeenCalledTimes(1);
+    const missing = path.join(projectDir, "missing-checkout");
+    db.run("UPDATE tasks SET archived_at=123, isolation='worktree', worktree_path=? WHERE id='turn-b'", [missing]);
+    for (const live of [false, true]) {
+      state.mockReturnValue(live);
+      const result = await sendInput("prior-run", "continue archived");
+      expect(restore).not.toHaveBeenCalled();
+      expect(db.query("SELECT archived_at, run_id, worktree_path FROM tasks WHERE id='turn-b'").get())
+        .toEqual({ archived_at: 123, run_id: "prior-run", worktree_path: missing });
+      expect(result.delivered).toBe(false);
+      if (!result.delivered) expect(result.reason).toContain("active Claude run");
+    }
+    expect(paste).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(db.query(`SELECT "column", run_id FROM tasks WHERE id='turn-b'`).get()).toEqual({ column: "review", run_id: "prior-run" });
+    expect(db.query("SELECT id FROM runs WHERE task_id='turn-b'").all()).toEqual([{ id: "prior-run" }]);
+  } finally {
+    restore.mockRestore();
+    spawn.mockRestore();
+    paste.mockRestore();
+    liveness.mockRestore();
+    state.mockRestore();
+    driver.mockRestore();
+    db.run("DELETE FROM tasks WHERE id IN ('turn-a', 'turn-b')");
+    claude.remove(selected.accountId);
+  }
+});
+
+test("managed Claude profiles share one slot even with a larger configured limit", () => {
+  const a = claude.register({ displayName: "First slot", directory: claudeDir("slot-a"), homeAccessAccepted: true });
+  const b = claude.register({ displayName: "Second slot", directory: claudeDir("slot-b"), homeAccessAccepted: true });
+  try {
+    const occupied = new Map([[a.accountId, 1]]);
+    expect(profileCapacityAllows(db, b.accountId, 3, occupied).allow).toBe(false);
+    writeExecutionMeta(db, b.accountId, { providerSharedLimit: 3, concurrencyLimit: 3 });
+    expect(profileCapacityAllows(db, b.accountId, 3, occupied).allow).toBe(false);
+    expect(profileCapacityAllows(db, a.accountId, 3, occupied).allow).toBe(false);
+    occupied.clear();
+    expect(profileCapacityAllows(db, b.accountId, 3, occupied).allow).toBe(true);
+
+    // A supervised start can arrive before its sibling has emitted any
+    // execution metadata. Only the durable running row is available then.
+    const target = harnesses.get(b.harnessId)!;
+    const ambient = harnesses.get("claude-code")!;
+    const slotBusy = () => claudeProfileRunBlocked(db, target);
+    db.transaction(() => {
+      db.run(`INSERT INTO tasks (id, title, prompt, "column", agent, workdir, created_at, updated_at)
+              VALUES ('slot-task', 'Fixture', 'Check', 'running', ?, ?, 1, 1)`, [a.harnessId, projectDir]);
+      db.run(`INSERT INTO runs (id, task_id, agent, status, started_at)
+              VALUES ('slot-run', 'slot-task', ?, 'running', 1)`, [a.harnessId]);
+      expect(slotBusy()).toBe(true);
+      expect(claudeProfileRunBlocked(db, ambient)).toBe(true);
+      expect(claudeProfileRunBlocked(db, harnesses.get("codex")!)).toBe(false);
+      db.run("UPDATE runs SET agent = 'claude-code' WHERE id = 'slot-run'");
+      expect(slotBusy()).toBe(true);
+      expect(claudeProfileRunBlocked(db, ambient)).toBe(false);
+      db.run("UPDATE runs SET agent = 'codex' WHERE id = 'slot-run'");
+      expect(slotBusy()).toBe(false);
+      db.run("UPDATE runs SET agent = ? WHERE id = 'slot-run'", [a.harnessId]);
+      for (const executionType of ["synthetic", "fixture", "unknown", "real-provider"]) {
+        db.run("DELETE FROM run_events WHERE run_id = 'slot-run'");
+        db.run("INSERT INTO run_events (run_id, stream, data, ts) VALUES ('slot-run', 'status', ?, 1)",
+          [JSON.stringify({ kind: "execution-identity", executionType })]);
+        expect(slotBusy()).toBe(executionType === "unknown" || executionType === "real-provider");
+      }
+      for (const status of ["cancelled", "failed", "succeeded"]) {
+        db.run("UPDATE runs SET status = ? WHERE id = 'slot-run'", [status]);
+        expect(slotBusy()).toBe(false);
+      }
+      db.run("DELETE FROM tasks WHERE id = 'slot-task'");
+    }).immediate();
+  } finally {
+    claude.remove(a.accountId);
+    claude.remove(b.accountId);
+  }
+});
+
 test("an active reservation is not replaced by a second worker", () => {
   const missionId = "mission-multiaccount02";
   db.run(
@@ -244,4 +368,89 @@ test("an active reservation is not replaced by a second worker", () => {
   missionStore.createReservation({ missionId, taskId: "task-once", projectPath: "/tmp/project-a", employeeId: "worker", accountId: "acct", harnessId: "codex", modelId: "gpt-6-luna", status: "running" });
   expect(() => missionStore.createReservation({ missionId, taskId: "task-once", projectPath: "/tmp/project-a", employeeId: "worker", accountId: "other", harnessId: "codex", modelId: "gpt-6-luna", status: "starting" })).toThrow(/second worker/i);
   expect(missionStore.getReservation("task-once")?.accountId).toBe("acct");
+});
+
+test("Claude profile checks re-probe unavailable status and invalidate a changed executable", async () => {
+  const row = claude.register({ displayName: "Probe", directory: claudeDir("probe"), homeAccessAccepted: true });
+  let probes = 0;
+  __setClaudeAuthProbeForTest(async (directory) => ({
+    loggedIn: true, configDirectory: ++probes === 1 ? null : directory,
+  }));
+  try {
+    harnesses.update(row.harnessId, { bin: "/bin/echo" });
+    expect((await claude.check(row.accountId)).availability).toBe("unavailable");
+    expect((await claude.check(row.accountId)).availability).toBe("ready");
+    expect(probes).toBe(2);
+    harnesses.update(row.harnessId, { bin: "/usr/bin/true" });
+    expect(claude.view(row.accountId)).toMatchObject({ availability: "unchecked", authentication: "unknown" });
+    expect(listExecutionProfiles(db).find(p => p.accountId === row.accountId)?.executionReady).toBe(false);
+  } finally {
+    __setClaudeAuthProbeForTest(null);
+    claude.remove(row.accountId);
+  }
+});
+
+test("Claude directory replacement during a profile check invalidates the result and blocks later probes", async () => {
+  const { renameSync } = await import("node:fs");
+  const row = claude.register({ displayName: "Replaced", directory: claudeDir("replaced"), homeAccessAccepted: true });
+  let probes = 0;
+  __setClaudeAuthProbeForTest(async (directory) => {
+    if (++probes === 1) {
+      renameSync(directory, directory + "-old");
+      mkdirSync(directory);
+    }
+    return { loggedIn: true, configDirectory: directory };
+  });
+  try {
+    expect((await claude.check(row.accountId)).availability).toBe("unavailable");
+    expect(claude.view(row.accountId)).toMatchObject({ availability: "unavailable", authentication: "unavailable" });
+    expect((await claude.check(row.accountId)).availability).toBe("unavailable");
+    expect(probes).toBe(1);
+    expect(listExecutionProfiles(db).find(p => p.accountId === row.accountId)?.executionReady).toBe(false);
+  } finally {
+    __setClaudeAuthProbeForTest(null);
+    claude.remove(row.accountId);
+  }
+});
+
+test("a recorded Claude profile check identifies the fixture and leaves the subject unknown", async () => {
+  const { NATIVE_QA_STUB } = await import("./native-qa-environment.ts");
+  const row = claude.register({ displayName: "Recorded", directory: claudeDir("recorded"), homeAccessAccepted: true });
+  const bin = path.join(root, "recorded-stub");
+  writeFileSync(bin, NATIVE_QA_STUB, { mode: 0o700 });
+  writeFileSync(path.join(row.directory, "synthetic-authenticated"), "recorded-fixture");
+  harnesses.update(row.harnessId, { bin });
+  __setClaudeAuthProbeForTest(null);
+  try {
+    expect(await claude.check(row.accountId)).toMatchObject({
+      diagnostic: "recorded-fixture", authentication: "authenticated", verifiedSubject: null,
+    });
+  } finally {
+    claude.remove(row.accountId);
+  }
+});
+
+test("a managed Claude profile refuses ambient account overrides before authentication", async () => {
+  const row = claude.register({ displayName: "Account selection", directory: claudeDir("explicit-selection"), homeAccessAccepted: true });
+  let checks = 0;
+  __setClaudeAuthProbeForTest(async directory => {
+    checks++;
+    return { loggedIn: true, configDirectory: directory };
+  });
+  try {
+    for (const name of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "FORGEORBIT_CLAUDE_QA_CONFIG_DIR"]) {
+      const prior = process.env[name];
+      try {
+        process.env[name] = "inert-override";
+        expect((await claude.check(row.accountId)).availability).toBe("unavailable");
+        expect(checks).toBe(0);
+      } finally {
+        if (prior === undefined) delete process.env[name];
+        else process.env[name] = prior;
+      }
+    }
+  } finally {
+    __setClaudeAuthProbeForTest(null);
+    claude.remove(row.accountId);
+  }
 });

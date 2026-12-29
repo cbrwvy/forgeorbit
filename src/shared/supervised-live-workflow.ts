@@ -72,9 +72,11 @@ export function deriveSupervisedLivePhase(input: SupervisedLiveInputs): Supervis
   const qc = qcOf(task);
   if (task.column === "backlog") return "backlog-draft";
   if (task.column === "inbox") return "inbox-triage";
-  if (task.column === "running" || input.runLive || input.runStarting) return "implementation-active";
+  if (task.column === "running" || input.runLive || input.runStarting) {
+    return qc?.activeReviewId && !qc.reviewPending ? "qc-active" : "implementation-active";
+  }
   if (task.column === "review") {
-    if (qc?.activeReviewId) return "qc-active";
+    if (qc?.activeReviewId) return qc.reviewPending ? "awaiting-qc" : "qc-active";
     if (qc?.awaitingOwnerApproval && qc.latestVerdict === "PASS") return "awaiting-owner-acceptance";
     if ((qc?.roundCount ?? 0) === 0) return "awaiting-qc";
     if (qc?.latestVerdict === "CHANGES_REQUESTED") return "awaiting-qc";
@@ -104,6 +106,7 @@ export function ownerActionForSupervisedLive(phase: SupervisedLivePhase, input: 
     case "rework-ready":
       return "Address review feedback, then authorize a new implementation run.";
     case "awaiting-qc":
+      if (input.task.qcState?.reviewPending) return "Check the prepared review before starting or cancelling it.";
       return "Request an independent AI quality review when implementation succeeded.";
     case "qc-active":
       return null;

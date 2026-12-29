@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { makeTask } from "../cli/test-fixtures.ts";
 import path from "node:path";
-import { FAKE_QC_REVIEW_PROMPT_MARKER } from "../shared/task-quality-control.ts";
+import { executionFromEvents } from "../shared/run-execution.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "fo-qc-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
@@ -111,6 +111,166 @@ async function insertReadyTask(workdir: string, title: string) {
     updatedAt: now,
   }));
 }
+
+async function until(ready: () => boolean) {
+  const deadline = Date.now() + 8000;
+  while (!ready() && Date.now() < deadline) await Bun.sleep(25);
+  expect(ready()).toBe(true);
+}
+
+async function prepareEditableReview() {
+  const { startTask } = await import("./orchestrator.ts");
+  const workdir = mkdtempSync(path.join(tmpdir(), "fo-qc-edit-"));
+  projects.upsert(workdir, "QC edits");
+  const task = await insertReadyTask(workdir, "Edit the requirements");
+  const impl = await startTask(task.id);
+  if ("error" in impl) throw new Error(impl.error);
+  await until(() => tasks.get(task.id)?.column === "review");
+  const endpoint = url(`/tasks/${task.id}`);
+  const headers = { ...auth(), "content-type": "application/json" };
+  const prep = await fetch(`${endpoint}/qc/reviews`, {
+    method: "POST", headers,
+    body: JSON.stringify({ reviewerHarness: "claude-code", reviewerModel: "opus-5.5" }),
+  });
+  expect(prep.status).toBe(200);
+  const { review } = await prep.json() as { review: { id: string } };
+  const reviewUrl = `${endpoint}/qc/reviews/${review.id}`;
+  return {
+    task, review, impl,
+    patch: (body: object) => fetch(endpoint, { method: "PATCH", headers, body: JSON.stringify(body) }),
+    start: () => fetch(`${reviewUrl}/start`, { method: "POST", headers }),
+    cancel: () => fetch(reviewUrl, { method: "DELETE", headers }),
+  };
+}
+
+test("QC edits after preparation invalidate the pending review without reverting the new prompt", async () => {
+  const { runs, taskQualityReviews } = await import("./db.ts");
+  const { task, review, impl, patch, start, cancel } = await prepareEditableReview();
+  const prompt = "Updated requirements before review";
+  expect((await patch({ prompt })).status).toBe(200);
+  const response = await start();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "task-changed" });
+  expect(taskQualityReviews.get(review.id)).toMatchObject({ status: "pending", reviewRunId: null });
+  expect(runs.listForTask(task.id).map(run => run.id)).toEqual([impl.runId]);
+  expect((await cancel()).status).toBe(200);
+  expect(tasks.get(task.id)).toMatchObject({ prompt, mode: "auto", qcState: { activeReviewId: null } });
+}, 20_000);
+
+test("QC scope cannot follow a pending review into another project", async () => {
+  const { runs, taskQualityReviews } = await import("./db.ts");
+  const { task, review, impl, patch, start, cancel } = await prepareEditableReview();
+  expect(taskQualityReviews.get(review.id)?.projectPath).toBe(task.workdir);
+  const workdir = mkdtempSync(path.join(tmpdir(), "fo-qc-other-"));
+  projects.upsert(workdir, "Other project");
+  expect((await patch({ workdir })).status).toBe(200);
+  expect(tasks.get(task.id)?.workdir).toBe(workdir);
+  const response = await start();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "task-changed" });
+  expect(taskQualityReviews.get(review.id)).toMatchObject({ status: "pending", reviewRunId: null });
+  expect(runs.listForTask(task.id).map(run => run.id)).toEqual([impl.runId]);
+  expect((await cancel()).status).toBe(200);
+  expect(tasks.get(task.id)?.workdir).toBe(workdir);
+}, 20_000);
+
+test("QC scope does not apply a prepared review to a newer Developer turn", async () => {
+  const { runs, taskQualityReviews } = await import("./db.ts");
+  const { task, review, impl, start, cancel } = await prepareEditableReview();
+  const sent = await fetch(url(`/runs/${impl.runId}/input`), {
+    method: "POST", headers: { ...auth(), "content-type": "application/json" },
+    body: JSON.stringify({ line: "Revise the implementation" }),
+  });
+  const turn = await sent.json() as { delivered: boolean; runId: string };
+  expect(turn.delivered).toBe(true);
+  expect(turn.runId).not.toBe(impl.runId);
+  await until(() => tasks.get(task.id)?.column === "review" && runs.get(turn.runId)?.status === "succeeded");
+  expect(tasks.get(task.id)?.runId).toBe(turn.runId);
+  const response = await start();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "task-changed" });
+  expect(taskQualityReviews.get(review.id)).toMatchObject({ status: "pending", implementationRunId: impl.runId, reviewRunId: null });
+  expect(runs.listForTask(task.id)).toHaveLength(2);
+  expect((await cancel()).status).toBe(200);
+}, 20_000);
+
+test("QC scope permits an explicit Developer run when the task still points to its earlier Reviewer", async () => {
+  const { taskQualityReviews } = await import("./db.ts");
+  const { prepareQcReview, startQcReview } = await import("./task-quality-control.ts");
+  const { task, review, impl, start } = await prepareEditableReview();
+  const response = await start();
+  expect(response.status).toBe(200);
+  const { runId } = await response.json() as { runId: string };
+  await until(() => taskQualityReviews.get(review.id)?.status === "complete");
+  expect(tasks.get(task.id)?.runId).toBe(runId);
+  const second = prepareQcReview({
+    taskId: task.id, reviewerHarness: "claude-code", reviewerModel: "opus-5.5",
+  }, { implementationRunId: impl.runId });
+  const started = await startQcReview(second.review.id);
+  if ("error" in started) throw new Error(started.error);
+  await until(() => taskQualityReviews.get(second.review.id)?.status === "complete");
+  expect(taskQualityReviews.get(second.review.id)).toMatchObject({
+    implementationRunId: impl.runId, reviewRunId: started.runId, verdict: "PASS",
+  });
+}, 20_000);
+
+test("QC edits during a running review cannot be silently lost when the Developer config returns", async () => {
+  const { taskQualityReviews } = await import("./db.ts");
+  const { task, review, patch, start } = await prepareEditableReview();
+  expect(tasks.get(task.id)?.qcState?.reviewPending).toBe(true);
+  const previous = process.env.AGETOR_FAKE_QC_DELAY_MS;
+  try {
+    process.env.AGETOR_FAKE_QC_DELAY_MS = "1000";
+    expect((await start()).status).toBe(200);
+  } finally {
+    if (previous === undefined) delete process.env.AGETOR_FAKE_QC_DELAY_MS;
+    else process.env.AGETOR_FAKE_QC_DELAY_MS = previous;
+  }
+  expect(taskQualityReviews.get(review.id)?.status).toBe("running");
+  const prompt = "Updated requirements during review";
+  expect(tasks.get(task.id)?.qcState?.reviewPending).toBeFalsy();
+  const permitted = await patch({ prompt: task.prompt, title: "Renamed during review" });
+  const conflicting = await patch({ prompt, title: "Rejected together" });
+  await until(() => taskQualityReviews.get(review.id)?.status === "complete");
+  expect(conflicting.status).toBe(409);
+  expect(await conflicting.json()).toMatchObject({ code: "active-review" });
+  expect(permitted.status).toBe(200);
+  expect(tasks.get(task.id)).toMatchObject({ prompt: task.prompt, title: "Renamed during review", mode: "auto" });
+  expect((await patch({ prompt })).status).toBe(200);
+  expect(tasks.get(task.id)?.prompt).toBe(prompt);
+}, 20_000);
+
+test("an ordinary Claude Reviewer uses bounded-print and restores the Developer mode", async () => {
+  const { runs, taskQualityReviews } = await import("./db.ts");
+  const { startTask } = await import("./orchestrator.ts");
+  const workdir = mkdtempSync(path.join(tmpdir(), "fo-qc-claude-mode-"));
+  projects.upsert(workdir, "Claude review mode");
+  const task = await insertReadyTask(workdir, "Check Claude review mode");
+  const impl = await startTask(task.id);
+  if ("error" in impl) throw new Error(impl.error);
+  await until(() => tasks.get(task.id)?.column === "review");
+  const identity = (runId: string) => executionFromEvents(runs.events(runId), runs.get(runId)!.status);
+  expect(identity(impl.runId)).toMatchObject({ type: "synthetic", provider: "claude-code", mode: "auto" });
+
+  const endpoint = url(`/tasks/${task.id}/qc/reviews`);
+  const prep = await fetch(endpoint, {
+    method: "POST",
+    headers: { ...auth(), "content-type": "application/json" },
+    body: JSON.stringify({ reviewerHarness: "claude-code", reviewerModel: "opus-5.5" }),
+  });
+  expect(prep.status).toBe(200);
+  const { review } = await prep.json() as { review: { id: string } };
+  const start = await fetch(`${endpoint}/${review.id}/start`, { method: "POST", headers: auth() });
+  expect(start.status).toBe(200);
+  const { runId } = await start.json() as { runId: string };
+  await until(() => taskQualityReviews.get(review.id)?.status === "complete");
+  expect(taskQualityReviews.get(review.id)).toMatchObject({ implementationRunId: impl.runId, reviewRunId: runId, verdict: "PASS" });
+  expect(identity(runId)).toMatchObject({ type: "synthetic", provider: "claude-code", mode: "bounded-print" });
+  expect(tasks.get(task.id)).toMatchObject({
+    agent: task.agent, model: task.model, mode: "auto", column: "review", qcState: { activeReviewId: null, awaitingOwnerApproval: true },
+  });
+  expect(runs.listForTask(task.id)).toHaveLength(2);
+}, 20_000);
 
 test("QC CHANGES_REQUESTED moves task to ready; mark done blocked until re-review", async () => {
   process.env.AGETOR_FAKE_QC_VERDICT = "CHANGES_REQUESTED";

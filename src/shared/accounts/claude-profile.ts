@@ -30,6 +30,7 @@ export interface ClaudeProfileView {
   authentication: "unknown" | "authenticated" | "required" | "unavailable";
   availability: "unchecked" | "ready" | "unavailable" | "authentication-required" | "acceptance-required";
   checkedAt: number | null;
+  diagnostic?: "recorded-fixture";
   verifiedSubject: null;
   limitations: string[];
   /** The executable this profile's launch resolves to (Direction 9). Added by the account routes. */

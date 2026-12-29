@@ -931,11 +931,19 @@ const toTask = (r: TaskRow, counts?: TaskCounts): Task => ({
   fxRecovery: parseTaskFxRecovery(r.fx_recovery),
   qcState: (() => {
     if (!r.qc_state) return null;
+    let state: TaskQcState;
     try {
-      return parseQcState(JSON.parse(r.qc_state));
+      state = parseQcState(JSON.parse(r.qc_state));
     } catch {
       return null;
     }
+    if (state.activeReviewId) {
+      const review = db.query<{ status: string }, [string, string]>(
+        "SELECT status FROM task_quality_reviews WHERE id = ? AND task_id = ?",
+      ).get(state.activeReviewId, r.id);
+      state.reviewPending = review?.status === "pending";
+    }
+    return state;
   })(),
   agentProfileId: r.agent_profile_id ?? null,
   agentProfile: parseAgentProfileSnapshot(r.agent_profile),

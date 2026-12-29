@@ -23,6 +23,7 @@ import { ProviderRuntimeMatrix } from "@/components/settings/ProviderRuntimeMatr
 import { abbreviateHome, cn, formatTokens } from "@/lib/utils";
 import {
   buildProviderServiceGroups,
+  profileCheckNotice,
   type ProviderServiceAccountItem,
   type ProviderServiceGroup,
   type ProviderStatusLight,
@@ -217,14 +218,22 @@ export function ProvidersSection({
     setCheckingId(item.id);
     try {
       if (item.executionProfile) {
-        if (item.executionProfile.kind === "claude") {
-          await api.accountCore.checkClaudeProfile(item.executionProfile.accountId);
-        } else {
-          await api.accountCore.checkCodexProfile(item.executionProfile.accountId);
+        const { kind, accountId } = item.executionProfile;
+        if (kind === "other") {
+          toast.info(tr("providersUi.check.unknown", { label: item.displayName }));
+          return;
         }
+        if (kind === "claude" && item.executionProfile.homeAccessAccepted !== true) {
+          toast.warning(tr("providersUi.check.acceptance_needed", { label: item.displayName }));
+          return;
+        }
+        const result = kind === "claude"
+          ? await api.accountCore.checkClaudeProfile(accountId)
+          : await api.accountCore.checkCodexProfile(accountId);
+        const notice = profileCheckNotice(result);
         await loadProfiles();
         await onRefresh();
-        toast.success(tr("providersUi.check.ok_no_version", { label: item.displayName }));
+        toast[notice.kind](tr(notice.key, { label: item.displayName }));
         return;
       }
       if (item.harness) {
@@ -235,6 +244,8 @@ export function ProvidersSection({
           toast.error(tr("providersUi.check.missing", { label: item.displayName }));
         } else if (st.loggedIn === false) {
           toast.warning(tr("providersUi.check.auth_needed", { label: item.displayName }));
+        } else if (st.loggedIn !== true) {
+          toast.info(tr("providersUi.check.unknown", { label: item.displayName }));
         } else if (st.version) {
           toast.success(tr("providersUi.check.ok", { label: item.displayName, version: st.version }));
         } else {

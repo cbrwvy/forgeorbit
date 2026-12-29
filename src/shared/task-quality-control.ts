@@ -2,8 +2,8 @@
  * Supervised quality control (FO-QC01) — shared verdict shape, parsing, and limits.
  * Review runs must emit a machine-readable block; prompts alone never change task state.
  */
-import type { ColumnId, QcExtension } from "./types.ts";
-export type { QcExtension } from "./types.ts";
+import type { ColumnId, QcExtension, TaskQcState } from "./types.ts";
+export type { QcExtension, TaskQcState } from "./types.ts";
 
 export const QC_VERDICTS = ["PASS", "CHANGES_REQUESTED", "BLOCKED"] as const;
 export type QcVerdict = (typeof QC_VERDICTS)[number];
@@ -53,18 +53,6 @@ export interface TaskQcReview {
   requestedAt: number;
   startedAt: number | null;
   completedAt: number | null;
-}
-
-/** Denormalized task-level QC summary (persisted JSON on the task row). */
-export interface TaskQcState {
-  activeReviewId: string | null;
-  awaitingOwnerApproval: boolean;
-  latestVerdict: QcVerdict | null;
-  reworkCount: number;
-  roundCount: number;
-  /** The base limit, plus one while an Owner extension exists. */
-  maxRounds: number;
-  extension?: QcExtension | null;
 }
 
 export const EMPTY_QC_STATE: TaskQcState = {

@@ -1426,8 +1426,11 @@ export interface QcExtension {
   outcome?: QcVerdict | "none" | null;
 }
 
+/** Denormalized task-level QC summary (persisted JSON on the task row). */
 export interface TaskQcState {
   activeReviewId: string | null;
+  /** Derived from the linked review when loading a task. A preview has no running Reviewer. */
+  reviewPending?: boolean;
   awaitingOwnerApproval: boolean;
   latestVerdict: QcVerdict | null;
   reworkCount: number;

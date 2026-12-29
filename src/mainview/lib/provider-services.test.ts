@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildProviderServiceGroups } from "./provider-services.ts";
+import { buildProviderServiceGroups, profileCheckNotice } from "./provider-services.ts";
 import { buildAllTopbarServices } from "../components/usage/service-status.ts";
 import type { Harness, HarnessStatus } from "../../shared/types.ts";
 import type { ExecutionProfile } from "../../shared/accounts/execution-profile.ts";
@@ -31,6 +31,31 @@ function makeStatus(harnessId: string, kind: Harness["kind"], available = true, 
     usage: null,
   };
 }
+
+describe("Provider check feedback", () => {
+  test("profile checks distinguish required sign-in, HOME acceptance, unavailable and unknown", () => {
+    expect(profileCheckNotice({ availability: "authentication-required", authentication: "required" }))
+      .toEqual({ kind: "warning", key: "providersUi.check.auth_needed" });
+    expect(profileCheckNotice({ availability: "acceptance-required", authentication: "unknown" }))
+      .toEqual({ kind: "warning", key: "providersUi.check.acceptance_needed" });
+    for (const authentication of ["unavailable", "unknown", "authenticated"] as const) {
+      expect(profileCheckNotice({ availability: "unavailable", authentication }))
+        .toEqual({ kind: "error", key: "providersUi.check.profile_unavailable" });
+    }
+    for (const availability of ["unchecked", "ready"] as const) {
+      expect(profileCheckNotice({ availability, authentication: "unknown" }))
+        .toEqual({ kind: "info", key: "providersUi.check.unknown" });
+    }
+  });
+
+  test("a recorded fixture is distinct from a successful profile check", () => {
+    const result = { availability: "ready", authentication: "authenticated" } as const;
+    expect(profileCheckNotice({ ...result, diagnostic: "recorded-fixture" }))
+      .toEqual({ kind: "info", key: "providersUi.check.recorded" });
+    expect(profileCheckNotice(result))
+      .toEqual({ kind: "success", key: "providersUi.check.profile_passed" });
+  });
+});
 
 describe("Provider service deduplication & Topbar integration", () => {
   test("groups built-in harness, additional accounts, and execution profiles into ONE card per service", () => {

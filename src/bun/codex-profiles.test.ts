@@ -40,6 +40,34 @@ test("two independent AccountCore profiles pass their own supported status; quot
   expect(resourceKey(harnesses.get(a.harnessId)!)).not.toBe(resourceKey(harnesses.get(b.harnessId)!));
 });
 
+test("passive Codex status follows the registered profile without using the ambient login or spawning", async () => {
+  const { checkHarness } = await import("./agent-status.ts");
+  const selected = add("Selected"), other = add("Other");
+  const a = harnesses.get(selected.harnessId)!, b = harnesses.get(other.harnessId)!;
+  rmSync(path.join(other.directory, "synthetic-authenticated"));
+  const log = path.join(root, "synthetic-invocations.jsonl");
+  const invocations = () => existsSync(log) ? readFileSync(log, "utf8") : "";
+  const previous = process.env.OPENAI_API_KEY;
+  try {
+    process.env.OPENAI_API_KEY = "synthetic-ambient-forbidden";
+    const before = invocations();
+    expect(await checkHarness(a, { probeVersion: false })).toMatchObject({ available: true, loggedIn: null });
+    expect(invocations()).toBe(before);
+    expect((await profiles.check(selected.accountId)).authentication).toBe("authenticated");
+    expect((await profiles.check(other.accountId)).authentication).toBe("required");
+    const checked = invocations();
+    expect(await checkHarness(b, { probeVersion: false })).toMatchObject({ available: true, loggedIn: false });
+    delete process.env.OPENAI_API_KEY;
+    expect(await checkHarness(a, { probeVersion: false })).toMatchObject({ available: true, loggedIn: true });
+    profiles.remove(selected.accountId);
+    expect(await checkHarness(a, { probeVersion: false })).toMatchObject({ available: false, loggedIn: null });
+    expect(invocations()).toBe(checked);
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previous;
+  }
+});
+
 test("missing/authentication-failed profile blocks with no inherited default fallback", async () => {
   const p = add();
   rmSync(path.join(p.directory, "synthetic-authenticated"));

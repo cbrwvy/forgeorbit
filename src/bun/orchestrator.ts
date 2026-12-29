@@ -9,6 +9,8 @@ import { objectiveTaskIsManaged, objectiveTaskOperation } from "./orchestration/
 import { noteRunProviderOutcome } from "./provider-run-outcome.ts";
 import { isCodexProfile, selectedCodexAccount, assertCodexProfileAuthentication } from "./codex-profiles.ts";
 import { isClaudeProfile, selectedClaudeAccount, assertClaudeProfileAuthentication } from "./claude-profiles.ts";
+import { claudeProfileRunBlocked } from "./multiaccount/binding.ts";
+import { peekDispatchLease } from "./provider-runtime/lease.ts";
 import {
   consumeLaunchTicketInRunTransaction,
   discardUnconsumedSpawnAuthorization,
@@ -1733,6 +1735,16 @@ function worktreeDriftStatusLines(task: Task, prepared: PreparedWorkdir): string
   return lines;
 }
 
+// Check again inside the run insert transaction even after preflight. Only
+// spawns can consume a recorded lease. Existing-session pastes never do.
+function claudeCapacityProblem(harness: Harness, taskId: string, action: "spawn" | "paste"): string | null {
+  if (harness.kind !== "claude-code" || agentDriverIsFake(harness.kind)) return null;
+  if (action === "spawn" && peekDispatchLease(taskId)?.transport === "recorded") return null;
+  return claudeProfileRunBlocked(db, harness)
+    ? "Claude profiles share the credential store. Wait for the active Claude run to finish."
+    : null;
+}
+
 async function startTaskInner(
   taskId: string,
   task: Task,
@@ -2185,6 +2197,8 @@ async function startTaskInner(
   // Single transaction: flip the task into running with the new run id, branch,
   // worktree path; insert the run row. Either everything sticks or nothing does.
   const persist = db.transaction(() => {
+    const blocked = claudeCapacityProblem(harness, taskId, "spawn");
+    if (blocked) return blocked;
     const permissionProblem = options?.verifyBeforeRun?.();
     if (permissionProblem) throw new Error(permissionProblem);
     if (!options?.qcReviewId) {
@@ -2277,7 +2291,10 @@ async function startTaskInner(
     // Organizational provenance commits with the run, before any spawn.
     options?.onRunRecorded?.(runId);
   });
-  try { persist.immediate(); }
+  try {
+    const blocked = persist.immediate();
+    if (blocked) return failBeforePersist(blocked);
+  }
   catch (error) {
     if (employeeAttempt || assignedProfessionalEmployee(db, taskId) || options?.ownerLaunchGrantId || isProductionOwnerGateActive()) {
       return { error: (error as Error).message };
@@ -4476,6 +4493,16 @@ async function sendInputInner(
       const floorError = await minCliVersionError(taskHarness, task.model ?? DEFAULT_MODEL[taskHarness.kind]);
       if (floorError !== null) return { delivered: false, reason: floorError };
     }
+    // A known refusal must not unarchive a task or restore its checkout.
+    // Input to a busy session reuses the active run's slot. Idle turns
+    // recheck capacity atomically at insertion after any asynchronous work.
+    if (taskHarness?.kind === "claude-code" && (task.archivedAt != null || task.worktreePath)) {
+      const attached = hasSessionState(task.id);
+      if (!(attached && task.runId && active.has(task.runId))) {
+        const blocked = claudeCapacityProblem(taskHarness, task.id, attached ? "paste" : "spawn");
+        if (blocked) return { delivered: false, reason: blocked };
+      }
+    }
   }
 
   if (task.archivedAt != null) {
@@ -6536,9 +6563,45 @@ async function sendClaudeTurn(taskId: string, line: string, rawLine?: string): P
   // flight. `spawnResumedSession` itself owns releasing the claim — via its
   // detached continuation's own `finally` on the slow path, or synchronously
   // before returning on every path that never reaches that continuation
-  // (missing harness, a synchronous throw during its own setup).
-  const { runId, pending } = await spawnResumedSession(task, taskId, line);
-  return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
+  // (capacity refusal, missing harness, or a synchronous setup error).
+  return spawnResumedSession(task, taskId, line);
+}
+
+/** Reserve one new turn for an idle or resumed session. A follow-up
+ * folded into an active run already owns its slot and skips this step. */
+function reserveClaudeTurn(task: Task, harness: Harness | null, action: "spawn" | "paste"):
+  { runId: string; priorSessionId: string | null } | Extract<ClaudeTurnResult, { withheld: false }> {
+  const taskId = task.id;
+  const runId = randomUUID();
+  const now = Date.now();
+  const priorSessionId = findLastClaudeSessionId(taskId);
+  const blocked = db.transaction(() => {
+    const reason = harness && claudeCapacityProblem(harness, taskId, action);
+    if (reason) return reason;
+    runs.insert({
+      id: runId,
+      taskId,
+      agent: task.agent,
+      status: "running",
+      startedAt: now,
+      endedAt: null,
+      exitCode: null,
+      tmuxSession: sessionNameFor(taskId),
+      claudeSessionId: priorSessionId,
+      codexSessionId: null,
+      cursorSessionId: null,
+      geminiSessionId: null,
+      fxSessionId: null,
+      antigravitySessionId: null,
+    });
+    tasks.update(taskId, { column: "running", runId });
+    return null;
+  }).immediate();
+  if (blocked) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: blocked };
+  if (task.column !== "running") {
+    emitGlobal({ kind: "column", taskId, runId, column: "running", prev: task.column, ts: now });
+  }
+  return { runId, priorSessionId };
 }
 
 /**
@@ -6618,32 +6681,10 @@ async function sendTurnInExistingSession(
     // "running" transition no longer matters: the unified task-level event
     // stream surfaces the new user/assistant messages live regardless of
     // which run row they belong to.
-    const newRunId = randomUUID();
-    const now = Date.now();
-    const inheritedSessionId = findLastClaudeSessionId(taskId);
-    runs.insert({
-      id: newRunId,
-      taskId,
-      agent: task.agent,
-      status: "running",
-      startedAt: now,
-      endedAt: null,
-      exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
-      claudeSessionId: inheritedSessionId,
-      codexSessionId: null,
-      cursorSessionId: null,
-      geminiSessionId: null,
-      fxSessionId: null,
-      antigravitySessionId: null,
-    });
-    const prevColumn: ColumnId = task.column;
-    tasks.update(taskId, { column: "running", runId: newRunId });
-    if (prevColumn !== "running") {
-      emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
-    }
-
     const harness = resolveHarness(task.agent);
+    const turn = reserveClaudeTurn(task, harness, "paste");
+    if ("reason" in turn) return turn;
+    const newRunId = turn.runId;
     const kind: AgentKind = harness?.kind ?? "claude-code";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
     onChunk("user", normalizeUserText(line));
@@ -6949,7 +6990,7 @@ function startContinuationRun(
  * elapses, whichever comes first. `sendClaudeTurn` (this function's only
  * caller) has already claimed `startingTaskIds` for `taskId` before calling
  * in; releasing that claim is THIS function's responsibility on every
- * return path — either synchronously (missing-harness branch) or via the
+ * return path — either synchronously (capacity refusal or missing harness) or via the
  * continuation's own `finally` once the real spawn settles, never merely
  * once this promise resolves. See `startingTaskIds`'s doc (near `startTask`)
  * for why the claim must outlive a budget-triggered early return.
@@ -6958,7 +6999,7 @@ async function spawnResumedSession(
   task: Task,
   taskId: string,
   line: string,
-): Promise<{ runId: string; pending?: true }> {
+): Promise<ClaudeTurnResult> {
   try {
     return await spawnResumedSessionInner(task, taskId, line);
   } catch (err) {
@@ -6980,35 +7021,15 @@ async function spawnResumedSessionInner(
   task: Task,
   taskId: string,
   line: string,
-): Promise<{ runId: string; pending?: true }> {
-  const priorSessionId = findLastClaudeSessionId(taskId);
+): Promise<ClaudeTurnResult> {
   const cwd = task.worktreePath ?? task.workdir;
-
-  const newRunId = randomUUID();
-  const now = Date.now();
-  runs.insert({
-    id: newRunId,
-    taskId,
-    agent: task.agent,
-    status: "running",
-    startedAt: now,
-    endedAt: null,
-    exitCode: null,
-    tmuxSession: sessionNameFor(taskId),
-    claudeSessionId: priorSessionId,
-    codexSessionId: null,
-    cursorSessionId: null,
-    geminiSessionId: null,
-    fxSessionId: null,
-    antigravitySessionId: null,
-  });
-  const prevColumn: ColumnId = task.column;
-  tasks.update(taskId, { column: "running", runId: newRunId });
-  if (prevColumn !== "running") {
-    emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
-  }
-
   const harness = resolveHarness(task.agent);
+  const turn = reserveClaudeTurn(task, harness, "spawn");
+  if ("reason" in turn) {
+    startingTaskIds.delete(taskId);
+    return turn;
+  }
+  const { runId: newRunId, priorSessionId } = turn;
   const kind: AgentKind = harness?.kind ?? "claude-code";
   const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
   onChunk("user", normalizeUserText(line));
@@ -7026,7 +7047,7 @@ async function spawnResumedSessionInner(
     // No continuation was ever created for this run — release the claim
     // `sendClaudeTurn` took before calling in, right here.
     startingTaskIds.delete(taskId);
-    return { runId: newRunId };
+    return { runId: newRunId, delivered: true };
   }
 
   // Everything past this point — the spawn itself and everything that
@@ -7099,7 +7120,7 @@ async function spawnResumedSessionInner(
   })();
 
   const raced = await raceSpawnBudget(continuation, SPAWN_RESPONSE_BUDGET_MS);
-  return raced.settled ? { runId: newRunId } : { runId: newRunId, pending: true };
+  return { runId: newRunId, delivered: true, ...(raced.settled ? {} : { pending: true as const }) };
 }
 
 /**
