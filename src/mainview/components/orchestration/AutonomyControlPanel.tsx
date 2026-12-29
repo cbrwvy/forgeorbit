@@ -367,11 +367,12 @@ export function AutonomyMissionStart({ onMissionStarted, onOpenPolicySettings }:
       <h2 className="ds-section-title">{tr("missions.controls_start")}</h2>
       <div className="space-y-2 rounded-md border border-border/70 p-3" data-testid="autonomy-mission-form">
         <div className="text-xs font-medium">{tr("autonomy.mission")}</div>
+        <p id="autonomy-mission-mode" className="text-xs font-medium">{tr("missions.recordedMode")}</p>
         <Input value={missionTitle} onChange={(event) => setMissionTitle(event.target.value)} className="h-8 text-xs" data-testid="autonomy-mission-title" aria-label={tr("autonomy.mission_title")} placeholder={tr("autonomy.mission_title")} />
         <textarea className="w-full rounded border border-border bg-background p-2 text-xs" rows={2} value={missionGoal} onChange={(event) => setMissionGoal(event.target.value)} data-testid="autonomy-mission-goal" aria-label={tr("autonomy.mission_goal")} placeholder={tr("autonomy.mission_goal")} />
         <textarea className="w-full rounded border border-border bg-background p-2 font-mono text-[11px]" rows={3} value={missionTasks} onChange={(event) => setMissionTasks(event.target.value)} data-testid="autonomy-mission-tasks" aria-label={tr("autonomy.mission_tasks")} placeholder={tr("autonomy.mission_tasks_hint")} />
         <p className="text-[11px] text-muted-foreground">{tr("autonomy.mission_help")}</p>
-        <Button size="sm" className="h-8 text-xs" disabled={busy || !activePolicy} onClick={() => void startMission()} data-testid="autonomy-mission-start">{tr("autonomy.mission_start")}</Button>
+        <Button size="sm" className="h-8 text-xs" aria-describedby="autonomy-mission-mode" disabled={busy || !activePolicy} onClick={() => void startMission()} data-testid="autonomy-mission-start">{tr("autonomy.mission_start")}</Button>
         {missionSummary && (
           <div className="space-y-1">
             <p className="text-[11px] text-muted-foreground" data-testid="autonomy-mission-summary">{missionSummary.title} · {missionStatusText(missionSummary.status)}</p>

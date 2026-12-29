@@ -75,11 +75,16 @@ async function setup(request: APIRequestContext, backend: ProductBackend, autono
 async function draftFromUi(page: Page, projects: string[]) {
   await page.getByTestId("new-objective-mission").click();
   const form = page.getByTestId("objective-mission-form");
+  await expect(form.getByTestId("objective-plan-mode")).toContainText("Planning may incur provider charges");
   await form.getByLabel("Objective").fill("Roll out a versioned contract to the consumer.");
   await form.getByLabel("First project").selectOption(projects[0]!);
   await form.getByLabel("Second project").selectOption(projects[1]!);
   await form.getByRole("button", { name: "Ask Head of PM for a plan" }).click();
   await expect(page.getByTestId("objective-mission-tasks")).toContainText("Produce shared contract", { timeout: 30_000 });
+  const mode = page.getByTestId("mission-execution-mode");
+  await expect(mode).toContainText("Each live launch requires separate Owner approval");
+  await expect(mode).toContainText("Isolated tests use a synthetic driver");
+  await expect(page.getByTestId("live-execution-approval")).toHaveCount(0);
 }
 
 test("Owner approves one plan and the mission schedules only accepted and published handoffs", async ({ page, request, product }) => {
@@ -205,8 +210,20 @@ test("supervised operations wait independently for exact confirmation and never 
   const proposal = (await missions())[0]!;
   expect(proposal.plan.objective?.activationId).toBeUndefined();
   const [contract, prep, consumer] = proposal.plan.tasks;
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("mission-execution-mode")).toContainText("Для каждого реального запуска нужно отдельное подтверждение владельца");
+  await expect(page.getByTestId("mission-execution-mode")).toContainText("В изолированных тестах используется имитатор");
+  await expect(page.getByTestId("objective-mission-tasks")).toContainText("правила проекта");
   await page.getByTestId("approve-objective-mission").click();
   const prepLaunch = page.getByTestId(`objective-confirm-${prep!.taskId}`);
+  await expect(prepLaunch).toHaveAccessibleDescription(/рабочей копи.*gpt-6\.1-sol/, { timeout: 25_000 });
+  await expect(page.getByTestId(`objective-state-${prep!.taskId}`)).toHaveText("Ждёт вашего подтверждения");
+  await page.route("**/api/orchestration/missions/*/confirm-launch", route =>
+    route.fulfill({ status: 409, json: { error: "Stale operation" } }), { times: 1 });
+  await prepLaunch.click();
+  await expect(page.getByTestId("objective-mission-tasks").getByRole("alert")).toContainText("Запрос на подтверждение отклонён");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("objective-mission-tasks").getByRole("alert")).toContainText("Confirmation request rejected");
   await expect(prepLaunch).toHaveText("Confirm Developer launch", { timeout: 25_000 });
   await expect(page.getByTestId(`objective-state-${prep!.taskId}`)).toHaveText("Waiting for your approval");
   await expect(page.getByTestId(`objective-confirm-${contract!.taskId}`)).toBeVisible();
@@ -227,6 +244,8 @@ test("supervised operations wait independently for exact confirmation and never 
   await page.reload();
   await openExecutionPlans(page);
   await expect(prepLaunch).toHaveText("Confirm Reviewer launch", { timeout: 20_000 });
+  await expect(prepLaunch).toHaveAccessibleDescription(/read-only.*gpt-6\.1-sol/);
+  await expect(page.getByTestId("mission-execution-mode")).toContainText("Each live launch requires separate Owner approval");
   expect(await runs(prep!.taskId)).toHaveLength(1);
   await prepLaunch.click();
   await expect.poll(async () => (await mission(proposal.id)).plan.tasks[1]?.objectiveBlockers, { timeout: 25_000 }).toEqual(["accept"]);
@@ -252,9 +271,12 @@ test("a project's Work independently policy replaces every launch, publication a
   const proposal = (await missions())[0]!;
   expect(proposal.plan.objective?.activationId).toBeUndefined();
   const [contract, prep, consumer] = proposal.plan.tasks;
+  await expect(page.getByTestId("objective-mission-tasks")).toContainText("project policy");
   const mutating: string[] = [];
   page.on("request", request => {
-    if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method()) && request.url().startsWith(product.apiBase)) mutating.push(`${request.method()} ${new URL(request.url()).pathname.replace(/[0-9a-f-]{36}/g, ":id")}`);
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method()) && request.url().startsWith(product.apiBase)) {
+      mutating.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    }
   });
   await page.getByTestId("approve-objective-mission").click();
 
@@ -264,7 +286,7 @@ test("a project's Work independently policy replaces every launch, publication a
     return (await mission(proposal.id)).status;
   }, { timeout: 170_000, intervals: [500] }).toBe("completed");
 
-  expect(mutating.filter(entry => !entry.endsWith("/approve-objective"))).toEqual([]);
+  expect(mutating).toEqual([`POST /api/orchestration/missions/${proposal.id}/approve-objective`]);
   const tasks = await call<Task[]>("GET", "/tasks");
   expect(tasks.map(task => task.column)).toEqual(["done", "done", "done"]);
   expect(readFileSync(join(projects[0]!, "mission-contract.json"), "utf8")).toContain("mission-handoff");

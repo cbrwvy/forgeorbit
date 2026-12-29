@@ -318,6 +318,12 @@ test("managed Claude profiles share one slot even with a larger configured limit
     writeExecutionMeta(db, b.accountId, { providerSharedLimit: 3, concurrencyLimit: 3 });
     expect(profileCapacityAllows(db, b.accountId, 3, occupied).allow).toBe(false);
     expect(profileCapacityAllows(db, a.accountId, 3, occupied).allow).toBe(false);
+    // A recorded lease reads no machine credentials, but still obeys
+    // configured per-account and provider-wide concurrency limits.
+    expect(profileCapacityAllows(db, b.accountId, 3, occupied, "recorded").allow).toBe(true);
+    expect(profileCapacityAllows(db, a.accountId, 1, occupied, "recorded").allow).toBe(false);
+    writeExecutionMeta(db, b.accountId, { providerSharedLimit: 1 });
+    expect(profileCapacityAllows(db, b.accountId, 3, occupied, "recorded").allow).toBe(false);
     occupied.clear();
     expect(profileCapacityAllows(db, b.accountId, 3, occupied).allow).toBe(true);
 

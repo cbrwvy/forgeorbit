@@ -677,6 +677,11 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
   );
   const [serverDiagnostics, setServerDiagnostics] = useState<AccessDiagnostics | null>(null);
   const diagSeqRef = useRef(0);
+  // App reconciles statuses by harness ID. A poll that changes another harness
+  // must not re-submit this draft's preview while the Owner works elsewhere.
+  const diagnosticStatus = agents.find(status => status.harnessId === effectiveAgent);
+  const diagnosticBranch = effectiveIsolation === "worktree" ? wt.branchField.resolved.trim() || null : null;
+  const isPipeline = Boolean(selectedPipeline);
   useEffect(() => {
     const seq = ++diagSeqRef.current;
     if (typeof api.previewLaunchDiagnostics !== "function") {
@@ -689,13 +694,14 @@ export function NewTaskForm({ presentation = "panel", sheetOpen = false, onSheet
       mode: effectiveMode,
       isolation: effectiveIsolation,
       workdir: workdir.trim(),
-      branch: effectiveIsolation === "worktree" ? wt.branchField.resolved.trim() || null : null,
-      isPipeline: Boolean(selectedPipeline),
+      branch: diagnosticBranch,
+      isPipeline,
     }).then(
       (res) => { if (seq === diagSeqRef.current) setServerDiagnostics(res); },
       () => { if (seq === diagSeqRef.current) setServerDiagnostics(null); },
     );
-  }, [accessMode, effectiveAgent, effectiveMode, effectiveIsolation, workdir, wt.branchField.resolved, selectedPipeline, agents]);
+  }, [accessMode, effectiveAgent, effectiveMode, effectiveIsolation, workdir, diagnosticBranch, isPipeline,
+    diagnosticStatus?.kind, diagnosticStatus?.available, diagnosticStatus?.loggedIn]);
   const launchDiagnostics = serverDiagnostics ?? fallbackDiagnostics;
 
   const scheduledInFuture = isTaskScheduledWaiting(availableFromUtc);

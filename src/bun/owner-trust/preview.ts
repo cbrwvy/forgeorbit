@@ -10,6 +10,7 @@ import {
   sha256Hex,
   type OwnerOperation,
 } from "../../shared/owner-trust/protocol.ts";
+import { missionContextForTask } from "./admission.ts";
 
 export interface AuthoritativePreview {
   operation: OwnerOperation;
@@ -85,20 +86,20 @@ export function readAuthoritativeOperation(database: Database, now = Date.now())
       ? one<{ job_title: string }>(database, "SELECT job_title FROM ai_employees WHERE id = ?", [assignment.employee_id])
       : null;
     const reviewer = /review/i.test(employee?.job_title ?? "");
-    const mission = missionForTask(database, task.id);
+    const mission = missionContextForTask(database, task.id, task.workdir);
+    if (!mission.ok) continue;
     const accountId = reservation?.account_id?.trim() || binding?.account_id?.trim() || "unbound";
     const workspace = task.worktree_path?.trim() || task.workdir;
     const role = reviewer ? "reviewer" : "developer";
     const filesystem = reviewer ? "read-only" : "workspace-write";
-    const missionRevision = mission?.plan_digest || "none";
     const raw = {
       schema: "forgeorbit-owner-trust-v1",
       requestId: `review:${task.id}`,
       kind: "single-operation",
       projectPath: task.workdir,
       taskId: task.id,
-      missionId: mission?.id || "none",
-      missionRevision,
+      missionId: mission.id,
+      missionRevision: mission.revision,
       role,
       providerId,
       harnessId: task.agent,
@@ -122,7 +123,7 @@ export function readAuthoritativeOperation(database: Database, now = Date.now())
         providerId,
         accountId,
         modelId: task.model,
-        missionId: mission?.id || "none",
+        missionId: mission.id,
         policyRevision: "none",
       }),
       runId: "none",
@@ -133,9 +134,7 @@ export function readAuthoritativeOperation(database: Database, now = Date.now())
       cancellationAvailable: true,
       externalProcess: false,
       taskStateDigest: sha256Hex(canonicalize({ column: task.column, id: task.id, prompt: task.prompt, workdir: task.workdir })),
-      missionStateDigest: mission
-        ? sha256Hex(canonicalize({ id: mission.id, planDigest: mission.plan_digest }))
-        : sha256Hex("none"),
+      missionStateDigest: mission.digest,
     };
     const parsed = parseOwnerOperation(raw, now);
     if (!parsed.ok) continue;
@@ -145,7 +144,7 @@ export function readAuthoritativeOperation(database: Database, now = Date.now())
       digest: parsed.digest,
       display: {
         taskTitle: task.title,
-        missionTitle: mission?.title || "",
+        missionTitle: mission.title,
         employeeRole: role,
         employeeJobTitle: employee?.job_title || role,
         externalProcessWillStart: false,
@@ -158,18 +157,6 @@ export function readAuthoritativeOperation(database: Database, now = Date.now())
 function one<T>(database: Database, sql: string, params: string[]): T | null {
   try {
     return database.query<T, string[]>(sql).get(...params) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function missionForTask(database: Database, taskId: string): { id: string; title: string; plan_digest: string } | null {
-  try {
-    const rows = database.query<{ id: string; title: string; plan_digest: string; plan_json: string }, []>(
-      `SELECT id, title, plan_digest, plan_json FROM orchestration_missions
-       WHERE status NOT IN ('completed', 'failed', 'cancelled') ORDER BY updated_at DESC LIMIT 8`,
-    ).all();
-    return rows.find((row) => row.plan_json.includes(taskId)) ?? null;
   } catch {
     return null;
   }

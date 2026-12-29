@@ -67,7 +67,7 @@ ForgeOrbit is organized as an operating system for an AI-assisted software compa
 | **Head of PM** | One portfolio-level AI manager for scoped conversation, initiative decomposition, cross-project prioritization, and digest-bound board proposals that require Owner approval. | Experimental |
 | **Multi-agent orchestration** | Per-task git worktrees, resumable harness sessions, live transcripts, follow-ups, background subagents, and cancellation. | Implemented |
 | **Intelligent Kanban** | Backlog/Inbox/Ready/Running/Blocked/Review/Done, five urgency levels, persistent ordering, dependency-aware smart queue, WIP and concurrency gates. | Implemented |
-| **Autonomous development** | Mission scheduling, supervised/autonomous/full-autonomy policies, assigned employees, independent QC, bounded rework, and recovery. | Restricted |
+| **Autonomous development** | Recorded mission scheduling and [supervised objective work](docs/architecture/provider-runtime.md#objective-missions) with assigned employees, scoped policies, independent QC, bounded rework and recovery. Real starts require separate authorization. | Restricted |
 | **Visual Agent Pipelines** | A React Flow editor with typed steps, joins, retries, checkpoints, per-step prompts, and run snapshots. | Implemented |
 | **Execution plans and scheduling** | Project execution plans, dependency stages, UTC task scheduling, recurring tasks with overlap prevention, and execution batches. | Implemented |
 | **Multi-provider integration** | Discovery of locally installed CLIs, account binding, model catalogs, CLI version floors, and provider-specific adapters. | Implemented discovery; Restricted execution |

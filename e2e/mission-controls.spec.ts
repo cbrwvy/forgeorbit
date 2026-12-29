@@ -94,6 +94,10 @@ for (const locale of ["en", "ru"] as const) {
     await openExecutionPlans(page);
     const form = page.getByTestId("autonomy-mission-form");
     const submit = form.getByTestId("autonomy-mission-start");
+    const recorded = locale === "en"
+      ? "Recorded simulation. Live provider launches are unsupported in this mode."
+      : "Воспроизведение записей. Запуск провайдера в этом режиме не поддерживается.";
+    await expect(submit).toHaveAccessibleDescription(recorded);
     const fill = async (title: string, dependency?: string) => {
       await form.getByTestId("autonomy-mission-title").fill(title);
       await form.getByTestId("autonomy-mission-goal").fill("Review the notes");
@@ -131,6 +135,7 @@ for (const locale of ["en", "ru"] as const) {
     await product.restart();
     await gotoApp(page, product.bootBase);
     await openExecutionPlans(page);
+    await expect(page.getByTestId("mission-execution-mode")).toHaveText(recorded);
     await page.getByTestId("tab-queue").click();
     const blocked = page.getByTestId("mission-task-" + task);
     await expect(blocked).toContainText(locale === "en" ? "start a manual review" : "запустите проверку вручную");

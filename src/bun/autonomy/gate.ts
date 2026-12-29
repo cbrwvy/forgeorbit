@@ -105,14 +105,18 @@ export function noteAutonomousReviewFinished(mission: MissionRecord, task: Missi
   const binding = bindingOf(mission);
   if (!binding) return;
   const row = autonomyPolicyStore.reservationByKey(binding.activationId, reviewerLaunchKey(task));
-  if (row?.status === "consumed") releaseAutonomyReservation(row.id);
+  if (row?.status === "consumed" && row.missionId === mission.id && row.taskId === task.taskId) releaseAutonomyReservation(row.id);
 }
 
 export function noteAutonomousLaunchFinished(mission: MissionRecord, task: MissionTaskPlan): void {
   const binding = bindingOf(mission);
   if (!binding) return;
   const row = autonomyPolicyStore.reservationByKey(binding.activationId, developerLaunchKey(task));
-  if (row && (row.status === "reserved" || row.status === "consumed")) releaseAutonomyReservation(row.id);
+  if (!row || row.missionId !== mission.id || row.taskId !== task.taskId) return;
+  // Only an unclaimed start is refundable. A consumed launch keeps its
+  // debit when the worker slot is released, including after a restart.
+  if (row.status === "reserved") cancelAutonomyReservation(row.id);
+  else if (row.status === "consumed") releaseAutonomyReservation(row.id);
 }
 
 export function noteAutonomousLaunchFailed(reservationId: string): void {

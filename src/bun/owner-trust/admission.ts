@@ -2,7 +2,9 @@
  * Live checks that an Owner proof must still pass.
  * The proof does not replace project, policy, account, or sandbox checks.
  */
+import type { Database } from "bun:sqlite";
 import { isBlockedProvider, policyCoversTarget } from "../../shared/autonomy-policy.ts";
+import { computeMissionPlanDigest } from "../../shared/orchestration/plan-digest.ts";
 import type { OwnerOperation } from "../../shared/owner-trust/protocol.ts";
 import { canonicalize, sha256Hex } from "../../shared/owner-trust/protocol.ts";
 import { explainBinding } from "../multiaccount/binding.ts";
@@ -10,7 +12,7 @@ import { checkProjectLaunchAdmission } from "../project-lifecycle.ts";
 import { authorizeAutonomyAction, inspectAutonomyAction, type AuthorizeInput } from "../autonomy/policy-engine.ts";
 import { autonomyPolicyStore } from "../autonomy/policy-store.ts";
 import { db, tasks } from "../db.ts";
-import { missionStore } from "../orchestration/mission-store.ts";
+import { MissionStore, missionStore } from "../orchestration/mission-store.ts";
 import { taskAvailabilityFor } from "../task-availability.ts";
 
 export interface AdmissionFacts {
@@ -18,6 +20,7 @@ export interface AdmissionFacts {
   projectPaused: boolean;
   missionPaused: boolean;
   missionRevision: string | null;
+  missionStale?: boolean;
   taskStateDigest: string | null;
   accountBound: boolean;
   providerBlocked: boolean;
@@ -47,8 +50,89 @@ export function taskBindingDigest(task: { id: string; prompt: string; workdir: s
   return sha256Hex(canonicalize({ column: task.column, id: task.id, prompt: task.prompt, workdir: task.workdir }));
 }
 
-export function missionBindingDigest(mission: { id: string; planDigest: string }): string {
-  return sha256Hex(canonicalize({ id: mission.id, planDigest: mission.planDigest }));
+const staleMission = {
+  ok: false, code: "owner-mission-stale",
+  reason: "The mission revision, task assignment or launch reservation changed. Review the operation again.",
+} as const;
+
+/** A preview can inspect an idle stage. A launch must own its exact operation and slot. */
+export function missionContextForTask(
+  database: Database,
+  taskId: string,
+  projectPath: string,
+  launch?: Pick<OwnerOperation, "attemptId" | "role"> & { runId?: string },
+) {
+  const standalone = { ok: true, id: "none", title: "", revision: "none", digest: sha256Hex("none") } as const;
+  try {
+    // A standalone Settings preview can also be built from a task-only database.
+    if (!launch && !database.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_missions'").get()) {
+      return standalone;
+    }
+    const store = new MissionStore(database);
+    const owner = database.query<{ mission_id: string; operation_id: string | null }, [string]>(
+      "SELECT mission_id, operation_id FROM objective_mission_tasks WHERE task_id = ?",
+    ).get(taskId);
+    const slot = store.getReservation(taskId);
+    const active = slot && !["released", "failed", "cancelled"].includes(slot.status) ? slot : null;
+    if (owner && active && owner.mission_id !== active.missionId) return staleMission;
+    let id = owner?.mission_id ?? active?.missionId;
+    if (!id) {
+      // Older supervised plans have no ownership row between stages. Exact
+      // task membership is authoritative only when there is one such plan.
+      const matches = database.query<{ id: string }, [string]>(
+        `SELECT m.id FROM orchestration_missions m
+         WHERE m.status IN ('authorized', 'running', 'paused') AND EXISTS (
+           SELECT 1 FROM json_each(m.plan_json, '$.tasks') AS stage
+           WHERE json_extract(stage.value, '$.taskId') = ?
+         )`,
+      ).all(taskId);
+      if (matches.length === 0) return standalone;
+      if (matches.length !== 1) return staleMission;
+      id = matches[0]!.id;
+    }
+    const mission = store.getMission(id);
+    if (!mission || Boolean(mission.plan.objective) !== Boolean(owner)) return staleMission;
+    const stages = mission.plan.tasks.filter(stage => stage.taskId === taskId);
+    if (stages.length !== 1 || stages[0]!.projectPath !== projectPath ||
+      !Number.isSafeInteger(mission.revision) || mission.revision < 1 ||
+      computeMissionPlanDigest(mission.plan) !== mission.planDigest) return staleMission;
+    if (launch) {
+      if (mission.status !== "running" || mission.authorization?.digest !== mission.planDigest) return staleMission;
+      if (owner && (!active || owner.operation_id !== launch.attemptId)) return staleMission;
+      if (active) {
+        if (active.projectPath !== projectPath || (active.runId && active.runId !== launch.runId)) return staleMission;
+        if (launch.role === "reviewer") {
+          if (active.status !== "qc_running" || active.qcReviewId !== launch.attemptId) return staleMission;
+        } else if (active.status !== "starting" && !(active.status === "running" && launch.runId)) return staleMission;
+      }
+    }
+    // The protocol uses the plan digest as missionRevision. Bind the numeric
+    // revision too, even when a re-approved plan has identical content. The
+    // same reservation advances from starting to running in the run transaction.
+    const digest = sha256Hex(canonicalize({
+      id, planDigest: mission.planDigest, revision: mission.revision, operationId: owner?.operation_id ?? null,
+      reservation: active ? {
+        id: active.id, employeeId: active.employeeId, accountId: active.accountId ?? null,
+        harnessId: active.harnessId, modelId: active.modelId, reviewId: active.qcReviewId ?? null,
+      } : null,
+    }));
+    return { ok: true, id, title: mission.title, revision: mission.planDigest, digest } as const;
+  } catch {
+    // A missing or unreadable ownership record cannot turn a mission into an independent launch.
+    return staleMission;
+  }
+}
+
+export type LaunchMission = Pick<OwnerOperation,
+  "taskId" | "projectPath" | "attemptId" | "role" | "missionId" | "missionRevision" | "missionStateDigest">;
+
+export function verifyLaunchMission(database: Database, operation: LaunchMission, runId?: string) {
+  if (operation.role === "head-of-pm") return null;
+  const current = missionContextForTask(database, operation.taskId, operation.projectPath, {
+    role: operation.role, attemptId: operation.attemptId, runId,
+  });
+  return current.ok && current.id === operation.missionId && current.revision === operation.missionRevision &&
+    current.digest === operation.missionStateDigest ? null : staleMission;
 }
 
 export function loadAdmissionFacts(operation: OwnerOperation, reserveLaunch = true): AdmissionFacts {
@@ -99,6 +183,7 @@ export function loadAdmissionFacts(operation: OwnerOperation, reserveLaunch = tr
       });
   const open = covering.find((row) => row.activation.status === "active") ?? covering[0] ?? null;
   let envelopeAllows = operation.kind !== "bounded-mission";
+  let reservation: AuthorizeInput | undefined;
   let concurrencyAllowed = true;
   let budgetAllowed = true;
   let policyStatus: AdmissionFacts["policyStatus"] = "none";
@@ -123,8 +208,8 @@ export function loadAdmissionFacts(operation: OwnerOperation, reserveLaunch = tr
         missionId: operation.missionId,
         targetKey: `owner-trust:${operation.requestId}`,
       };
-      const decision = reserveLaunch && binding.ok && sandboxAllows
-        ? authorizeAutonomyAction(input).decision : inspectAutonomyAction(input);
+      const decision = inspectAutonomyAction(input);
+      if (reserveLaunch && decision.allow) reservation = input;
       envelopeAllows = decision.allow;
       concurrencyAllowed = decision.allow || !/concurrency/i.test(decision.reason);
       budgetAllowed = decision.allow || !/budget|spending|cap/i.test(decision.reason);
@@ -141,11 +226,12 @@ export function loadAdmissionFacts(operation: OwnerOperation, reserveLaunch = tr
     ? db.query<{ status: string }, [string]>("SELECT status FROM runs WHERE id = ?").get(operation.runId)
     : null;
   const availability = task && operation.role === "developer" ? taskAvailabilityFor(task) : null;
-  return {
+  const facts: AdmissionFacts = {
     emergencyStopped: emergency,
     projectPaused: !project.allowed,
     missionPaused: mission?.status === "paused" || mission?.status === "cancelled",
     missionRevision: mission ? mission.planDigest : null,
+    missionStale: operation.kind === "single-operation" && operation.externalProcess && Boolean(verifyLaunchMission(db, operation)),
     taskStateDigest: task ? taskBindingDigest({ id: task.id, prompt: task.prompt, workdir: task.workdir, column: task.column }) : null,
     accountBound: binding.ok,
     providerBlocked: Boolean(blocked),
@@ -162,6 +248,22 @@ export function loadAdmissionFacts(operation: OwnerOperation, reserveLaunch = tr
     scheduledAvailableFromUtc: availability?.availableFromUtc ?? null,
     reason,
   };
+  // A stale or otherwise refused operation must not use a launch or hold
+  // a worker. Re-evaluate policy at reservation in case capacity changed.
+  if (reservation && !admissionCode(operation, facts)) {
+    const result = authorizeAutonomyAction(reservation);
+    if (!result.decision.allow || !result.launch) {
+      const reason = result.decision.allow
+        ? "This policy reservation has already been used."
+        : result.decision.reason;
+      return {
+        ...facts, reason, envelopeAllows: false,
+        concurrencyAllowed: !/concurrency/i.test(reason),
+        budgetAllowed: !/budget|spending|cap/i.test(reason),
+      };
+    }
+  }
+  return facts;
 }
 
 export function admissionCode(operation: OwnerOperation, facts: AdmissionFacts): { code: string; reason: string } | null {
@@ -176,7 +278,7 @@ export function admissionCode(operation: OwnerOperation, facts: AdmissionFacts):
   if (!facts.routerEligible) return { code: "owner-router-ineligible", reason: facts.reason || "The router did not select this account and model." };
   if (!facts.sandboxAllows) return { code: "owner-sandbox", reason: "The operation asks for filesystem or process permissions outside the sandbox." };
   if (facts.completedRun) return { code: "owner-run-completed", reason: "That run id already finished. It is not launched again." };
-  if (facts.missionRevision && operation.missionRevision !== facts.missionRevision) {
+  if (facts.missionStale || (facts.missionRevision && operation.missionRevision !== facts.missionRevision)) {
     return { code: "owner-mission-stale", reason: "The mission revision changed after this approval was signed." };
   }
   if (facts.taskStateDigest && operation.taskStateDigest !== facts.taskStateDigest) {

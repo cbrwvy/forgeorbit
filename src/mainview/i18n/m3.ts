@@ -1,6 +1,12 @@
 // FO-UX-SIMPLIFY02-M3 display copy: the seven global destinations, their in-page tabs,
 // Home, the Projects directory and the Settings bridge to Browser / Native Computer.
 export const m3En = {
+  "missions.recordedMode": "Recorded simulation. Live provider launches are unsupported in this mode.",
+  "objective.planMode": "Planning may incur provider charges if the Head of PM uses a paid service. Requesting a plan does not start project tasks.",
+  "objective.executionMode": "Provider operations. Each live launch requires separate Owner approval on this Mac. Isolated tests use a synthetic driver.",
+  "objective.developerScope": "The Developer can edit this task’s working copy.",
+  "objective.reviewerScope": "The independent Reviewer has read-only access.",
+  "objective.confirmationRejected": "Confirmation request rejected. Check the current plan and operation.",
   "objective.selectMission": "Select a mission",
   "objective.awaitingPlanApproval": "Waiting for your approval",
   "objective.reviewPlan": "Review the proposed plan",
@@ -12,7 +18,7 @@ export const m3En = {
   "objective.waiting.quota": "Waiting for a provider limit",
   "objective.setupNeeded": "Complete the setup listed under the affected tasks before approving this plan.",
   "objective.autonomous": "This plan can use an active automation policy. Any required launch confirmations still apply.",
-  "objective.supervised": "Confirm each prepared launch when it comes up.",
+  "objective.supervised": "Review each confirmation request. A project policy can automate only the steps it covers.",
   "objective.new": "New cross-project mission",
   "objective.goal": "Objective",
   "objective.projectA": "First project",
@@ -176,6 +182,12 @@ export const m3En = {
 } as const;
 
 export const m3Ru: Record<keyof typeof m3En, string> = {
+  "missions.recordedMode": "Воспроизведение записей. Запуск провайдера в этом режиме не поддерживается.",
+  "objective.planMode": "Если руководитель проектов использует платный сервис, провайдер может взять плату за подготовку плана. Запрос плана не запускает задачи проектов.",
+  "objective.executionMode": "Операции с провайдером. Для каждого реального запуска нужно отдельное подтверждение владельца на этом Mac. В изолированных тестах используется имитатор.",
+  "objective.developerScope": "Разработчик может изменять файлы в рабочей копии задачи.",
+  "objective.reviewerScope": "У независимого ревьюера есть доступ только для чтения.",
+  "objective.confirmationRejected": "Запрос на подтверждение отклонён. Проверьте текущий план и операцию.",
   "objective.selectMission": "Выбрать миссию",
   "objective.awaitingPlanApproval": "Ждёт вашего подтверждения",
   "objective.reviewPlan": "Проверьте предложенный план",
@@ -187,7 +199,7 @@ export const m3Ru: Record<keyof typeof m3En, string> = {
   "objective.waiting.quota": "Ждёт сброса лимита провайдера",
   "objective.setupNeeded": "Перед утверждением выполните настройку, указанную у соответствующих задач.",
   "objective.autonomous": "План может использовать активную политику автоматизации. Обязательные подтверждения запуска сохраняются.",
-  "objective.supervised": "Подтверждайте запуск каждой операции по мере её готовности.",
+  "objective.supervised": "Проверяйте запросы на подтверждение. Автоматически выполняются только те шаги, которые разрешают правила проекта.",
   "objective.new": "Новая межпроектная миссия",
   "objective.goal": "Цель",
   "objective.projectA": "Первый проект",

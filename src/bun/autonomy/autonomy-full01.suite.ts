@@ -354,6 +354,26 @@ test("full autonomy plans, reviews, reworks, and completes only inside the Owner
   const afterRestart = finished.plan.tasks.map((task) => store.runs.listForTask(task.taskId).map((run) => run.id).join(","));
   expect(afterRestart).toEqual(beforeRestart);
 
+  // The scheduler repeats capacity checks for clustered work and reviewers.
+  // A recorded worker must still allow the second recorded slot there.
+  const { missionStore } = await import("../orchestration/mission-store.ts");
+  const alphaTask = byTitle.get("Alpha defect")!;
+  const betaTask = byTitle.get("Beta defect")!;
+  missionStore.createReservation({
+    missionId: mission.id, taskId: alphaTask.taskId, projectPath: alphaTask.projectPath,
+    harnessId: syntheticClaude.harnessId, accountId: syntheticClaude.accountId,
+    employeeId: alphaTask.assignedEmployeeId ?? "default-worker", modelId: alphaTask.modelId, status: "running",
+  });
+  try {
+    const clustered = { ...mission, concurrencyLimits: { ...mission.concurrencyLimits, perClusterMax: 2 } };
+    const capacity = scheduler.missionScheduler["capacityFor"](clustered, betaTask, syntheticClaude.accountId);
+    expect(capacity).toBeNull();
+    const oneSlot = { ...clustered, concurrencyLimits: { ...clustered.concurrencyLimits, perAccountMax: 1 } };
+    expect(scheduler.missionScheduler["capacityFor"](oneSlot, betaTask, syntheticClaude.accountId)?.wait).toBe("account-capacity");
+  } finally {
+    missionStore.releaseTaskReservation(alphaTask.taskId);
+  }
+
   const summary = (await import("./policy-store.ts")).autonomyPolicyStore.getBinding(mission.id)?.summary ?? "";
   expect(summary).toContain(policy.id);
   expect(summary).toContain("5 of 5 tasks are Done with QC PASS");

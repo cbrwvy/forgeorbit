@@ -183,6 +183,35 @@ function awaitingManualReview(task: MissionTaskPlan): boolean {
     && task.reviewerRecovery === "manual-review" && !!task.runId;
 }
 
+function ownsUnstartedObjectiveReview(task: MissionTaskPlan, reviewId: string): boolean {
+  const review = taskQualityReviews.getActive(task.taskId);
+  return review?.id === reviewId && review.status === "pending" && !review.reviewRunId && review.startedAt == null
+    && tasks.get(task.taskId)?.qcState?.activeReviewId === reviewId && review.projectPath === task.projectPath
+    && !!task.runId && review.implementationRunId === task.runId
+    && review.reviewerEmployeeId === task.objectiveTask?.reviewerId
+    && review.reviewerHarness === task.reviewerBinding?.harnessId && review.reviewerModel === task.reviewerBinding?.modelId
+    && !runs.listForTask(task.taskId).some(run => run.qcReviewId === reviewId);
+}
+
+function objectiveOperationActive(missionId: string, taskId: string): boolean {
+  return !!db.query(
+    "SELECT 1 FROM objective_mission_tasks WHERE mission_id = ? AND task_id = ? AND operation_id IS NOT NULL",
+  ).get(missionId, taskId);
+}
+
+// The run and this link commit together before spawn. Throwing here rolls back a stale start.
+function recordObjectiveRun(missionId: string, taskId: string, reservationId: string, operationId: string | undefined,
+  role: "developer" | "reviewer", runId: string) {
+  const review = role === "reviewer";
+  if (!operationId || !db.run(
+    `UPDATE orchestration_reservations SET status = ?, run_id = ?, updated_at = ?
+       WHERE id = ? AND mission_id = ? AND task_id = ? AND status = ? AND run_id IS NULL AND qc_review_id IS ?
+         AND EXISTS (SELECT 1 FROM objective_mission_tasks WHERE mission_id = ? AND task_id = ? AND operation_id = ?)`,
+    [review ? "qc_running" : "running", runId, Date.now(), reservationId, missionId, taskId,
+      review ? "qc_running" : "starting", review ? operationId : null, missionId, taskId, operationId],
+  ).changes) throw new OrchestrationError("The mission launch reservation changed before the run was recorded.", 409);
+}
+
 export class OrchestrationError extends Error {
   readonly status: number;
   constructor(message: string, status = 400) {
@@ -336,21 +365,55 @@ export class MissionScheduler {
   private dispatchObjective(
     mission: MissionRecord,
     task: MissionTaskPlan,
+    reservationId: string,
     operationId: string,
     start: () => Promise<string | undefined>,
     settle: (task: MissionTaskPlan, error: string | undefined) => void,
   ) {
-    db.run("UPDATE objective_mission_tasks SET operation_id = ? WHERE task_id = ?", [operationId, task.taskId]);
-    this.store.saveMissionPlanState(mission.id, mission.plan, mission.state);
+    const claimed = db.transaction(() => {
+      const slot = this.store.getReservation(task.taskId);
+      const current = this.store.getMission(mission.id);
+      if (slot?.id !== reservationId || slot.missionId !== mission.id || slot.runId ||
+        (task.phase === "qc_running" ? slot.status !== "qc_running" || slot.qcReviewId !== operationId : slot.status !== "starting") ||
+        current?.status !== "running" || current.revision !== mission.revision ||
+        current.authorization?.digest !== mission.planDigest || computeMissionPlanDigest(current.plan) !== mission.planDigest) return false;
+      if (!db.run(
+        "UPDATE objective_mission_tasks SET operation_id = ? WHERE mission_id = ? AND task_id = ? AND operation_id IS NULL",
+        [operationId, mission.id, task.taskId],
+      ).changes) return false;
+      this.store.saveMissionPlanState(mission.id, mission.plan, mission.state);
+      return true;
+    }).immediate();
+    if (!claimed) {
+      db.run("DELETE FROM orchestration_reservations WHERE id = ? AND mission_id = ? AND task_id = ? AND run_id IS NULL",
+        [reservationId, mission.id, task.taskId]);
+      task.blockedStage = task.phase === "qc_running" ? "reviewer" : "developer";
+      task.phase = "awaiting_owner";
+      task.recovery = "interrupted-launch";
+      task.phaseReason = "Mission launch ownership changed. Owner review is required.";
+      return false;
+    }
     this.objectiveStarts.add(task.taskId);
     void start().catch(error => error instanceof Error ? error.message : String(error)).then(error => {
-      db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE task_id = ? AND operation_id = ?", [task.taskId, operationId]);
       this.objectiveStarts.delete(task.taskId);
-      const current = this.store.getMission(mission.id);
-      if (current?.status !== "running" && !this.store.getReservation(task.taskId)) return;
-      this.objectiveSettlements.set(task.taskId, current => settle(current, error));
+      const cleared = db.transaction(() => {
+        const slot = this.store.getReservation(task.taskId);
+        if (slot && (slot.id !== reservationId || slot.missionId !== mission.id)) return false;
+        const result = db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE mission_id = ? AND task_id = ? AND operation_id = ?",
+          [mission.id, task.taskId, operationId]);
+        return result.changes === 1 && (!!slot || this.store.getMission(mission.id)?.status === "running");
+      }).immediate();
+      if (!cleared) return;
+      this.objectiveSettlements.set(task.taskId, current => {
+        // A failed start may still need to close its grant after its slot disappeared.
+        // A newer operation or replacement slot owns its own settlement.
+        const active = this.store.getReservation(current.taskId);
+        if ((active && (active.id !== reservationId || active.missionId !== mission.id)) || objectiveOperationActive(mission.id, current.taskId)) return;
+        settle(current, error);
+      });
       void this.tickMission(mission.id).catch(problem => console.warn("[missions] Launch settlement failed:", problem));
     });
+    return true;
   }
 
   constructor(
@@ -780,12 +843,13 @@ export class MissionScheduler {
     }
     const counts = new Map<string, number>();
     for (const row of active) if (row.accountId) counts.set(row.accountId, (counts.get(row.accountId) ?? 0) + 1);
-    const result = profileCapacityAllows(db, accountId, perAccountMax, counts);
+    const result = profileCapacityAllows(db, accountId, perAccountMax, counts, mission.plan.objective ? "provider" : "recorded");
     return result.allow ? null : { wait: "account-capacity" as const, reason: result.reason };
   }
 
-  private async prepareObjectiveDeveloper(mission: MissionRecord, task: MissionTaskPlan, resource: MissionStageResource) {
+  private async prepareObjectiveDeveloper(mission: MissionRecord, task: MissionTaskPlan, resource: MissionStageResource, reservationId: string) {
     let grant: string | undefined;
+    let operationId: string | undefined;
     const retry = this.quotaRetry(mission, task, "developer");
     const verify = () => {
       if (!this.stageOpen(mission, task) || (grant && !stageReservationValid(mission, task, "developer", grant))) {
@@ -803,7 +867,7 @@ export class MissionScheduler {
         mode: resource.mode,
         verify: () => verify(),
         onRunRecorded: runId => {
-          this.store.updateReservationStatus(task.taskId, "running", { runId });
+          recordObjectiveRun(mission.id, task.taskId, reservationId, operationId, "developer", runId);
           if (grant) noteAutonomousLaunchStarted(grant);
         },
       },
@@ -854,7 +918,8 @@ export class MissionScheduler {
       this.quotaRetries.delete(task.taskId);
       task.pendingLaunch = undefined;
       const { id, revision } = attempt;
-      this.dispatchObjective(mission, task, id, async () => {
+      operationId = id;
+      const claimed = this.dispatchObjective(mission, task, reservationId, id, async () => {
         const outcome = await startEmployeeExecution(id, { revision, confirm: true, acknowledgeUsage: Boolean(locale) || covered }, {
           ...runDeps, ownerLocale: locale,
         });
@@ -877,9 +942,21 @@ export class MissionScheduler {
           }
         }
       });
+      if (!claimed && grant) noteAutonomousLaunchFailed(grant);
     } catch (error) {
+      if (grant) noteAutonomousLaunchFailed(grant);
       block(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  private holdInterruptedReview(task: MissionTaskPlan) {
+    if (task.pendingLaunch) this.objectiveConfirmations.delete(task.pendingLaunch.operationId);
+    task.pendingLaunch = undefined;
+    task.objectiveBlockers = [];
+    task.phase = "awaiting_owner";
+    task.blockedStage = "reviewer";
+    task.recovery = "interrupted-launch";
+    task.phaseReason = "Reviewer preparation was interrupted. Owner review is required before another launch.";
   }
 
   private async prepareObjectiveReview(mission: MissionRecord, task: MissionTaskPlan, resource: MissionStageResource) {
@@ -896,7 +973,13 @@ export class MissionScheduler {
     }
     const pending = task.pendingLaunch;
     const locale = pending && this.objectiveConfirmations.get(pending.operationId);
-    if (requiresConfirmation && !locale) {
+    // A recovered preview is its own operation. Recheck it after authentication and evidence collection.
+    if (task.qcReviewId && (pending?.role !== "reviewer" || pending.operationId !== task.qcReviewId ||
+      !ownsUnstartedObjectiveReview(task, task.qcReviewId))) {
+      this.holdInterruptedReview(task);
+      return;
+    }
+    if ((requiresConfirmation || task.qcReviewId) && !locale) {
       task.phase = "awaiting_owner";
       task.objectiveBlockers = [];
       task.phaseReason = undefined;
@@ -943,7 +1026,7 @@ export class MissionScheduler {
     this.quotaRetries.delete(task.taskId);
     let reviewId = task.qcReviewId;
     try {
-      if (!reviewId || taskQualityReviews.get(reviewId)?.status !== "pending") {
+      if (!reviewId) {
         const prepared = prepareQcReview({
           taskId: task.taskId, reviewerHarness: resource.harnessId, reviewerModel: resource.modelId,
           reviewerEmployeeId: task.objectiveTask?.reviewerId,
@@ -957,14 +1040,14 @@ export class MissionScheduler {
       task.phaseReason = undefined;
       task.qcReviewId = reviewId;
       const reservedReviewId = reviewId;
-      this.dispatchObjective(mission, task, reservedReviewId, async () => {
+      const claimed = this.dispatchObjective(mission, task, reserved.reservation.id, reservedReviewId, async () => {
         const started = await startQcReview(reservedReviewId, undefined, {
           mode: resource.mode,
           effort: defaultEffortFor(harnesses.get(resource.harnessId)!.kind, resource.modelId, resource.harnessId),
           allowColumns: ["review", "blocked"],
           evidenceNote: "Review with read-only tools. Do not publish or run a shell.",
           verify,
-          onRunRecorded: runId => this.store.updateReservationStatus(task.taskId, "qc_running", { runId }),
+          onRunRecorded: runId => recordObjectiveRun(mission.id, task.taskId, reserved.reservation.id, reservedReviewId, "reviewer", runId),
           requireOrdinaryEvidence: evidenceRequired,
           objectiveMission: true,
         }, { locale });
@@ -981,6 +1064,12 @@ export class MissionScheduler {
           }
         }
       });
+      if (!claimed) {
+        noteAutonomousReviewFinished(mission, task);
+        if (!objectiveOperationActive(mission.id, task.taskId) && ownsUnstartedObjectiveReview(task, reservedReviewId)) {
+          cancelPendingQcReview(reservedReviewId);
+        }
+      }
     } catch (error) {
       task.phase = "awaiting_owner";
       task.phaseReason = error instanceof Error ? error.message : String(error);
@@ -1042,6 +1131,7 @@ export class MissionScheduler {
     const missionReservations = allActiveReservations.filter((r) => r.missionId === missionId);
     for (const reservation of missionReservations) {
       if (reservation.status !== "starting" || isTaskRunLive(reservation.taskId) || this.objectiveStarts.has(reservation.taskId)) continue;
+      if (objective && objectiveOperationActive(missionId, reservation.taskId)) continue;
       const taskPlan = mission.plan.tasks.find(item => item.taskId === reservation.taskId);
       recordPreparation({
         missionId, taskId: reservation.taskId, revision: mission.revision, role: "developer", status: "interrupted",
@@ -1157,7 +1247,14 @@ export class MissionScheduler {
         continue;
       }
 
-      if (taskPlan.phase === "running" || taskPlan.phase === "awaiting_qc" && !taskPlan.qcReviewId && (taskPlan.reviewerBinding || taskPlan.blockedStage === "reviewer") || reservation?.status === "running") {
+      const confirmedPreview = objective && !mission.plan.objective?.activationId && taskPlan.qcReviewId
+        && taskPlan.pendingLaunch?.role === "reviewer" && taskPlan.pendingLaunch.operationId === taskPlan.qcReviewId
+        && this.objectiveConfirmations.has(taskPlan.qcReviewId);
+      // The Reviewer slot can be durable while the plan still shows its Developer running.
+      const reviewSlot = objective && reservation?.status === "qc_running" && reservation.qcReviewId;
+      const awaitingReviewer = taskPlan.phase === "awaiting_qc" && (!taskPlan.qcReviewId || confirmedPreview)
+        && (taskPlan.reviewerBinding || taskPlan.blockedStage === "reviewer");
+      if (!reviewSlot && (taskPlan.phase === "running" || awaitingReviewer || reservation?.status === "running")) {
         // Check if employee run completed
         const isLive = isTaskRunLive(taskPlan.taskId);
         const column = taskRecord?.column;
@@ -1428,17 +1525,32 @@ export class MissionScheduler {
           }
         }
       } else if (taskPlan.phase === "qc_running" || reservation?.status === "qc_running" ||
-        taskPlan.phase === "awaiting_qc" && taskPlan.qcReviewId) {
+        taskPlan.phase === "awaiting_qc" && taskPlan.qcReviewId ||
+        objective && taskPlan.phase === "awaiting_owner" && taskPlan.qcReviewId && taskPlan.pendingLaunch?.role === "reviewer") {
         // Inspect QC review result
         const reviewId = taskPlan.qcReviewId || reservation?.qcReviewId;
         if (reviewId) {
+          if (reviewSlot && reviewSlot !== reviewId) continue;
           if (objective && !isTaskRunLive(taskPlan.taskId)) reconcileInterruptedObjectiveReview(reviewId);
           const review = taskQualityReviews.get(reviewId);
           if (objective && review?.status === "pending") {
-            // A recorded QC operation with no launch after restart requires a fresh confirmation.
-            taskPlan.phase = "awaiting_owner";
-            taskPlan.pendingLaunch = { role: "reviewer", operationId: review.id };
+            // Startup recovery clears the operation marker. A competing tick must leave an active confirmation alone.
+            if (isTaskRunLive(taskPlan.taskId) || objectiveOperationActive(missionId, taskPlan.taskId)) continue;
+            const owned = ownsUnstartedObjectiveReview(taskPlan, reviewId);
+            if (owned) taskPlan.qcReviewId = reviewId;
+            if (mission.plan.objective?.activationId || !owned) {
+              // A policy claim was already consumed before preparation. Close it without replaying the claim.
+              if (owned) cancelPendingQcReview(reviewId);
+              noteAutonomousReviewFinished(mission, taskPlan);
+              this.holdInterruptedReview(taskPlan);
+            } else {
+              if (taskPlan.pendingLaunch) this.objectiveConfirmations.delete(taskPlan.pendingLaunch.operationId);
+              taskPlan.phase = "awaiting_owner";
+              taskPlan.recovery = undefined;
+              taskPlan.pendingLaunch = { role: "reviewer", operationId: reviewId };
+            }
             this.store.releaseTaskReservation(taskPlan.taskId);
+            continue;
           }
           if (taskPlan.reviewerBinding && review?.status === "cancelled" && !isTaskRunLive(taskPlan.taskId)) {
             noteAutonomousReviewFinished(mission, taskPlan);
@@ -1754,7 +1866,10 @@ export class MissionScheduler {
       }
 
       // Check per-account and shared provider limits. Do not move the task to another account.
-      const capacity = profileCapacityAllows(db, taskPlan.accountId, limits.perAccountMax, occupiedByAccount);
+      // Ordinary missions below open only recorded leases. Objective work
+      // uses the supervised start path and must reserve actual provider capacity.
+      const capacity = profileCapacityAllows(db, taskPlan.accountId, limits.perAccountMax, occupiedByAccount,
+        objective ? "provider" : "recorded");
       if (!capacity.allow) {
         if (objective) taskPlan.objectiveBlockers = ["account-slot"];
         taskPlan.phaseReason = capacity.reason;
@@ -1953,7 +2068,7 @@ export class MissionScheduler {
         continue;
       }
       if (objective && exact) {
-        await this.prepareObjectiveDeveloper(mission, taskPlan, exact);
+        await this.prepareObjectiveDeveloper(mission, taskPlan, exact, res.id);
         const counts = this.store.listActiveReservations();
         occupiedGlobal = counts.length;
         occupiedByProject.set(taskPlan.projectPath, counts.filter(item => item.projectPath === taskPlan.projectPath).length);
@@ -2179,18 +2294,24 @@ export class MissionScheduler {
     const runningMissions = this.store.listMissions({ status: "running" });
 
     if (runningMissions.some(mission => mission.plan.objective)) this.wakeObjectiveMissions();
-    const interrupted = db.query<{ taskId: string; runId: string | null }, []>(
-      `SELECT t.task_id AS taskId, e.run_id AS runId
-         FROM objective_mission_tasks t LEFT JOIN employee_executions e ON e.id = t.operation_id
-        WHERE t.operation_id IS NOT NULL`,
-    ).all();
-    for (const { taskId, runId } of interrupted) {
-      if (this.objectiveStarts.has(taskId)) continue;
-      if (runId && this.store.getReservation(taskId)?.status === "starting") {
-        this.store.updateReservationStatus(taskId, "running", { runId });
+    db.transaction(() => {
+      const interrupted = db.query<{ missionId: string; taskId: string; operationId: string; runId: string | null }, []>(
+        `SELECT t.mission_id AS missionId, t.task_id AS taskId, t.operation_id AS operationId, r.id AS runId
+           FROM objective_mission_tasks t
+           LEFT JOIN employee_executions e ON e.id = t.operation_id AND e.task_id = t.task_id
+           LEFT JOIN runs r ON r.id = e.run_id AND r.task_id = t.task_id AND r.qc_review_id IS NULL
+          WHERE t.operation_id IS NOT NULL`,
+      ).all();
+      for (const { missionId, taskId, operationId, runId } of interrupted) {
+        if (this.objectiveStarts.has(taskId)) continue;
+        const slot = this.store.getReservation(taskId);
+        if (runId && slot?.missionId === missionId && slot.status === "starting" && !slot.runId) {
+          this.store.updateReservationStatus(taskId, "running", { runId });
+        }
+        db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE mission_id = ? AND task_id = ? AND operation_id = ?",
+          [missionId, taskId, operationId]);
       }
-      db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE task_id = ?", [taskId]);
-    }
+    }).immediate();
 
     for (const m of runningMissions) {
       const reservations = this.store.listActiveReservations(m.id);

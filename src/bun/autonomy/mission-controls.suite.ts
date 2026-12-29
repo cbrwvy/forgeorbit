@@ -260,7 +260,7 @@ for (const role of ["developer", "reviewer"] as const) {
   }, 30000);
 }
 
-async function objective() {
+async function objective(deferred?: "supervised" | "policy") {
   const { EmployeeCore } = await import("../employee-core.ts");
   const { AccountCore } = await import("../account-core.ts");
   const { CodexProfiles } = await import("../codex-profiles.ts");
@@ -296,21 +296,216 @@ async function objective() {
     maxConcurrentWorkers: 1, maxLaunches: 8, maxDurationMs: 300000, expiresAt: Date.now() + 300000,
     permittedActions: ["launch_task", "run_qc"], qc: { required: true }, completion: { autoComplete: false },
   });
-  const grant = engine.activateAutonomyPolicy(policy.id);
+  const grant = deferred === "supervised" ? undefined : engine.activateAutonomyPolicy(policy.id);
   const draft = saveObjectiveDraft(parseObjectiveRequest("Fixture", dirs), "<mission_plan>" + JSON.stringify({
     title: "Test", tasks: dirs.map((_, index) => ({ title: "Task " + index, project: "P" + (index + 1),
       ref: "T" + (index + 1), description: "Write note", deliverable: "Note", artifactPath: "note.md", dependsOn: index ? ["T1"] : [] })),
   }) + "</mission_plan>");
   const { mission } = await approveObjectiveMission(draft.id, draft.planDigest);
-  await scheduler.tickMission(mission.id);
+  if (!deferred) await scheduler.tickMission(mission.id);
   return { grant, mission, dirs };
 }
+
+test("objective Developer launch keeps its starting slot on competing ticks until restart", async () => {
+  const { autonomyLaunchDecision } = await import("./gate.ts");
+  const { mission, grant } = await objective("policy");
+  const task = mission.plan.tasks[0]!;
+  const { id } = mission;
+  const { taskId } = task;
+  const slot = missionStore.createReservation({
+    missionId: id, taskId, projectPath: task.projectPath, employeeId: task.assignedEmployeeId!,
+    harnessId: task.harnessId, accountId: task.accountId, modelId: task.modelId, status: "starting",
+  });
+  expect(autonomyLaunchDecision(mission, task).kind).toBe("allow");
+  task.phase = "starting";
+  missionStore.saveMissionPlanState(id, mission.plan, mission.state);
+  db.run("UPDATE objective_mission_tasks SET operation_id = ? WHERE task_id = ?", [crypto.randomUUID(), taskId]);
+  await scheduler.tickMission(id);
+  expect(missionStore.getReservation(taskId)?.id).toBe(slot.id);
+  expect(plan(id).phase).toBe("starting");
+  expect(store.countLaunches(grant!.id).inFlight).toBe(1);
+  await scheduler.recoverOrchestrationMissions();
+  expect(plan(id)).toMatchObject({ phase: "awaiting_owner", recovery: "interrupted-launch" });
+  expect(missionStore.getReservation(taskId)).toBeNull();
+  expect(store.countLaunches(grant!.id)).toEqual({ used: 0, inFlight: 0 });
+  expect(runs.listForTask(taskId)).toEqual([]);
+}, 30000);
+
+for (const conflict of ["an active operation", "a different mission"] as const) {
+  test(`objective Developer launch cannot overwrite a claim belonging to ${conflict}`, async () => {
+    const { mission: other } = await objective("supervised");
+    await scheduler.pauseMission(other.id);
+    const { mission } = await objective("supervised");
+    const { id } = mission;
+    await scheduler.tickMission(id);
+    const { taskId, pendingLaunch } = plan(id);
+    expect(pendingLaunch?.role).toBe("developer");
+    const owner = conflict === "a different mission" ? other.id : id;
+    const operation = conflict === "an active operation" ? crypto.randomUUID() : null;
+    db.run("UPDATE objective_mission_tasks SET mission_id = ?, operation_id = ? WHERE task_id = ?", [owner, operation, taskId]);
+    scheduler.confirmObjectiveLaunch(id, taskId, pendingLaunch!.operationId, "en");
+    await scheduler.tickMission(id);
+    expect(db.query("SELECT mission_id, operation_id FROM objective_mission_tasks WHERE task_id = ?").get(taskId))
+      .toEqual({ mission_id: owner, operation_id: operation });
+    expect(missionStore.getReservation(taskId)).toBeNull();
+    expect(runs.listForTask(taskId)).toEqual([]);
+  }, 30000);
+}
+
+test("objective Developer launch recovery never adopts another task's employee run", async () => {
+  const { mission: draft } = await objective("supervised");
+  await scheduler.tickMission(draft.id);
+  const mission = missionStore.getMission(draft.id)!;
+  const source = mission.plan.tasks[0]!;
+  const target = mission.plan.tasks[1]!;
+  const attempt = source.pendingLaunch!.operationId;
+  const run = runs.insert({
+    id: crypto.randomUUID(), taskId: source.taskId, agent: source.harnessId, status: "succeeded",
+    startedAt: Date.now() - 1, endedAt: Date.now(), exitCode: 0, tmuxSession: null,
+    claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+  });
+  db.run("UPDATE employee_executions SET run_id = ? WHERE id = ?", [run.id, attempt]);
+  missionStore.createReservation({
+    missionId: mission.id, taskId: target.taskId, projectPath: target.projectPath, employeeId: target.assignedEmployeeId!,
+    harnessId: target.harnessId, accountId: target.accountId, modelId: target.modelId, status: "starting",
+  });
+  target.phase = "starting";
+  missionStore.saveMissionPlanState(mission.id, mission.plan, mission.state);
+  db.run("UPDATE objective_mission_tasks SET operation_id = ? WHERE task_id = ?", [attempt, target.taskId]);
+  await scheduler.recoverOrchestrationMissions();
+  const recovered = missionStore.getMission(mission.id)!.plan.tasks[1]!;
+  expect(recovered.runId).toBeUndefined();
+  expect(recovered).toMatchObject({ phase: "awaiting_owner", recovery: "interrupted-launch" });
+  expect(missionStore.getReservation(target.taskId)).toBeNull();
+  expect(runs.listForTask(target.taskId)).toEqual([]);
+}, 30000);
+
+async function interruptedObjectiveReview(mode: "supervised" | "policy") {
+  const { prepareQcReview } = await import("../task-quality-control.ts");
+  const { autonomyReviewDecision } = await import("./gate.ts");
+  const { mission, grant } = await objective(mode);
+  const task = mission.plan.tasks[0]!;
+  const { taskId, projectPath } = task;
+  const resource = task.reviewerBinding!;
+  const run = runs.insert({
+    id: crypto.randomUUID(), taskId, agent: task.harnessId, status: "succeeded",
+    startedAt: Date.now() - 1, endedAt: Date.now(), exitCode: 0, tmuxSession: null,
+    claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+  });
+  task.runId = run.id;
+  tasks.update(taskId, { column: "review", runId: run.id });
+  missionStore.createReservation({
+    missionId: mission.id, taskId, projectPath, employeeId: task.objectiveTask!.reviewerId!,
+    harnessId: resource.harnessId, accountId: resource.accountId, modelId: resource.modelId, status: "qc_running",
+  });
+  expect(autonomyReviewDecision(mission, task).kind).toBe(mode === "policy" ? "allow" : "legacy");
+  const { review } = prepareQcReview({
+    taskId, reviewerHarness: resource.harnessId, reviewerModel: resource.modelId,
+    reviewerEmployeeId: task.objectiveTask!.reviewerId,
+  }, { implementationRunId: run.id, objectiveMission: true });
+  // Crash after persisting the preview and slot, before the Reviewer starts.
+  task.phase = "qc_running";
+  task.qcReviewId = review.id;
+  missionStore.updateReservationStatus(taskId, "qc_running", { qcReviewId: review.id });
+  db.run("UPDATE objective_mission_tasks SET operation_id = ? WHERE task_id = ?", [review.id, taskId]);
+  missionStore.saveMissionPlanState(mission.id, mission.plan, mission.state);
+  return { id: mission.id, taskId, review, grant };
+}
+
+test("interrupted objective QC starts the exact supervised preview once after fresh confirmation", async () => {
+  const { id, taskId, review } = await interruptedObjectiveReview("supervised");
+  await scheduler.recoverOrchestrationMissions();
+  await scheduler.tickMission(id);
+  expect(plan(id).pendingLaunch).toEqual({ role: "reviewer", operationId: review.id });
+  expect(plan(id).recovery).toBeUndefined();
+  expect(missionStore.listActiveReservations(id)).toEqual([]);
+  expect(runs.listForTask(taskId)).toHaveLength(1);
+  expect(() => scheduler.confirmObjectiveLaunch(id, taskId, "stale", "en")).toThrow();
+  scheduler.confirmObjectiveLaunch(id, taskId, review.id, "en");
+  await scheduler.tickMission(id);
+  expect(plan(id).pendingLaunch).toBeUndefined();
+  await until(() => taskQualityReviews.get(review.id)?.status === "complete");
+  await scheduler.tickMission(id);
+  expect(taskQualityReviews.listForTask(taskId)).toHaveLength(1);
+  expect(taskQualityReviews.get(review.id)?.verdict).toBe("PASS");
+  expect(runs.listForTask(taskId).filter(run => run.qcReviewId === review.id)).toHaveLength(1);
+  expect(() => scheduler.confirmObjectiveLaunch(id, taskId, review.id, "en")).toThrow();
+  expect(missionStore.listActiveReservations(id)).toEqual([]);
+  expect(tasks.get(taskId)?.column).not.toBe("done");
+}, 30000);
+
+test("interrupted objective QC releases a consumed claim and holds without replay", async () => {
+  const { id, taskId, grant, review } = await interruptedObjectiveReview("policy");
+  expect(store.countLaunches(grant!.id).inFlight).toBe(1);
+  await scheduler.recoverOrchestrationMissions();
+  await scheduler.recoverOrchestrationMissions();
+  await scheduler.tickMission(id);
+  expect(store.countLaunches(grant!.id).inFlight).toBe(0);
+  expect(plan(id)).toMatchObject({ phase: "awaiting_owner", recovery: "interrupted-launch", waitingOn: "recovery" });
+  expect(plan(id).pendingLaunch).toBeUndefined();
+  expect(() => scheduler.confirmObjectiveLaunch(id, taskId, review.id, "en")).toThrow();
+  expect(taskQualityReviews.get(review.id)?.status).toBe("cancelled");
+  expect(tasks.get(taskId)?.qcState?.activeReviewId).toBeNull();
+  expect(missionStore.listActiveReservations(id)).toEqual([]);
+  expect(runs.listForTask(taskId)).toHaveLength(1);
+}, 30000);
+
+test("interrupted objective QC recovers the slot preview before its plan write", async () => {
+  const { id, taskId, grant, review } = await interruptedObjectiveReview("policy");
+  // The slot already names this review but dispatch has not saved the updated plan or operation marker.
+  const mission = missionStore.getMission(id)!;
+  const task = mission.plan.tasks[0]!;
+  task.phase = "running";
+  task.qcReviewId = undefined;
+  missionStore.saveMissionPlanState(id, mission.plan, mission.state);
+  db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE task_id = ?", [taskId]);
+  await scheduler.recoverOrchestrationMissions();
+  expect(plan(id)).toMatchObject({ phase: "awaiting_owner", recovery: "interrupted-launch", qcReviewId: review.id });
+  expect(plan(id).pendingLaunch).toBeUndefined();
+  expect(store.countLaunches(grant!.id).inFlight).toBe(0);
+  expect(missionStore.listActiveReservations(id)).toEqual([]);
+  expect(taskQualityReviews.get(review.id)?.status).toBe("cancelled");
+  expect(taskQualityReviews.listForTask(taskId)).toHaveLength(1);
+  expect(runs.listForTask(taskId)).toHaveLength(1);
+}, 30000);
+
+test("interrupted objective QC recovery leaves an in-progress launch alone on ordinary ticks", async () => {
+  const { id, taskId, grant, review } = await interruptedObjectiveReview("policy");
+  await scheduler.tickMission(id);
+  expect(plan(id).phase).toBe("qc_running");
+  expect(plan(id).pendingLaunch).toBeUndefined();
+  expect(missionStore.getReservation(taskId)?.qcReviewId).toBe(review.id);
+  expect(store.countLaunches(grant!.id).inFlight).toBe(1);
+  expect(taskQualityReviews.get(review.id)?.status).toBe("pending");
+  await scheduler.cancelMission(id);
+  expect(store.countLaunches(grant!.id).inFlight).toBe(0);
+}, 30000);
+
+test("interrupted objective QC confirmation cannot start or cancel a different preview", async () => {
+  const { id, taskId, review } = await interruptedObjectiveReview("supervised");
+  await scheduler.recoverOrchestrationMissions();
+  const qc = await import("../task-quality-control.ts");
+  scheduler.confirmObjectiveLaunch(id, taskId, review.id, "en");
+  qc.cancelPendingQcReview(review.id);
+  const replacement = qc.prepareQcReview({
+    taskId, reviewerHarness: review.reviewerHarness, reviewerModel: review.reviewerModel,
+    reviewerEmployeeId: review.reviewerEmployeeId,
+  }, { implementationRunId: review.implementationRunId!, objectiveMission: true }).review;
+  await scheduler.tickMission(id);
+  expect(plan(id).pendingLaunch).toBeUndefined();
+  expect(taskQualityReviews.getActive(taskId)?.id).toBe(replacement.id);
+  expect(taskQualityReviews.get(replacement.id)?.status).toBe("pending");
+  expect(runs.listForTask(taskId)).toHaveLength(1);
+  expect(missionStore.listActiveReservations(id)).toEqual([]);
+  qc.cancelPendingQcReview(replacement.id);
+}, 30000);
 
 for (const role of ["developer", "reviewer"] as const) {
   test(`paused objective cancellation waits for exact ${role} settlement`, async () => {
     process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS = role === "developer" ? held : "40";
     process.env.AGETOR_FAKE_QC_DELAY_MS = held;
     const { grant, mission, dirs } = await objective();
+    if (!grant) throw new Error("Expected an activated objective policy.");
     const id = mission.id;
     const taskId = plan(id).taskId;
     await until(() => runs.listForTask(taskId).some(run => orchestrator.isRunLive(run.id) && !!run.qcReviewId === (role === "reviewer")));
@@ -633,3 +828,58 @@ test("restart settles a stopped terminal Reviewer when its QC callback was lost"
   expect(runs.listForTask(task)).toHaveLength(2);
   await reopen();
 }, 30000);
+
+for (const disposition of ["changed operation", "lost slot", "replacement slot"] as const) {
+  test(`objective Developer launch delayed failure respects a ${disposition}`, async () => {
+    const { MissionScheduler } = await import("../orchestration/mission-scheduler.ts");
+    const { mission, grant } = await objective("policy");
+    const { id } = mission;
+    const { taskId } = plan(id);
+    let replacement: string = crypto.randomUUID();
+    let replacementSlot: string | undefined;
+    let rejectedRecording = false;
+    let calls = 0;
+    const delayed = new MissionScheduler(missionStore, {
+      launch: async ({ executionId, employeeRunId, onRunRecorded }) => {
+        calls++;
+        if (disposition === "changed operation") {
+          db.run("UPDATE objective_mission_tasks SET operation_id = ? WHERE task_id = ?", [replacement, taskId]);
+        } else if (disposition === "replacement slot") {
+          replacement = employeeRunId;
+          const previous = missionStore.getReservation(taskId)!;
+          missionStore.releaseTaskReservation(taskId);
+          replacementSlot = missionStore.createReservation({ ...previous, status: "starting" }).id;
+          try {
+            db.transaction(() => onRunRecorded!(crypto.randomUUID())).immediate();
+          } catch (error) {
+            rejectedRecording = error instanceof Error && /reservation/i.test(error.message);
+          }
+        } else {
+          missionStore.releaseTaskReservation(taskId);
+        }
+        return { kind: "start-failed", executionId, error: "Fixture refused startup" };
+      },
+    });
+    await delayed.tickMission(id);
+    await until(() => !!db.query("SELECT 1 FROM employee_executions WHERE task_id = ? AND status = 'start-failed'").get(taskId));
+    await delayed.tickMission(id);
+    expect(calls).toBe(1);
+    expect(runs.listForTask(taskId)).toEqual([]);
+    if (disposition !== "lost slot") {
+      expect(db.query("SELECT operation_id FROM objective_mission_tasks WHERE task_id = ?").get(taskId))
+        .toEqual({ operation_id: replacement });
+      expect(plan(id).phase).toBe("starting");
+      expect(missionStore.getReservation(taskId)?.status).toBe("starting");
+      expect(store.countLaunches(grant!.id).inFlight).toBe(1);
+      if (disposition === "replacement slot") {
+        expect(rejectedRecording).toBe(true);
+        expect(missionStore.getReservation(taskId)).toMatchObject({ id: replacementSlot, runId: null });
+      }
+    } else {
+      expect(plan(id)).toMatchObject({ phase: "awaiting_owner", recovery: "interrupted-launch" });
+      expect(store.countLaunches(grant!.id)).toEqual({ used: 0, inFlight: 0 });
+    }
+    await delayed.cancelMission(id);
+    expect(store.countLaunches(grant!.id)).toEqual({ used: 0, inFlight: 0 });
+  }, 30000);
+}

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { TechnicalDetails } from "@/components/ui/technical-details";
 import { t, type TranslationKey } from "@/i18n/core";
 import { useLocale } from "@/i18n/react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import type { MissionRecord, ObjectiveBlocker } from "../../../shared/orchestration/types.ts";
 import type { Project } from "../../../shared/types.ts";
 
@@ -81,8 +81,9 @@ export function ObjectiveMissionForm({ projects, onDraft }: { projects: Project[
         ))}
       </div>
       {error !== null && <ObjectiveError text={t("objective.planError")} detail={error} />}
+      <p id="objective-plan-mode" data-testid="objective-plan-mode" className="text-sm">{t("objective.planMode")}</p>
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy || !goal.trim() || scope.some(path => !path) || scope[0] === scope[1]}>
+        <Button type="submit" aria-describedby="objective-plan-mode" disabled={busy || !goal.trim() || scope.some(path => !path) || scope[0] === scope[1]}>
           {t(busy ? "objective.planning" : "objective.propose")}
         </Button>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>{t("mc.cancel")}</Button>
@@ -103,7 +104,7 @@ export function ObjectiveMissionTasks({ mission, projects, onChanged, onOpenTask
 }) {
   const { locale } = useLocale();
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ rejected: boolean; detail: string } | null>(null);
   const [submitted, setSubmitted] = useState<Set<string>>(() => new Set());
   const draft = mission.status === "draft";
   const setupMissing = mission.plan.tasks.some(task => task.objectiveBlockers?.some(blocker => setupBlockers.has(blocker)));
@@ -118,7 +119,10 @@ export function ObjectiveMissionTasks({ mission, projects, onChanged, onOpenTask
       setSubmitted(previous => new Set(previous).add(key));
       onChanged();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError({
+        rejected: problem instanceof ApiError && [400, 403, 409].includes(problem.status),
+        detail: problem instanceof Error ? problem.message : String(problem),
+      });
     } finally {
       setBusy(null);
     }
@@ -131,13 +135,14 @@ export function ObjectiveMissionTasks({ mission, projects, onChanged, onOpenTask
         <p>{t("objective.reviewHint")}</p>
         <p>{t(mission.plan.objective?.activationId ? "objective.autonomous" : "objective.supervised")}</p>
       </div>}
-      {error !== null && <ObjectiveError text={t("objective.actionError")} detail={error} />}
+      {error !== null && <ObjectiveError text={t(error.rejected ? "objective.confirmationRejected" : "objective.actionError")} detail={error.detail} />}
       {mission.projects.map(path => (
         <section key={path} className="min-w-0 space-y-2" aria-label={projectName(path)}>
           <h3 className="text-sm font-semibold">{projectName(path)}</h3>
           {mission.plan.tasks.filter(task => task.projectPath === path).map(task => {
             const spec = task.objectiveTask!;
             const pending = task.pendingLaunch;
+            const resource = pending?.role === "reviewer" ? task.reviewerBinding : task.developerBinding;
             const dependencyWait = task.waitingOn === "dependency";
             const dependencies = task.dependencies.map(dep => byId.get(dep.taskId)).filter(item => item !== undefined);
             const list = dependencies.map(source => `${projectName(source.projectPath)} / ${source.taskTitle}`).join(", ");
@@ -171,20 +176,26 @@ export function ObjectiveMissionTasks({ mission, projects, onChanged, onOpenTask
                 {task.waitingOn === "project-stopped" && <p className="text-warning">{t("objective.block.stopped")}</p>}
                 {task.accountLimit && <MissionAccountLimitNotice mission={mission} task={task} onChanged={onChanged} />}
                 {task.objectiveBlockers?.map(blocker => <p className="text-warning" key={blocker}>{t(`objective.block.${blocker}` as TranslationKey)}</p>)}
-                {task.recovery && <p className="text-warning">{t("objective.recovery")}</p>}
+                {task.recovery && <p className="text-warning">{t(task.recovery === "uncertain-outcome" ? "mc.recovery.uncertain" : "objective.recovery")}</p>}
                 {pending && mission.status === "running" && task.waitingOn !== "quota" && (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="space-y-2">
+                    <p id={`objective-scope-${task.taskId}`} className="text-xs">
+                      {t(pending.role === "developer" ? "objective.developerScope" : "objective.reviewerScope")}{" "}
+                      {resource?.modelId || t("runtime.approval.unknown")} · {resource?.mode || t("runtime.approval.unknown")}
+                      {pending.usageNotice && <> · {t("objective.usage")}</>}
+                    </p>
                     <Button data-testid={`objective-confirm-${task.taskId}`} size="sm"
-                      disabled={busy !== null || task.objectiveBlockers?.includes("stopped")}
+                      aria-describedby={`mission-execution-mode objective-scope-${task.taskId}`}
+                      disabled={busy !== null || !resource || Boolean(task.recovery) || task.objectiveBlockers?.includes("stopped")}
                       onClick={() => void action(pending.operationId, () => api.confirmObjectiveLaunch(mission.id, task.taskId, pending.operationId, locale))}>
                       {t(pending.role === "developer" ? "objective.launchDeveloper" : "objective.launchReviewer")}
                     </Button>
-                    {pending.usageNotice && <span className="text-xs text-muted-foreground">{t("objective.usage")}</span>}
                   </div>
                 )}
                 {!draft && onOpenTask && <Button size="sm" variant="outline" onClick={() => onOpenTask(task.taskId)}>{t("objective.openTask")}</Button>}
                 <TechnicalDetails rows={[
                   { label: t("objective.reason"), value: task.phaseReason },
+                  { label: t("ownerTrust.operation"), value: pending?.operationId },
                   { label: t("objective.developerResource"), value: task.developerBinding && [task.harnessId, task.modelId, task.accountId, task.mode].join(" / ") },
                   { label: t("objective.reviewerResource"), value: task.reviewerBinding && [task.reviewerBinding.harnessId, task.reviewerBinding.modelId, task.reviewerBinding.accountId, task.reviewerBinding.mode].join(" / ") },
                   { label: t("mc.runLabel"), value: task.runId },
@@ -197,7 +208,7 @@ export function ObjectiveMissionTasks({ mission, projects, onChanged, onOpenTask
       ))}
       {draft && <div className="space-y-2">
         {setupMissing && <p className="text-sm text-muted-foreground" id="objective-setup-needed">{t("objective.setupNeeded")}</p>}
-        <Button data-testid="approve-objective-mission" aria-describedby={setupMissing ? "objective-setup-needed" : undefined}
+        <Button data-testid="approve-objective-mission" aria-describedby={setupMissing ? "mission-execution-mode objective-setup-needed" : "mission-execution-mode"}
           disabled={setupMissing || busy !== null || submitted.has(mission.id)}
           onClick={() => void action(mission.id, () => api.approveObjectiveMission(mission.id, mission.planDigest))}>{t("objective.approve")}</Button>
       </div>}

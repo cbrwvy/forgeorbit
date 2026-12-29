@@ -23,6 +23,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { writeSyntheticCodexProfile } from "../../../e2e/codex-profile-fixture.ts";
+import { computeMissionPlanDigest } from "../../shared/orchestration/plan-digest.ts";
+import type { MissionPlan } from "../../shared/orchestration/types.ts";
 import {
   OWNER_TRUST_SCHEMA,
   PRODUCTION_BUNDLE_ID,
@@ -815,5 +817,128 @@ test("6. Cancelling a pending Reviewer while Owner approval is open prevents a l
   expect(dbMod.runs.listForTask(taskId).map(run => run.id)).toEqual([implRunId]);
   expect(dbMod.db.query("SELECT run_id FROM owner_trust_grant_uses WHERE task_id = ?").all(taskId)).toEqual([]);
   expect(operations).toHaveLength(1);
+  expect(readSpawnRecords()).toHaveLength(0);
+});
+
+async function missionFixture(projectPath: string, taskId: string, reviewId?: string) {
+  const { MissionStore } = await import("../orchestration/mission-store.ts");
+  let now = Date.now();
+  const store = new MissionStore(dbMod.db, () => ++now);
+  const resource = { accountId: codexProfile.accountId, harnessId: codexProfile.harnessId, modelId: "gpt-6.1-sol" };
+  const plan: MissionPlan = {
+    ...(reviewId ? { objective: { title: "QC", goal: "Check clamp" } } : {}),
+    clusters: [], projects: [projectPath],
+    concurrencyLimits: { globalMax: 1, perProjectMax: 1, perAccountMax: 1 },
+    executionPolicy: { autoResumeOnQcPass: false, qcRequired: true, maxRetriesPerTask: 0 },
+    tasks: [{
+      taskId, taskTitle: "Clamp", projectPath, priority: "normal", specialistRole: "developer",
+      dependencies: [], ...resource, mode: "auto", qcRequired: true, phase: reviewId ? "qc_running" : "starting",
+    }],
+  };
+  const create = (plan: MissionPlan) => store.createMission({
+    title: "Clamp", goal: "Check clamp", status: "planned", clusters: [], projects: [projectPath],
+    plan, planDigest: computeMissionPlanDigest(plan),
+  });
+  const mission = create(plan);
+  store.updateMissionAuthorization(mission.id, { authorizedAt: now, authorizedBy: "owner", digest: mission.planDigest }, "running");
+  if (reviewId) {
+    dbMod.db.run("INSERT INTO objective_mission_tasks(task_id, mission_id, operation_id) VALUES (?, ?, ?)", [taskId, mission.id, reviewId]);
+  }
+  store.createReservation({
+    taskId, missionId: mission.id, projectPath, employeeId: "worker", ...resource,
+    status: reviewId ? "qc_running" : "starting", qcReviewId: reviewId,
+  });
+  const addDecoys = () => {
+    for (let i = 0; i < 10; i++) {
+      create({ ...plan, tasks: [{ ...plan.tasks[0]!, taskId: `${taskId}-other-${i}`, taskTitle: `Mention ${taskId}` }] });
+    }
+  };
+  return { mission, store, addDecoys };
+}
+
+test("7. Exact mission ownership survives later plans mentioning the task and admits one inert Developer", async () => {
+  const repo = makeGitRepo("mission-dev");
+  const { task, attempt } = await prepareDevAttempt(repo);
+  const { mission, store, addDecoys } = await missionFixture(repo, task.id);
+  const operations: OwnerOperation[] = [];
+  const dialog = holdApprovalDialog(operations);
+  addDecoys();
+  dialog.release();
+  const started = await employeeRun.startEmployeeExecution(attempt.id, { revision: attempt.revision, confirm: true }, {
+    missionStage: {
+      mode: "auto", verify: () => null,
+      onRunRecorded: runId => store.updateReservationStatus(task.id, "running", { runId }),
+    },
+  });
+  if (!started.attempt.runId) throw new Error(started.attempt.reason ?? "Missing Developer run");
+  await waitForRunEnd(started.attempt.runId);
+  expect(operations).toHaveLength(1);
+  expect(operations[0]).toMatchObject({ missionId: mission.id, missionRevision: mission.planDigest, taskId: task.id, attemptId: attempt.id });
+  expect(dbMod.db.query("SELECT run_id FROM owner_trust_grant_uses WHERE task_id = ?").all(task.id)).toEqual([{ run_id: started.attempt.runId }]);
+  expect(readSpawnRecords()).toHaveLength(1);
+});
+
+test("8. Reviewer proof cannot outlive a mission revision, operation claim, or reservation", async () => {
+  const projectPath = makeGitRepo("mission-qc");
+  const { created, prepared } = await prepareReviewer(projectPath);
+  const taskId = created.task.id;
+  const { mission, store } = await missionFixture(projectPath, taskId, prepared.review.id);
+  const task = dbMod.tasks.get(taskId)!;
+  const params = { task, projectPath, harnessId: codexProfile.harnessId, modelId: "gpt-6.1-sol", mode: "ask" };
+  const build = () => {
+    const result = gateMod.buildQcReviewOperation({ ...params, review: prepared.review });
+    if (!result.ok) throw new Error(result.reason);
+    return result.built;
+  };
+  const operations: OwnerOperation[] = [];
+  const dialog = holdApprovalDialog(operations);
+  const first = build();
+  const pending = gateMod.authorizeSupervisedLaunch({ built: first });
+  try {
+    await dialog.waitForOpen(pending);
+    dbMod.db.run("UPDATE orchestration_missions SET revision = revision + 1 WHERE id = ?", [mission.id]);
+  } finally {
+    dialog.release();
+  }
+  expect(await pending).toMatchObject({ ok: false, code: "owner-mission-stale" });
+  const fresh = build();
+  expect(fresh.operation).toMatchObject({ missionId: mission.id, missionRevision: mission.planDigest, filesystem: "read-only" });
+  expect(fresh.operation.missionStateDigest).not.toBe(first.operation.missionStateDigest);
+  const auth = await gateMod.authorizeSupervisedLaunch({ built: fresh });
+  if (!auth.ok) throw new Error(auth.reason);
+  const start = { ...params, grantId: auth.grantId, role: "reviewer" as const, runId: crypto.randomUUID(), resolvedWorkspace: projectPath };
+  dbMod.db.run("UPDATE objective_mission_tasks SET operation_id = NULL WHERE task_id = ?", [taskId]);
+  expect(() => gateMod.consumeLaunchTicketInRunTransaction(start)).toThrow(/mission/i);
+  expect(dbMod.db.query("SELECT 1 FROM owner_trust_grant_uses WHERE task_id = ?").all(taskId)).toEqual([]);
+  gateMod.discardUnconsumedLaunchTicket(auth.grantId);
+  dbMod.db.run("UPDATE objective_mission_tasks SET operation_id = ? WHERE task_id = ?", [prepared.review.id, taskId]);
+  const next = await gateMod.authorizeSupervisedLaunch({ built: build() });
+  if (!next.ok) throw new Error(next.reason);
+  gateMod.consumeLaunchTicketInRunTransaction({ ...start, grantId: next.grantId });
+  store.releaseTaskReservation(taskId);
+  expect(() => gateMod.claimSpawnAuthorizationOrThrow({ ...params, taskId, runId: start.runId, cwd: projectPath })).toThrow(/mission/i);
+  expect(readSpawnRecords()).toHaveLength(0);
+});
+
+test("9. Legacy plan membership is exact for preview and supervised review, including unreserved tasks", async () => {
+  const { readAuthoritativeOperation } = await import("./preview.ts");
+  const projectPath = makeGitRepo("legacy-mission-qc");
+  const { created, prepared } = await prepareReviewer(projectPath);
+  const taskId = created.task.id;
+  const { mission, store, addDecoys } = await missionFixture(projectPath, taskId);
+  store.releaseTaskReservation(taskId);
+  addDecoys();
+  const build = () => gateMod.buildQcReviewOperation({
+    review: prepared.review, task: dbMod.tasks.get(taskId)!, projectPath, harnessId: codexProfile.harnessId,
+    modelId: "gpt-6.1-sol", mode: "ask",
+  });
+  const expected = { missionId: mission.id, missionRevision: mission.planDigest, taskId };
+  expect(readAuthoritativeOperation(dbMod.db)?.operation).toMatchObject({ ...expected, externalProcess: false });
+  expect(build()).toMatchObject({ ok: true, built: { operation: expected } });
+  const other = store.createMission({ ...mission, status: "planned" });
+  store.updateMissionAuthorization(other.id, mission.authorization ?? { authorizedAt: Date.now(), authorizedBy: "owner", digest: mission.planDigest }, "running");
+  expect(build()).toMatchObject({ ok: false, code: "owner-mission-stale" });
+  for (const id of [mission.id, other.id]) store.updateMissionStatus(id, "cancelled", "cancelled");
+  expect(build()).toMatchObject({ ok: true, built: { operation: { missionId: "none", missionRevision: "none" } } });
   expect(readSpawnRecords()).toHaveLength(0);
 });

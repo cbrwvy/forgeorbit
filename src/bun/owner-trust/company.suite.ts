@@ -41,7 +41,7 @@ const { AssignmentCore } = await import("../assignment-core.ts");
 const { productionClaudeLauncher, productionCodexLauncher } = await import("../provider-runtime/live-launch.ts");
 const { spawnClaudeViaTmux } = await import("../claude-tmux.ts");
 const { spawnCodexViaTmux } = await import("../codex-tmux.ts");
-const { taskBindingDigest } = await import("./admission.ts");
+const { taskBindingDigest, admissionCode, loadAdmissionFacts } = await import("./admission.ts");
 const { createSyntheticSigner } = await import("./crypto.ts");
 const { admitVerifiedFixture } = await import("./fixture-launch.ts");
 const { ownerTrustHttp } = await import("./http.ts");
@@ -147,6 +147,19 @@ test("a disposable company consumes one exact Owner proof and does not start a p
     filesystem: "workspace-write",
     policy,
   });
+  // Admission may inspect a launch that has since been changed. A refusal
+  // cannot occupy a policy slot or reduce the remaining dispatch budget.
+  for (const [suffix, change, code] of [
+    ["policy", { policyRevision: "none" }, "owner-policy-stale"],
+    ["task", { taskStateDigest: "0".repeat(64) }, "owner-task-stale"],
+    ["mission", { missionRevision: "different" }, "owner-mission-stale"],
+  ] as const) {
+    const stale = { ...operation, requestId: "company-stale-" + suffix, ...change };
+    const before = autonomyPolicyStore.countLaunches(activation.id);
+    expect(admissionCode(stale, loadAdmissionFacts(stale, true))?.code).toBe(code);
+    expect(autonomyPolicyStore.countLaunches(activation.id)).toEqual(before);
+    expect(autonomyPolicyStore.reservationByKey(activation.id, "owner-trust:" + stale.requestId)).toBeNull();
+  }
   const trust = createOwnerTrust({
     database: db,
     dataDir,

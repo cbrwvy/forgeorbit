@@ -37,7 +37,7 @@ import { db, harnesses } from "../db.ts";
 import type { EmployeeRunRow } from "../employee-run-core.ts";
 import { supervisedRunLimitSeconds } from "../supervised-run-limit.ts";
 import { getTaskWorkspace, stagingCwdForTask } from "../task-workspace.ts";
-import { missionBindingDigest, taskBindingDigest } from "./admission.ts";
+import { missionContextForTask, taskBindingDigest, verifyLaunchMission, type LaunchMission } from "./admission.ts";
 import { authorizeOperationWithHelper, enrollAndAuthorizeProjectEnvelope } from "./native-bridge.ts";
 import { ownerTrust, type OwnerTrustService } from "./service.ts";
 
@@ -65,6 +65,7 @@ export interface BuiltLaunchOperation {
 
 export interface SupervisedLaunchTicket {
   grantId: string;
+  mission: LaunchMission;
   operationDigest: string;
   role: SupervisedLaunchRole;
   taskId: string;
@@ -85,6 +86,7 @@ export interface SupervisedLaunchTicket {
 
 interface PendingSpawnAuthorization {
   grantId: string;
+  mission: LaunchMission;
   taskId: string;
   runId: string;
   role: SupervisedLaunchRole;
@@ -214,26 +216,6 @@ function resolveProviderAndAccount(harnessId: string, database: Database = db):
   return { ok: false, code: "owner-account-unbound", reason: "Supervised Owner launches require a bound registered account. No fallback account was used." };
 }
 
-function missionContextForTask(database: Database, taskId: string): { id: string; revision: string; digest: string } {
-  try {
-    const rows = database.query<{ id: string; plan_digest: string; plan_json: string }, []>(
-      `SELECT id, plan_digest, plan_json FROM orchestration_missions
-       WHERE status NOT IN ('completed', 'failed', 'cancelled') ORDER BY updated_at DESC LIMIT 8`,
-    ).all();
-    const hit = rows.find((row) => row.plan_json.includes(taskId));
-    if (hit) {
-      return {
-        id: hit.id,
-        revision: hit.plan_digest || "none",
-        digest: missionBindingDigest({ id: hit.id, planDigest: hit.plan_digest }),
-      };
-    }
-  } catch {
-    // Orchestration mission tables may be absent in unit tests.
-  }
-  return { id: "none", revision: "none", digest: sha256Hex("none") };
-}
-
 /** Builds the canonical live launch operation for a prepared Employee Execution Developer attempt. */
 export function buildEmployeeAttemptOperation(params: {
   attempt: EmployeeRunRow;
@@ -258,7 +240,10 @@ export function buildEmployeeAttemptOperation(params: {
   const allowsLazyWorktree = !staged.cwd && params.task.isolation === "worktree" && !hasExistingWorktree;
 
   const mode = (params.config.mode || "auto").trim();
-  const mission = missionContextForTask(database, params.task.id);
+  const mission = missionContextForTask(database, params.task.id, params.attempt.project_path, {
+    role: "developer", attemptId: params.attempt.id,
+  });
+  if (!mission.ok) return mission;
   const codexReadScope = resolved.providerId === "codex" ? currentReadScope() : "default";
   const runLimitSeconds = supervisedRunLimitSeconds();
   const envelopeDigest = sha256Hex(canonicalize({
@@ -394,7 +379,10 @@ export function buildQcReviewOperation(params: {
   }
 
   const workspace = params.task.worktreePath?.trim() || params.task.workdir;
-  const mission = missionContextForTask(database, params.task.id);
+  const mission = missionContextForTask(database, params.task.id, params.projectPath, {
+    role: "reviewer", attemptId: params.review.id,
+  });
+  if (!mission.ok) return mission;
   const codexReadScope = resolved.providerId === "codex" ? currentReadScope() : "default";
   const runLimitSeconds = supervisedRunLimitSeconds();
   const envelopeDigest = sha256Hex(canonicalize({
@@ -870,6 +858,8 @@ function mintSingleUseTicket(
   grantId: string,
 ): { ok: true; grantId: string; operationDigest: string } | { ok: false; code: string; reason: string } {
   const trust = currentOwnerTrustService();
+  const missionProblem = verifyLaunchMission(trust.store.database, built.operation);
+  if (missionProblem) return missionProblem;
   const usedCount = trust.store.database.query<{ n: number }, [string]>(
     "SELECT COUNT(*) AS n FROM owner_trust_grant_uses WHERE grant_id = ?",
   ).get(grantId)?.n ?? 0;
@@ -878,6 +868,11 @@ function mintSingleUseTicket(
   }
   activeTickets.set(grantId, {
     grantId,
+    mission: {
+      taskId: built.operation.taskId, projectPath: built.operation.projectPath, role: built.operation.role,
+      attemptId: built.operation.attemptId, missionId: built.operation.missionId,
+      missionRevision: built.operation.missionRevision, missionStateDigest: built.operation.missionStateDigest,
+    },
     operationDigest: built.digest,
     role: built.role,
     taskId: built.taskId,
@@ -955,6 +950,8 @@ function verifyTicketMatchesStart(params: {
   if (ticket.taskId !== params.task.id || ticket.role !== params.role) {
     return { ok: false, reason: "Owner launch confirmation does not match this task or role." };
   }
+  const missionProblem = verifyLaunchMission(trust.store.database, ticket.mission);
+  if (missionProblem) return missionProblem;
   if (ticket.harnessId !== params.harnessId || ticket.modelId !== params.modelId || ticket.mode !== params.mode) {
     return { ok: false, reason: "Owner launch confirmation does not match the execution harness, model, or mode." };
   }
@@ -1054,6 +1051,7 @@ export function consumeLaunchTicketInRunTransaction(params: {
   }).immediate();
   activeSpawns.set(params.runId, {
     grantId: ticket.grantId,
+    mission: ticket.mission,
     taskId: params.task.id,
     runId: params.runId,
     role: ticket.role,
@@ -1094,6 +1092,8 @@ export function claimSpawnAuthorizationOrThrow(params: {
   if (!enrolled.ok) {
     throw new Error(enrolled.reason);
   }
+  const missionProblem = verifyLaunchMission(trust.store.database, pending.mission, params.runId);
+  if (missionProblem) throw new Error(missionProblem.reason);
   const used = trust.store.database.query<{ n: number }, [string, string, string]>(
     "SELECT COUNT(*) AS n FROM owner_trust_grant_uses WHERE grant_id = ? AND run_id = ? AND task_id = ?",
   ).get(pending.grantId, params.runId, params.taskId)?.n ?? 0;
@@ -1182,6 +1182,7 @@ export function consumeHeadTurnLaunchTicket(params: {
 
   activeSpawns.set(params.runId, {
     grantId: ticket.grantId,
+    mission: ticket.mission,
     taskId: params.taskId,
     runId: params.runId,
     role: "head-of-pm",

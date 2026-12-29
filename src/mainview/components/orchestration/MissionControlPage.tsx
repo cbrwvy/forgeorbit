@@ -292,7 +292,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
       </div>
 
       {!currentMission && <ObjectiveMissionForm projects={projects} onDraft={selectObjectiveDraft} />}
-      {!currentMission?.plan.objective && <LiveExecutionApproval />}
+      {currentMission && !currentMission.plan.objective && <LiveExecutionApproval />}
       {actionError && (
         <div role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-xs text-danger flex items-center gap-2">
           <AlertTriangle className="size-4 shrink-0 text-danger" />
@@ -324,6 +324,9 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
         <div className="grid min-w-0 gap-4">
           {/* Mission Details */}
           <div className="ds-panel min-w-0 space-y-3 p-4">
+            <p id="mission-execution-mode" data-testid="mission-execution-mode" className="text-sm font-medium">
+              {tr(currentMission.plan.objective ? "objective.executionMode" : "missions.recordedMode")}
+            </p>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <select
@@ -347,13 +350,13 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
               {/* Action Buttons */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {!currentMission.plan.objective && (currentMission.status === "draft" || currentMission.status === "planned") && (
-                  <Button size="sm" onClick={handleAuthorize} className="h-8 gap-1 text-xs" data-testid="authorize-mission-button">
+                  <Button size="sm" onClick={handleAuthorize} aria-describedby="mission-execution-mode" className="h-8 gap-1 text-xs" data-testid="authorize-mission-button">
                     <ShieldCheck className="size-3.5" />
                     {tr("mc.authorizePlan")}
                   </Button>
                 )}
                 {currentMission.status === "authorized" && (
-                  <Button size="sm" onClick={handleStart} className="h-8 gap-1 text-xs" data-testid="start-mission-button">
+                  <Button size="sm" onClick={handleStart} aria-describedby="mission-execution-mode" className="h-8 gap-1 text-xs" data-testid="start-mission-button">
                     <Play className="size-3.5" />
                     {tr("mc.startMission")}
                   </Button>
@@ -365,7 +368,7 @@ export function MissionControlPage({ onOpenProject, onOpenTask, onOpenSettings, 
                   </Button>
                 )}
                 {currentMission.status === "paused" && (
-                  <Button size="sm" onClick={handleResume} className="h-8 gap-1 text-xs" data-testid="resume-mission-button">
+                  <Button size="sm" onClick={handleResume} aria-describedby="mission-execution-mode" className="h-8 gap-1 text-xs" data-testid="resume-mission-button">
                     <Play className="size-3.5" />
                     {tr("mc.resume")}
                   </Button>

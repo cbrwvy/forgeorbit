@@ -44,7 +44,7 @@ Missing token fields stay null. Subscription runs do not inherit a calculated AP
 
 ## Production pipeline (FO-PROVIDERS-PIPELINE01)
 
-The mission scheduler calls `gateMissionProviderLaunch` after it has admitted the task, reserved the exact Router binding, and prepared the task workspace. The gate resolves the registered account through AccountCore, then calls `selectProductionTransport`. The default transport is the recorded fixture. A matching operation can name `spawnCodexViaTmux` or `spawnClaudeViaTmux`.
+For ordinary recorded missions the scheduler calls `gateMissionProviderLaunch` after it has admitted the task, reserved the exact Router binding, and prepared the task workspace. The gate resolves the registered account through AccountCore, then calls `selectProductionTransport`. The default transport is the recorded fixture. A matching operation can name `spawnCodexViaTmux` or `spawnClaudeViaTmux`.
 
 ## Production launch binding (FO-PROVIDERS-LIVE-READY01)
 
@@ -54,7 +54,15 @@ A test may bind a fixture transport. That fixture reports provenance `qa-fixture
 
 FO-OWNER-TRUST02 embeds the helper and keeps that assessment closed on an ad-hoc or QA process. FO-OWNER-LOCAL01 keeps it closed until the bundle is signed by the pinned local Owner certificate and a real Owner authentication exists. Public Apple distribution requirements are not part of the product. A mission tick that somehow observed an execution-ready proof returns `live-lease-withheld` and still does not open a lease. The test spy `observeAuthorizedTransportForTest` runs after `admit` and does not call either launcher.
 
-The mission gate therefore refuses a live selection before it opens a lease and before employee execution. The recorded lease remains the path a mission tick can run. `spawnAgent` still reaches the real spawn functions when a live lease is present and the trusted channel reports execution ready. This process cannot present a production application identity, so that report stays closed and the live lease does not start a process. After that tick reconciles a finished review, it recounts reservations before the next dispatch. A slot released by `CHANGES_REQUESTED` or by Owner acceptance is available to the next recorded run in the same tick.
+The ordinary mission gate refuses live selections before dispatch. A recorded lease can use the configured worker, account and provider limits without entering the Claude credential store. The scheduler recounts reservations after settlement so a released slot can serve the next eligible task in the same tick.
+
+### Objective missions
+
+Objective missions take a separate route through employee execution and quality review. Review the selected profile, model, role, workspace and operation before confirming. Planning can itself use a provider. In production, real starts require an eligible installation and native Owner approval. Project grants apply only to covered steps. A policy revision that differs from the operation blocks execution, including an operation with no policy revision under a covering policy. Never treat an accepted plan, a recorded result or a prepared preview as launch authorization.
+
+The scheduler claims an operation for the exact mission, task and worker slot. The supervised gate binds the current approved plan and revision, task, profile, role, operation and reservation. A stale operation cannot spend a policy launch. The Reviewer needs independent read-only scope and the applicable implementation and test evidence. A managed Claude operation also needs the shared credential slot. A rejected request never becomes recorded success.
+
+After an interruption, inspect the task and Activity. An unchanged, unstarted supervised review can request a fresh confirmation. A consumed or uncertain operation remains on hold. Only unclaimed reservations can be refunded. Closing a consumed run releases capacity and preserves the charge against the launch budget. Confirmation does not imply successful completion, publication or Owner acceptance.
 
 Codex authentication for an inert QA stub plus a `synthetic-authenticated` marker is a recorded-fixture diagnostic. It is not a verified OpenAI subject. The same stub prints `0.0.0-qa`. That text parses as an old CLI, so a model floor would refuse GPT-6.1 Sol before the recorded driver starts. The floor stays in force for every other binary. It is skipped only when the Codex driver is `fake` and the executable bytes are exactly the inert QA stub, because that file is not Codex and the recorded driver does not query the model catalog. Claude keeps the same identity rule. `CLAUDE_CONFIG_DIR` still does not isolate HOME, `~/.claude.json`, or the macOS credential store. Concurrent Claude profiles stay serialized. Identity stays Unknown. No credential file is read to prove otherwise.
 

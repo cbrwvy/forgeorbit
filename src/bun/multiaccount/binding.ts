@@ -99,6 +99,7 @@ export function profileCapacityAllows(
   accountId: string | undefined,
   perAccountMax: number,
   occupiedByAccount: Map<string, number>,
+  transport: "provider" | "recorded" = "provider",
 ): { allow: boolean; reason?: string } {
   if (!accountId) return { allow: true };
   const occupied = occupiedByAccount.get(accountId) ?? 0;
@@ -112,7 +113,8 @@ export function profileCapacityAllows(
     const siblings = database.query<{ id: string }, [string]>("SELECT id FROM resource_accounts WHERE provider = ?").all(provider);
     // A registered Claude config directory still shares the machine's
     // credential store. A higher user-configured limit cannot isolate it.
-    const managedClaude = provider === "anthropic" && database.query(
+    // Recorded mission leases never enter a provider credential store.
+    const managedClaude = transport !== "recorded" && provider === "anthropic" && database.query(
       "SELECT 1 FROM resource_accounts WHERE id = ? AND json_extract(data, '$.claudeProfile.harnessId') IS NOT NULL",
     ).get(accountId);
     let shared: number | null = managedClaude ? 1 : null;
