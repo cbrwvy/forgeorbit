@@ -509,7 +509,7 @@ function OwnerNotes({ owner, heading, contextNote, layout = "page", onDirtyChang
         </div>
         {owner.kind === "project" && (
           <div className="rounded-lg border px-3 py-2 text-xs text-muted-foreground" data-testid="knowledge-scope">
-            <p>{scope?.note ?? KNOWLEDGE_CONTEXT_NOTE}</p>
+            <p>{staticLabel(scope?.note ?? KNOWLEDGE_CONTEXT_NOTE)}</p>
             <p className="mt-1">
               {scope?.cluster
                 ? tr("common.allowed_context_company_cluster_project", { p0: String(scopeCounts.company), p1: String(scopeCounts.cluster), p2: String(scopeCounts.project) })

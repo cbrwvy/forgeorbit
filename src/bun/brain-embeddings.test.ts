@@ -47,6 +47,9 @@ describe("Brain 2.0 Semantic Embeddings & Retrieval", () => {
     expect(enResult!.dimension).toBe(384);
     expect(enResult!.vector.length).toBe(384);
     expect(normL2(enResult!.vector)).toBeCloseTo(1.0, 2);
+    const { env } = await import("@xenova/transformers");
+    expect(env.allowRemoteModels).toBe(false);
+    expect(env.backends.onnx.wasm.numThreads).toBe(1);
 
     const ruResult = await generateEmbedding(ruText);
     expect(ruResult).not.toBeNull();

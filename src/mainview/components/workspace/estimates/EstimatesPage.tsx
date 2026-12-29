@@ -1,5 +1,5 @@
-import { codeLabel } from "@/i18n/presentation";
-import { t as tr } from "@/i18n/core";
+import { codeLabel, staticLabel } from "@/i18n/presentation";
+import { getLocale, t as tr, translate } from "@/i18n/core";
 import { I18nText, useLocale as useUILocale } from "@/i18n/react";
 /**
  * Project estimation dashboard (FO-006B).
@@ -20,6 +20,7 @@ import {
   adaptProject,
   backlogFingerprint,
   estimateIsStale,
+  UNSET_REPORT_CURRENCY,
   type ProjectTaskFact,
   type StructuredDependency,
 } from "../../../../shared/estimation/project-adapter.ts";
@@ -43,7 +44,10 @@ import {
   type ManualSubscription,
   type ObservedDuration,
 } from "../../../../shared/estimation/settings.ts";
-import type { ScenarioId, StageKind, WhatIfPatch } from "../../../../shared/estimation/types.ts";
+import type {
+  CalendarForecast, CashForecast, ConfidenceReport, DurationForecast, EstimationRequest,
+  EstimationResult, Money, ScenarioId, StageKind, WhatIfPatch,
+} from "../../../../shared/estimation/types.ts";
 import type { Project, Task } from "../../../../shared/types.ts";
 
 /** Coalesces a burst of dependency events (a proposal links several tasks). */
@@ -184,11 +188,30 @@ export function EstimatesPage({ project, tasks }: Props) {
   );
   const result = useMemo(() => estimate(adapted.request), [adapted.request, uiLocale]);
   const expected = result.scenarios?.expected ?? null;
+  const note = useMemo(() => estimateNotes(result, adapted.request), [result, adapted.request, uiLocale]);
   const patch = useMemo(() => buildWhatIfPatch(whatIf, adapted.request, settings), [whatIf, adapted.request, settings, uiLocale]);
   const comparison = useMemo(() => {
     if (!patch.ok || !patch.patch) return null;
     const ran = runWhatIf(adapted.request, patch.patch);
-    return { ...compareResults(ran.base, ran.next, patch.parallelismChanged), nextOk: ran.next.ok };
+    const comparison = compareResults(ran.base, ran.next, patch.parallelismChanged);
+    if (uiLocale === "en") return comparison;
+    const rows = comparison.rows.map((row) => {
+      const before = ran.base.scenarios![row.scenario];
+      const after = ran.next.scenarios![row.scenario];
+      return {
+        ...row,
+        agentBase: formatDurationForecast(before.agent).headline,
+        agentNext: formatDurationForecast(after.agent).headline,
+        calendarBase: formatCalendar(before.calendar).headline,
+        calendarNext: formatCalendar(after.calendar).headline,
+        cashBase: cashHeadline(before.additionalCash),
+        cashNext: cashHeadline(after.additionalCash),
+        cashDelta: row.cashComparable && before.additionalCash.money && after.additionalCash.money
+          ? moneyDeltaLabel(before.additionalCash.money, after.additionalCash.money)
+          : row.cashDelta && staticLabel(row.cashDelta),
+      };
+    });
+    return { ...comparison, rows };
   }, [patch, adapted.request, uiLocale]);
 
   const save = async () => {
@@ -285,15 +308,15 @@ export function EstimatesPage({ project, tasks }: Props) {
 
       {expected && (
         <section aria-label={tr("common.summary")} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <FigureCard title={tr("estimates.agent_execution_time")} testId="estimates-summary-agent" figure={formatDurationForecast(expected.agent)} />
-          <FigureCard title={tr("estimates.calendar_completion_time")} testId="estimates-summary-calendar" figure={formatCalendar(expected.calendar)} />
-          <FigureCard title={tr("estimates.additional_cash_required")} testId="estimates-summary-cash" figure={formatCash(expected.additionalCash)} />
-          <FigureCard title={tr("estimates.subscription_cost")} testId="estimates-summary-subscription" figure={formatCash(expected.subscriptionFees)} />
-          <FigureCard title={tr("estimates.api_equivalent_cost")} testId="estimates-summary-api" figure={formatCash(expected.apiEquivalent)} />
+          <FigureCard title={tr("estimates.agent_execution_time")} testId="estimates-summary-agent" figure={forecastFigure(expected.agent, note)} />
+          <FigureCard title={tr("estimates.calendar_completion_time")} testId="estimates-summary-calendar" figure={forecastFigure(expected.calendar, note)} />
+          <FigureCard title={tr("estimates.additional_cash_required")} testId="estimates-summary-cash" figure={forecastFigure(expected.additionalCash, note)} />
+          <FigureCard title={tr("estimates.subscription_cost")} testId="estimates-summary-subscription" figure={forecastFigure(expected.subscriptionFees, note)} />
+          <FigureCard title={tr("estimates.api_equivalent_cost")} testId="estimates-summary-api" figure={forecastFigure(expected.apiEquivalent, note)} />
           <section className="surface-solid min-w-0 rounded-xl border p-3" data-testid="estimates-summary-confidence">
             <h3 className="text-[length:var(--text-caption)] font-medium uppercase tracking-wide text-muted-foreground"><I18nText id="common.confidence" /></h3>
-            <p className="mt-1 text-lg font-semibold capitalize">{result.confidence.level}</p>
-            <p className="mt-1 break-words text-xs text-muted-foreground">{result.confidence.summary}</p>
+            <p className="mt-1 text-lg font-semibold capitalize">{tr(`estimates.confidence.${result.confidence.level}`)}</p>
+            <p className="mt-1 break-words text-xs text-muted-foreground">{confidenceSummary(result.confidence)}</p>
           </section>
         </section>
       )}
@@ -310,17 +333,17 @@ export function EstimatesPage({ project, tasks }: Props) {
       )}
 
       <section className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-label={tr("common.data_quality")}>
-        <TextList title={tr("common.missing_data")} testId="estimates-missing" rows={result.missing.map((row) => row.message)} empty="Nothing else is marked missing." />
-        <TextList title={tr("common.assumptions")} testId="estimates-assumptions" rows={[...adapted.notes, ...result.assumptions]} empty="No assumptions." />
-        <TextList title={tr("common.warnings")} testId="estimates-warnings" rows={result.warnings} empty="No warnings." />
+        <TextList title={tr("common.missing_data")} testId="estimates-missing" rows={result.missing.map((row) => note(row.message))} empty={tr("estimates.no_missing")} />
+        <TextList title={tr("common.assumptions")} testId="estimates-assumptions" rows={[...adapted.notes, ...result.assumptions].map(staticLabel)} empty={tr("estimates.no_assumptions")} />
+        <TextList title={tr("common.warnings")} testId="estimates-warnings" rows={result.warnings.map(note)} empty={tr("estimates.no_warnings")} />
         <TextList
           title={tr("estimates.data_provenance")}
           testId="estimates-provenance"
           rows={[
-            ...result.provenance.map((row) => `${row.path}: ${row.origin}. ${row.detail}`),
-            ...adapted.observed.map((row) => tr("common.wall_clock_from_run_this_measurement_does_not", { p0: String(row.title), p1: String(formatDurationMs(row.agentMs)), p2: String(row.runId), p3: String(row.status) })),
+            ...result.provenance.map((row) => `${row.path}: ${row.origin === "user-provided" ? tr("estimates.user_origin") : codeLabel(row.origin)}. ${staticLabel(row.detail)}`),
+            ...adapted.observed.map((row) => tr("common.wall_clock_from_run_this_measurement_does_not", { p0: String(row.title), p1: String(formatDurationMs(row.agentMs)), p2: String(row.runId), p3: codeLabel(row.status) })),
           ]}
-          empty="No caller-supplied numbers yet. Run history will be listed here when a finished run has a start and an end."
+          empty={tr("estimates.no_provenance")}
         />
       </section>
 
@@ -349,7 +372,7 @@ export function EstimatesPage({ project, tasks }: Props) {
               const boardDeps = new Set(structured.filter((edge) => edge.taskId === fact.id).map((edge) => edge.dependsOn));
               const deps = (item?.dependsOn ?? []).map((id) => {
                 const title = visible.find((row) => row.id === id)?.title ?? id;
-                return boardDeps.has(id) ? `${title} (board)` : title;
+                return boardDeps.has(id) ? tr("estimates.board_dependency", { task: title }) : title;
               });
               return (
                 <tr key={fact.id} className="border-t border-[hsl(var(--glass-border)/var(--glass-border-alpha))]" data-testid="estimates-task-row" data-task-id={fact.id}>
@@ -405,8 +428,8 @@ export function EstimatesPage({ project, tasks }: Props) {
         </div>
         <div className="surface-solid min-w-0 rounded-xl border p-4" data-testid="estimates-budget">
           <h3 className="text-sm font-medium"><I18nText id="estimates.budget_policy" /></h3>
-          <p className="mt-1 break-words text-xs text-muted-foreground">{expected?.budget.reasons.join(" ") ?? tr("common.budget_has_not_been_assessed")}</p>
-          <p className="mt-1 text-sm capitalize" data-testid="estimates-budget-verdict">{expected?.budget.verdict ?? tr("common.unknown_b23a6a")}</p>
+          <p className="mt-1 break-words text-xs text-muted-foreground">{expected?.budget.reasons.map(staticLabel).join(" ") ?? tr("common.budget_has_not_been_assessed")}</p>
+          <p className={cn("mt-1 text-sm", uiLocale === "en" && "capitalize")} data-testid="estimates-budget-verdict">{expected ? tr(`estimates.budget.${expected.budget.verdict}`) : tr("common.unknown_b23a6a")}</p>
           <div className="mt-3 flex flex-col gap-2 text-sm">
             <BudgetChoice mode="unset" current={settings.budgetMode} label={tr("estimates.not_set_do_not_turn_unknown_spend_into")} onChange={(budgetMode) => setSettings((current) => ({ ...current, budgetMode }))} />
             <BudgetChoice mode="overage-off" current={settings.budgetMode} label={tr("estimates.extra_spend_is_off_this_is_a_policy")} onChange={(budgetMode) => setSettings((current) => ({ ...current, budgetMode }))} />
@@ -560,7 +583,7 @@ export function EstimatesPage({ project, tasks }: Props) {
         {patch.ok === false && <p className="mt-3 text-xs text-warning">{patch.error}</p>}
         {comparison && (
           <div className="mt-3 overflow-x-auto overflow-y-hidden" data-testid="estimates-whatif-delta">
-            {comparison.caveat && <p className="mb-2 break-words text-xs text-muted-foreground">{comparison.caveat}</p>}
+            {comparison.caveat && <p className="mb-2 break-words text-xs text-muted-foreground">{staticLabel(comparison.caveat)}</p>}
             <table className="w-full min-w-[32rem] text-left text-sm">
               <thead className="text-[length:var(--text-caption)] uppercase tracking-wide text-muted-foreground">
                 <tr>
@@ -573,7 +596,7 @@ export function EstimatesPage({ project, tasks }: Props) {
               <tbody>
                 {comparison.rows.map((row) => (
                   <tr key={row.scenario} data-testid={`estimates-whatif-${row.scenario}`}>
-                    <td className="py-1 pr-3 capitalize">{row.scenario}</td>
+                    <td className="py-1 pr-3">{tr(`usage.${row.scenario}`)}</td>
                     <td className="py-1 pr-3 tabular-nums">{row.agentBase} → {row.agentNext}</td>
                     <td className="py-1 pr-3 tabular-nums">{row.calendarBase} → {row.calendarNext}</td>
                     <td className="py-1 tabular-nums">{row.cashBase} → {row.cashNext}{row.cashDelta ? ` (${row.cashDelta})` : ""}</td>
@@ -688,6 +711,114 @@ function buildWhatIfPatch(
   return { ok: true, patch: changed ? patch : null, parallelismChanged };
 }
 
+// The calculator also feeds non-UI consumers. Translate only its own display
+// messages, preserving IDs, user input and unknown diagnostics verbatim.
+function estimateNotes(result: EstimationResult, request: EstimationRequest): (source: string) => string {
+  if (getLocale() === "en") return (source) => source;
+  const labels = new Map<string, string>();
+  const expected = result.scenarios?.expected;
+  for (const stage of expected?.agent.unknownStageIds ?? []) {
+    labels.set(translate("en", "estimates.stage_missing", { stage }), tr("estimates.stage_missing", { stage }));
+  }
+  for (const stage of expected?.coverage.unassignedStageIds ?? []) {
+    for (const key of ["estimates.stage_unassigned", "estimates.stage_no_consumption"] as const) {
+      labels.set(translate("en", key, { stage }), tr(key, { stage }));
+    }
+  }
+  for (const ids of result.cycles) {
+    const cycle = ids.join(" → ");
+    labels.set(translate("en", "estimates.cycle", { cycle }), tr("estimates.cycle", { cycle }));
+  }
+  for (const subscription of request.subscriptions) {
+    for (const quota of subscription.quotas) {
+      if (quota.unit.kind !== "percent-used" && quota.unit.kind !== "opaque") continue;
+      const key = `estimates.quota.${quota.unit.kind}` as const;
+      const params = { quota: quota.id, subscription: subscription.id };
+      labels.set(translate("en", key, params), tr(key, params));
+    }
+  }
+  if (expected && result.issues.some((issue) => issue.code === "external-dependency")) {
+    const selected = new Set(expected.items.map((item) => item.itemId));
+    const external = new Set<string>();
+    for (const item of request.items) {
+      if (!selected.has(item.id)) continue;
+      for (const id of item.dependsOn ?? []) if (!selected.has(id)) external.add(id);
+    }
+    const tasks = [...external].join(", ");
+    for (const key of ["estimates.external_tasks", "estimates.external_calendar"] as const) {
+      labels.set(translate("en", key, { tasks }), tr(key, { tasks }));
+    }
+  }
+  // The engine reports the affected currency codes only in the message.
+  // Require the full canonical template before interpolating those codes.
+  const localize = (source: string) => {
+    const currencies = /\(([A-Z]{3}(?:, [A-Z]{3})*)\)/.exec(source)?.[1];
+    if (currencies) {
+      const params = { target: request.reportCurrency, currencies };
+      const message = translate("en", "estimates.exchange_missing", params);
+      if (source === message) return tr("estimates.exchange_missing", params);
+    }
+    return labels.get(source) ?? staticLabel(source);
+  };
+  // The cash calculator joins a pricing explanation to the reason for the charge.
+  const prefixes = ["estimates.price_missing", "estimates.price_partial", "estimates.api_charge", "estimates.subscription_fees"] as const;
+  return (source) => {
+    for (const key of prefixes) {
+      const prefix = translate("en", key) + " ";
+      if (source.startsWith(prefix)) return `${tr(key)} ${localize(source.slice(prefix.length))}`;
+    }
+    return localize(source);
+  };
+}
+
+function confidenceSummary(report: ConfidenceReport): string {
+  if (getLocale() === "en") return report.summary;
+  if (report.level === "none" || report.level === "high") return staticLabel(report.summary);
+  // The card already displays the level. Match the calculator's first three reasons.
+  return report.checks.filter((check) => check.applicable && !check.passed)
+    .slice(0, 3).map((check) => staticLabel(check.message)).join(" ");
+}
+
+function moneyLabel(money: Money): string {
+  return money.currency === UNSET_REPORT_CURRENCY
+    ? tr("estimates.unset_amount", { amount: money.minor })
+    : formatMoney(money);
+}
+
+function moneyDeltaLabel(before: Money, after: Money): string {
+  const delta = after.minor - before.minor;
+  const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
+  return sign + moneyLabel({ currency: before.currency, minor: Math.abs(delta) });
+}
+
+function cashHeadline(forecast: CashForecast): string {
+  return forecast.status === "known" && forecast.basis !== "policy" && forecast.money
+    ? moneyLabel(forecast.money)
+    : formatCash(forecast).headline;
+}
+
+function forecastFigure(
+  forecast: DurationForecast | CalendarForecast | CashForecast,
+  note: (source: string) => string,
+): DisplayFigure {
+  const figure = "money" in forecast ? formatCash(forecast)
+    : "scheduleMs" in forecast ? formatCalendar(forecast) : formatDurationForecast(forecast);
+  if (getLocale() === "en") return figure;
+  const headline = "money" in forecast ? cashHeadline(forecast) : figure.headline;
+  if (forecast.status !== "incomplete") {
+    return { ...figure, headline, detail: figure.detail && note(figure.detail) };
+  }
+  const details = forecast.note ? [note(forecast.note)] : [];
+  if ("knownMs" in forecast && forecast.knownMs != null && forecast.knownMs > 0) {
+    details.push(tr("estimates.known_duration", { duration: formatDurationMs(forecast.knownMs) }));
+  } else if ("scheduleMs" in forecast && forecast.scheduleMs != null) {
+    details.push(tr("estimates.schedule_duration", { duration: formatDurationMs(forecast.scheduleMs) }));
+  } else if ("knownPortion" in forecast && forecast.knownPortion) {
+    details.push(tr("estimates.priced_portion", { amount: moneyLabel(forecast.knownPortion) }));
+  }
+  return { ...figure, headline, detail: details.join(" ") || null };
+}
+
 function FigureCard({ title, testId, figure }: { title: string; testId: string; figure: DisplayFigure }) {
   useUILocale();
   return (
@@ -707,14 +838,14 @@ function ScenarioCard({ scenario, forecast }: { scenario: ScenarioId; forecast: 
   useUILocale();
   const agent = formatDurationForecast(forecast.agent);
   const calendar = formatCalendar(forecast.calendar);
-  const cash = formatCash(forecast.additionalCash);
+  const cash = cashHeadline(forecast.additionalCash);
   return (
     <section className="surface-solid min-w-0 rounded-xl border p-3" data-testid={`estimates-scenario-${scenario}`}>
-      <h3 className="text-sm font-medium capitalize">{scenario}</h3>
+      <h3 className="text-sm font-medium">{tr(`usage.${scenario}`)}</h3>
       <dl className="mt-2 space-y-1 text-sm">
         <div className="flex justify-between gap-3"><dt className="text-muted-foreground"><I18nText id="common.agent" /></dt><dd className="tabular-nums">{agent.headline}</dd></div>
         <div className="flex justify-between gap-3"><dt className="text-muted-foreground"><I18nText id="common.calendar" /></dt><dd className="tabular-nums">{calendar.headline}</dd></div>
-        <div className="flex justify-between gap-3"><dt className="text-muted-foreground"><I18nText id="common.additional_cash" /></dt><dd className="break-all text-right tabular-nums">{cash.headline}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-muted-foreground"><I18nText id="common.additional_cash" /></dt><dd className="break-words text-right tabular-nums">{cash}</dd></div>
       </dl>
     </section>
   );
@@ -737,7 +868,7 @@ function ScenarioChart({ scenarios }: { scenarios: NonNullable<ReturnType<typeof
       <ul className="mt-2 flex flex-col gap-2">
         {rows.map((row) => (
           <li key={row.scenario} className="grid min-w-0 grid-cols-[minmax(0,7rem)_minmax(0,1fr)_auto] items-center gap-2 text-xs">
-            <span className="truncate capitalize">{row.scenario}</span>
+            <span className="break-words">{tr(`usage.${row.scenario}`)}</span>
             {row.ms == null ? (
               <span className="text-muted-foreground"><I18nText id="common.unknown" /></span>
             ) : (
@@ -930,7 +1061,7 @@ function StageEditor({
           <input type="checkbox" checked={draft.modelFromTask} onChange={(event) => setDraft({ ...draft, modelFromTask: event.target.checked })} /><I18nText id="estimates.use_the_task_model" />{" "}</label>
       </div>
       <label className="mt-3 block text-xs text-muted-foreground"><I18nText id="estimates.stage" />{" "}<select className="mt-1 h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm" value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as StageKind })}>
-          {STAGE_KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}
+          {STAGE_KINDS.map((kind) => <option key={kind} value={kind}>{tr(`estimates.stage.${kind}`)}</option>)}
         </select>
       </label>
       <fieldset className="mt-3">
@@ -1189,7 +1320,7 @@ function ExchangeRow({ settings, onChange }: { settings: EstimationSettings; onC
     <div className="mt-2 flex flex-wrap items-end gap-2">
       <label className="text-xs text-muted-foreground"><I18nText id="common.from" />{" "}<Input className="mt-1 w-24 uppercase" maxLength={3} value={from} data-testid="estimates-fx-from" onChange={(event) => setFrom(event.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3))} />
       </label>
-      <label className="text-xs text-muted-foreground"><I18nText id="estimates.minor_units_of" />{" "}{settings.reportCurrency ?? "report"}{" "}<I18nText id="estimates.per_1_minor" />{" "}<Input className="mt-1 w-32" inputMode="decimal" value={rate} data-testid="estimates-fx-rate" onChange={(event) => setRate(event.target.value)} />
+      <label className="text-xs text-muted-foreground"><I18nText id="estimates.minor_units_of" />{" "}{settings.reportCurrency ?? tr("estimates.report_unit")}{" "}<I18nText id="estimates.per_1_minor" />{" "}<Input className="mt-1 w-32" inputMode="decimal" value={rate} data-testid="estimates-fx-rate" onChange={(event) => setRate(event.target.value)} />
       </label>
       <Button
         type="button"

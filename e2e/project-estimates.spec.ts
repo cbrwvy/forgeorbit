@@ -52,6 +52,65 @@ test("an empty project opens Estimates without inventing effort", async ({ page,
   await expect(page.getByTestId("estimates-summary-agent-value")).toHaveText("0m");
   await expect(page.getByTestId("estimates-summary-agent")).toContainText("no work items");
   await expect(page.getByTestId("project-page-board")).toBeVisible();
+
+  await page.getByTestId("estimates-whatif-parallelism").selectOption("unbounded");
+  const cash = page.getByTestId("estimates-whatif-expected").getByRole("cell").last();
+  await expect(cash).toContainText("(0 (no report currency))");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(cash).toHaveText("0 (валюта отчёта не задана) → 0 (валюта отчёта не задана) (0 (валюта отчёта не задана))");
+  await expect(page.getByTestId("estimates-whatif-delta")).not.toContainText("no report currency");
+});
+
+test("Estimates localizes forecast details and scenarios when switching languages", async ({ page, request, freshBackend: backend }) => {
+  const dir = await registerProject(request, backend, "Locale");
+  await createTask(request, backend, "Expected", dir);
+  const saved = await request.put(`${backend.apiBase}/preferences/locale`, {
+    headers: auth(backend), data: { value: "ru" },
+  });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await gotoApp(page, backend.bootBase);
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await projectButton(page, dir).click();
+  await page.getByTestId("project-more").click();
+  await page.getByTestId("project-page-estimates").click();
+  const estimates = page.getByTestId("project-estimates");
+  await expect(estimates.getByTestId("estimates-task-row").getByRole("button")).toHaveText("Expected");
+  await expect(estimates.getByTestId("estimates-summary-agent-value")).toHaveText("Неизвестно");
+  await expect(estimates.getByTestId("estimates-summary-agent")).toContainText("Ни для одного этапа не задан диапазон трудозатрат.");
+  await expect(estimates.getByTestId("estimates-summary-calendar")).toContainText("Срок завершения не рассчитан.");
+  await expect(estimates.getByTestId("estimates-summary-cash")).toContainText("Не указана необходимая цена.");
+  await expect(estimates.getByTestId("estimates-summary-subscription-value")).toHaveText("0 (валюта отчёта не задана)");
+  await expect(estimates.getByTestId("estimates-summary-subscription")).toContainText("Действующие подписки не используются.");
+  await expect(estimates.getByTestId("estimates-summary-api")).toContainText("Расчёт стоимости в эквиваленте API не запрошен.");
+  await expect(estimates.getByTestId("estimates-summary-confidence")).toContainText("Низкая");
+  await expect(estimates.getByTestId("estimates-summary-confidence")).toContainText("Не задано число одновременных задач.");
+  await expect(estimates.locator('[data-testid^="estimates-scenario-"] h3')).toHaveText(["Оптимистичный", "Ожидаемый", "Консервативный"]);
+  await expect(estimates.getByTestId("estimates-budget-verdict")).toHaveText("Недостаточно данных");
+  await expect(estimates.getByTestId("estimates-assumptions")).toContainText("Валюта отчёта не задана.");
+  await expect(estimates).not.toContainText(/No stage in this scope|Low confidence|no report currency|Item concurrency|Remaining capacity/);
+
+  await estimates.getByTestId("estimates-budget-overage-off").check();
+  await expect(estimates.getByTestId("estimates-summary-cash-value")).toHaveText("0 (по политике)");
+  await expect(estimates.getByTestId("estimates-policy-note")).toContainText("Это не подтверждает");
+  await estimates.getByTestId("estimates-subscription-provider").fill("test-provider");
+  await estimates.getByTestId("estimates-add-subscription").click();
+  const capacity = estimates.getByTestId("estimates-capacity-amount");
+  await estimates.getByTestId("estimates-capacity-kind").selectOption("percent-used");
+  await capacity.fill("30");
+  await capacity.blur();
+  await expect(estimates.getByTestId("estimates-warnings")).toContainText("указана только доля использованной квоты");
+  await estimates.getByTestId("estimates-capacity-kind").selectOption("opaque");
+  await capacity.fill("No stage in this scope has an effort range.");
+  await capacity.blur();
+  await expect(estimates.getByTestId("estimates-warnings")).toContainText("точный остаток неизвестен");
+  await expect(capacity).toHaveValue("No stage in this scope has an effort range.");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(estimates.getByTestId("estimates-warnings")).toContainText("is opaque.");
+  await expect(estimates.getByTestId("estimates-summary-agent")).toContainText("No stage in this scope has an effort range.");
+  await expect(estimates.getByTestId("estimates-summary-cash-value")).toHaveText("0 (policy)");
+  await expect(estimates.getByTestId("estimates-policy-note")).toContainText("not proof");
+  await expect(estimates.getByTestId("estimates-summary-confidence")).toContainText("Low confidence");
 });
 
 test("tasks, scenarios, money, what-if, save, and project isolation", async ({ page, request, freshBackend: backend }) => {
@@ -110,6 +169,10 @@ test("tasks, scenarios, money, what-if, save, and project isolation", async ({ p
   await page.getByTestId("estimates-rate-amount").fill("1.50");
   await page.getByTestId("estimates-add-rate").click();
   await expect(page.getByTestId("estimates-summary-api-value")).toHaveText("Mixed currencies");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("estimates-summary-api")).toContainText("Для пересчёта всех сумм (USD) в EUR не хватает курсов валют.");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("estimates-summary-api")).toContainText("No exchange rate into EUR for every amount (USD).");
 
   await page.getByTestId("estimates-spend-limit").fill("10");
   await page.getByTestId("estimates-spend-limit").blur();
@@ -232,6 +295,16 @@ test("structured dependencies from the board drive Estimates and its stale notic
   await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
   await expect(downRow.getByTestId("estimates-task-deps")).toHaveText(`${upstream} (board)`);
   await expect(page.getByTestId("estimates-stale")).toHaveCount(0);
+
+  await page.getByTestId("estimates-scope-selected").check();
+  await page.getByRole("checkbox", { name: upstream, exact: true }).uncheck();
+  await expect(page.getByTestId("estimates-warnings")).toContainText(`Depends on items outside this scope: ${upstreamId}.`);
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("estimates-summary-calendar")).toContainText(`Завершение задач вне выбранной области (${upstreamId}) не подтверждено.`);
+  await expect(page.getByTestId("estimates-warnings")).toContainText(`Есть зависимости от задач вне выбранной области (${upstreamId}).`);
+  await expect(page.getByTestId("project-estimates")).not.toContainText("Depends on items outside this scope");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("estimates-summary-calendar")).toContainText(`Depends on items outside this scope (${upstreamId}).`);
 
   await projectButton(page, delta).click();
   await page.getByTestId("project-more").click(); await page.getByTestId("project-page-estimates").click();

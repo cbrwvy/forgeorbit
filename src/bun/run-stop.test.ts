@@ -23,16 +23,17 @@ case "$1" in
 esac
 if [ "$1" = "exec" ]; then
   n=$(ls "${PIDS}" | wc -l | tr -d ' ')
-  echo $$ > "${PIDS}/$((n + 1)).pid"
   echo "$@" >> "${ARGV}"
   behavior=$(head -n 1 "${BEHAVIOR}")
   tail -n +2 "${BEHAVIOR}" > "${BEHAVIOR}.tmp" && mv "${BEHAVIOR}.tmp" "${BEHAVIOR}"
   cat > /dev/null
+  # Publish readiness only after the stub can survive a tmux hangup.
+  if [ "$behavior" = "hold-ignore" ]; then trap '' HUP TERM; fi
+  echo $$ > "${ROOT}/ready-$$" && mv "${ROOT}/ready-$$" "${PIDS}/$((n + 1)).pid"
   echo '{"type":"thread.started","thread_id":"stub-thread"}'
   case "$behavior" in
-    hold) while :; do sleep 1; done;;
+    hold|hold-ignore) while :; do sleep 1; done;;
     write-hold) mkdir -p src && printf 'export const partial = 1;\n' > src/clamp.ts; while :; do sleep 1; done;;
-    hold-ignore) trap '' HUP TERM; while :; do sleep 1; done;;
     finish-slow) sleep 0.4;;
   esac
   echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"<qc_verdict>PASS</qc_verdict><qc_summary>ok</qc_summary><qc_findings>[]</qc_findings><qc_feedback>none</qc_feedback>"}}'
@@ -84,6 +85,7 @@ const pidFiles = () => readdirSync(PIDS).sort((a, b) => Number(a.split(".")[0]) 
 async function nextPid(known: number): Promise<number> {
   await until(() => pidFiles().length > known, 20_000, "the stub process to start");
   const pid = Number(readFileSync(path.join(PIDS, pidFiles()[known]!), "utf8").trim());
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid stub process ID");
   spawned.push(pid);
   return pid;
 }

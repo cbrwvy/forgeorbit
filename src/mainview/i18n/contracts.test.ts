@@ -1,8 +1,9 @@
 import { filesSentCopy, shouldNotifyOsFilesSent } from "../lib/files-sent-notify";
 import { staticLabel } from "./presentation";
+import { resourceConflictText } from "../lib/portfolio";
 import { moneyInput, moneyLabel, parseMoney } from "../lib/accounts";
 import { afterEach, expect, test } from "bun:test";
-import { localeStore } from "./core";
+import { countLabel, localeStore, t } from "./core";
 import * as view from "./options";
 import * as canonical from "../../shared/types";
 import { mergeModelOptions } from "./model-options";
@@ -10,6 +11,40 @@ import { mergeModelOptions as canonicalMerge } from "../../shared/model-options"
 import { buildPreflightBody, buildStartBody, canConfirm, EMPTY_EXECUTION_DRAFT } from "../lib/employee-execution";
 const choose = (locale: "en" | "ru") => localeStore.choose(locale, async () => {});
 afterEach(() => choose("en"));
+
+test("percentage usage is localized without guessing capacity or rewriting evidence", async () => {
+  const notice = {
+    code: "quota-percent-not-capacity",
+    resourceId: "harness:example",
+    explanation: "Quota for harness:example is only a used-percent meter. Feasibility of the plan cannot be confirmed from it.",
+  } as const;
+  await choose("ru");
+  expect(resourceConflictText(notice)).toContain("Для harness:example известен только процент использования квоты.");
+  expect(resourceConflictText({ ...notice, explanation: "Custom note" })).toBe("Custom note");
+  await choose("en");
+  expect(resourceConflictText(notice)).toBe(notice.explanation);
+});
+
+test("backup scope uses the full file count once in both languages", async () => {
+  const scope = (count: number) => t("backup.create_scope_body", { files: countLabel(count, "file"), size: "5 MB" });
+  await choose("ru");
+  expect(scope(2)).toBe("2 файла · около 5 MB");
+  expect(scope(11)).toBe("11 файлов · около 5 MB");
+  expect(scope(21)).toBe("21 файл · около 5 MB");
+  await choose("en");
+  expect(scope(1)).toBe("1 file · about 5 MB");
+  expect(scope(2)).toBe("2 files · about 5 MB");
+});
+
+test("Russian project and workspace controls use the labels shown in the UI", async () => {
+  await choose("ru");
+  expect(t("settings.new_task_pinned")).toContain(t("common.new_task"));
+  expect(t("settings.new_task_pinned_hint")).not.toContain("New task");
+  expect(t("settings.layers.estop")).toBe("Экстренная остановка");
+  expect(t("project_rules.effect_hint")).not.toContain("run");
+  expect(t("handsoff.covers")).toContain(t("tasks.backlog"));
+  expect(t("handsoff.covers")).toContain(t("live.step.inbox"));
+});
 
 test("locale changes only option labels; all Runtime IDs, ordering and eligibility stay canonical", async () => {
   for (const locale of ["ru", "en"] as const) {

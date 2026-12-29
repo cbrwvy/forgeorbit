@@ -2,7 +2,7 @@ import { availabilityText, quotaOriginText } from "@/lib/status-presenters";
 import { shortenPath } from "@/lib/path-display";
 import { PageHeader } from "../PageHeader";
 import { codeLabel } from "@/i18n/presentation";
-import { intlLocale, t as tr } from "@/i18n/core";
+import { intlLocale, t as tr, translate } from "@/i18n/core";
 
 import { I18nText, useLocale as useUILocale } from "@/i18n/react";
 /**
@@ -33,6 +33,7 @@ import {
   formatPortfolioMoney,
   isCurrentPortfolioRequest,
   isPortfolioRefreshEvent,
+  resourceConflictText,
   sortComparison,
   type PortfolioFilter,
   type PortfolioSort,
@@ -287,7 +288,7 @@ function DashboardBody({
       )}
       {payload.adapterWarnings.length > 0 && (
         <ul className="flex flex-col gap-1 text-xs text-muted-foreground" data-testid="portfolio-warnings">
-          {payload.adapterWarnings.slice(0, 8).map((warning) => <li key={warning}>{warning}</li>)}
+          {payload.adapterWarnings.slice(0, 8).map((warning) => <li key={warning}>{accountWarning(warning, payload.accountResources)}</li>)}
         </ul>
       )}
 
@@ -380,7 +381,7 @@ function DashboardBody({
                 <p className="text-xs"><I18nText id="portfolio.quota" />{" "}{quotaLabel(resource.quota)}</p>
                 {view?.warnings.filter((warning) => warning !== UNIDENTIFIED_ACCOUNT_WARNING).map((warning) => <p key={warning} className="text-xs text-muted-foreground">{warning}</p>)}
                 {conflicts.map((conflict) => (
-                  <p key={conflict.id} className="text-xs">{conflict.class}: {conflict.explanation}</p>
+                  <p key={conflict.id} className="text-xs">{conflict.class === "insufficient-data" ? tr("portfolio.insufficient_data") : conflict.class}: {resourceConflictText(conflict)}</p>
                 ))}
                 <label className="mt-2 flex items-center gap-2 text-xs"><I18nText id="portfolio.hypothetical_concurrency" />{" "}<input
                     className="w-20 rounded-md border bg-transparent px-2 py-1"
@@ -628,8 +629,20 @@ function EstimateItem({ label, value, note }: { label: string; value: string; no
 /** Canonical sentence from `shared/portfolio/resources.ts`; shown once above the list instead of once per resource. */
 const UNIDENTIFIED_ACCOUNT_WARNING = "The account behind this harness is not identified. It may share an account with another harness, so shared capacity is unknown.";
 
+function accountWarning(warning: string, resources: Payload["accountResources"]): string {
+  for (const { account } of resources?.accounts ?? []) {
+    const params = { account: account.id };
+    if (warning === translate("en", "portfolio.account_declared", params)) return tr("portfolio.account_declared", params);
+  }
+  return warning;
+}
+
 function quotaLabel(quota: PortfolioSnapshotInput["resources"][number]["quota"]): string {
-  if (quota.kind === "unknown") return tr("common.unknown_c1c4dc", { p0: quota.reason === "No valid stored quota snapshot." ? tr("m0.portfolio.noQuotaSnapshot") : String(quota.reason) });
+  if (quota.kind === "unknown") {
+    const reason = quota.reason === "No valid stored quota snapshot." ? tr("m0.portfolio.noQuotaSnapshot")
+      : quota.reason === translate("en", "portfolio.no_single_quota") ? tr("portfolio.no_single_quota") : String(quota.reason);
+    return tr("common.unknown_c1c4dc", { p0: reason });
+  }
   if (quota.kind === "percent-used") return tr("common.used_not_remaining_capacity", { p0: String(quota.usedPercent) });
   if (quota.kind === "remaining") return tr("common.remaining", { p0: String(quota.remaining), p1: String(quota.unit) });
   if (quota.kind === "exhausted") return tr("common.exhausted");

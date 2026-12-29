@@ -1,4 +1,5 @@
 import { useLocale as useUILocale } from "@/i18n/react";
+import { t } from "@/i18n/core";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 import { RUN_PANEL_DEFAULT_WIDTH } from "@/lib/panel-width";
 import { useTheme } from "../theme-provider.tsx";
@@ -23,6 +24,7 @@ export function Toaster({ panelOpen = false, ...props }: Props) {
   const { resolved } = useTheme();
   return (
     <Sonner
+      containerAriaLabel={t("tasks.notifications")}
       theme={resolved}
       position="top-right"
       // Clears the 40px header so toasts don't sit on top of the Settings

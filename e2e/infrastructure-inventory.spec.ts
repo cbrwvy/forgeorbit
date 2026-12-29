@@ -63,6 +63,13 @@ test("inventory create, relations, archive, knowledge, and responsive layout", a
   await expect(page.getByTestId("infrastructure-empty")).toBeVisible();
   await expect(page.getByTestId("infrastructure-inventory")).not.toContainText("Online");
 
+  await page.keyboard.press("Alt+Shift+L");
+  for (const id of ["infrastructure-domains", "infrastructure-providers", "infrastructure-costs"]) {
+    await expect(page.getByTestId(id).locator("p")).toHaveText("Не записано");
+  }
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.getByTestId("infrastructure-status-note")).toContainText("Not verified");
+
   const longName = `Shared staging fixture ${"north ".repeat(6)}`.trim();
   await page.getByTestId("infrastructure-create").click();
   await expect(page.getByTestId("resource-form-name")).toBeFocused();

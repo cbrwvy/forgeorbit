@@ -157,6 +157,9 @@ async function getExtractor(): Promise<ExtractorFn | null> {
       env.allowRemoteModels = false;
       env.allowLocalModels = true;
       env.localModelPath = root;
+      // Bun cannot start the blob URL workers used by multithreaded ONNX WASM.
+      // Keep the fallback in-process without changing native CPU threading.
+      env.backends.onnx.wasm.numThreads = 1;
 
       const extractor = (await pipeline("feature-extraction", DEFAULT_EMBEDDING_MODEL, {
         quantized: true,

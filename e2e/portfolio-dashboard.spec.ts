@@ -95,6 +95,45 @@ test("empty portfolio, project cards, metrics, and navigation", async ({ page, r
   await expect(page.getByTestId("portfolio-dashboard")).toHaveCount(0);
 });
 
+test("Needs you and Portfolio localize quota and concurrency gaps without changing resource IDs", async ({ page, request, freshBackend: backend }) => {
+  const project = await registerProject(request, backend, "Planning");
+  await createTask(request, backend, "First", project, "backlog");
+  await createTask(request, backend, "Second", project, "backlog");
+  // Bind a different harness so the tasks continue to share one unambiguous resource.
+  const account = await request.post(`${backend.apiBase}/account-core/accounts`, {
+    headers: auth(backend), data: { provider: "openai", displayName: "Planning fixture" },
+  });
+  expect(account.ok(), await account.text()).toBeTruthy();
+  const { id } = await account.json() as { id: string };
+  const binding = await request.post(`${backend.apiBase}/account-core/accounts/${id}/harnesses`, {
+    headers: auth(backend), data: { harnessId: "codex" },
+  });
+  expect(binding.ok(), await binding.text()).toBeTruthy();
+  await gotoApp(page, backend.bootBase);
+  await page.getByTestId("workspace-attention").click();
+  const needs = page.getByTestId("attention-resources");
+  await expect(needs).toContainText("Concurrency for harness:claude-code is unknown");
+  await expect(needs).toContainText("Quota for harness:claude-code is unknown");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  const concurrency = "Для harness:claude-code неизвестен лимит одновременных запусков.";
+  const quota = "Квота для harness:claude-code неизвестна.";
+  await expect(needs).toContainText(concurrency);
+  await expect(needs).toContainText(quota);
+  await page.getByTestId("attention-open-portfolio").click();
+  for (const section of ["portfolio-attention", "portfolio-resources"]) {
+    await expect(page.getByTestId(section)).toContainText(concurrency);
+    await expect(page.getByTestId(section)).toContainText(quota);
+    await expect(page.getByTestId(section)).not.toContainText(/insufficient-data:|Concurrency for|Quota for/);
+  }
+  const warnings = page.getByTestId("portfolio-warnings");
+  await expect(warnings).toContainText(`Аккаунт ${id} указан пользователем. Привязки не переключают аккаунт для выполнения задач.`);
+  await expect(page.getByTestId("portfolio-resource").filter({ hasText: id })).toContainText("Единая квота аккаунта не определена.");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(warnings).toContainText(`Account ${id} is user-declared. Bindings do not switch execution accounts.`);
+  await expect(page.getByTestId("portfolio-resources")).toContainText("insufficient-data: Quota for harness:claude-code is unknown");
+});
+
 test("what-if exclusion is local and comparison sorting does not refetch", async ({ page, request, freshBackend: backend }) => {
   const alpha = await registerProject(request, backend, "Alpha Portfolio");
   const beta = await registerProject(request, backend, "Beta Portfolio");

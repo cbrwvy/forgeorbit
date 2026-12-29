@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard, openTopbarMore } from "./helpers";
+import { gotoApp, gotoBoard, openTopbarMore } from "./helpers";
 
 /**
  * E2e coverage for the pipelines canvas editor (docs/plans/pipelines.md
@@ -199,6 +199,22 @@ test.afterAll(async ({ backend }) => {
       () => {},
     );
   }
+});
+
+test("new pipeline step names are distinct in Russian", async ({ page, request, freshBackend: backend }) => {
+  const saved = await request.put(`${backend.apiBase}/preferences/locale`, {
+    headers: auth(backend), data: { value: "ru" },
+  });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await gotoApp(page, backend.bootBase);
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await (await pipelinesButton(page)).click();
+  await page.getByTestId("pipelines-new").click();
+  const editor = page.getByTestId("pipeline-editor");
+  await expect(editor).toBeVisible();
+  await editor.getByTestId("pipeline-add-step").click();
+  await editor.getByTestId("pipeline-add-step").click();
+  await expect(editor.getByTestId("pipeline-step-node")).toContainText(["Новый шаг", "Новый шаг 2", "Новый шаг 3"]);
 });
 
 test.describe("pipelines editor", () => {

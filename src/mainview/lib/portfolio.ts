@@ -1,4 +1,4 @@
-import { intlLocale, t as tr } from "@/i18n/core";
+import { intlLocale, t as tr, translate } from "@/i18n/core";
 
 /**
  * Portfolio dashboard view-model (FO-008B).
@@ -220,12 +220,21 @@ function pageFor(signal: string, source: string): ProjectSurfacePage {
   return "board";
 }
 
+/** Only replace canonical resource notices. Keep other diagnostic text verbatim. */
+export function resourceConflictText({ code, resourceId, explanation }: Pick<ResourceConflict, "code" | "resourceId" | "explanation">): string {
+  if (!resourceId || (code !== "concurrency-unknown" && code !== "quota-unknown" && code !== "quota-percent-not-capacity")) return explanation;
+  const key = `portfolio.${code}` as const;
+  const params = { resource: resourceId };
+  return explanation === translate("en", key, params) ? tr(key, params) : explanation;
+}
+
 function conflictLink(conflict: ResourceConflict): AttentionLink {
   return {
     id: conflict.id,
     projectId: conflict.projectIds[0] ?? "",
-    title: conflict.class === "confirmed" ? tr("common.resource_conflict") : tr("common.resource_data_missing"),
-    detail: conflict.explanation,
+    // Needs you caches these links until it unmounts. Read the locale on render.
+    get title() { return conflict.class === "confirmed" ? tr("common.resource_conflict") : tr("common.resource_data_missing"); },
+    get detail() { return resourceConflictText(conflict); },
     page: "portfolio",
     taskId: null,
   };

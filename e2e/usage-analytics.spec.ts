@@ -24,6 +24,26 @@ async function openProjectAnalytics(page: Page, workdir: string) {
   if ((await details.getAttribute("open")) === null) await details.locator("summary").first().click();
 }
 
+test("the cost forecast never presents planned roles as real runs", async ({ page, request, freshBackend: backend }) => {
+  const workdir = await mkdtemp(path.join(backend.dataDir, "planned-"));
+  const headers = { authorization: `Bearer ${backend.apiToken}` };
+  const registration = await request.post(`${backend.apiBase}/projects`, { headers, data: { path: workdir, name: "Planning" } });
+  expect(registration.ok()).toBe(true);
+  const task = await request.post(`${backend.apiBase}/tasks`, {
+    headers, data: { title: "Unstarted", workdir, prompt: "Plan only", isolation: "none", agent: "codex" },
+  });
+  expect(task.ok()).toBe(true);
+  await gotoApp(page, backend.bootBase);
+  await openProjectAnalytics(page, workdir);
+  await expect(page.getByTestId("project-analytics-nothing-recorded")).toBeVisible();
+  const forecast = page.getByTestId("project-analytics-forecast");
+  await expect(forecast).toContainText("Role estimates with unknown cost");
+  await expect(forecast).not.toContainText("Real runs");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(forecast).toContainText("Оценки по ролям с неизвестной стоимостью");
+  await expect(forecast).not.toContainText("Реальные запуски");
+});
+
 test("Owner estimates a Backlog task and inspects recorded actuals without running a model", async ({ page, request, freshBackend: backend }) => {
   const workdir = await mkdtemp(path.join(backend.dataDir, "usage-project-"));
   const headers = { authorization: `Bearer ${backend.apiToken}` };

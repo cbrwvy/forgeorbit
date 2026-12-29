@@ -1,4 +1,4 @@
-import { t as tr } from "@/i18n/core";
+import { countLabel, t as tr } from "@/i18n/core";
 import { useLocale as useUILocale } from "@/i18n/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -1334,7 +1334,7 @@ export function BackupRecoverySection() {
                   <dd data-testid="backup-estimated-scope">
                     {scope
                       ? tr("backup.create_scope_body", {
-                          files: String(scope.files),
+                          files: countLabel(scope.files, "file"),
                           size: formatByteSize(scope.bytes),
                         })
                       : "—"}

@@ -110,10 +110,12 @@ function keyboardLayerOpen(): boolean {
 
 function uniqueStepName(existing: PipelineStep[]): string {
   const used = new Set(existing.map((s) => s.name.trim().toLowerCase()));
-  if (!used.has("new step")) return tr("common.new_step");
+  let name = tr("common.new_step");
   let n = 2;
-  while (used.has(`new step ${n}`)) n += 1;
-  return tr("common.new_step_f0d1dc", { p0: String(n) });
+  while (used.has(name.toLowerCase())) {
+    name = tr("common.new_step_f0d1dc", { p0: String(n++) });
+  }
+  return name;
 }
 
 /** Single-edge counterpart of `toFlowEdges` — used whenever the editor adds
@@ -134,7 +136,7 @@ function edgeToFlow(edge: PipelineEdge, onDelete: (edgeId: string) => void): Ste
 }
 
 function blankGraph(): { graph: PipelineGraph; step: PipelineStep } {
-  const step = newStep({ position: { x: 0, y: 0 } });
+  const step = newStep({ name: uniqueStepName([]), position: { x: 0, y: 0 } });
   return { graph: { steps: [step], edges: [], startStepId: step.id }, step };
 }
 

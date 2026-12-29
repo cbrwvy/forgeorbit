@@ -26,3 +26,18 @@ test("FO-011E project settings preview effective knowledge context", async ({ pa
   await page.getByTestId("project-knowledge-effective-preview").click();
   await expect(page.getByTestId("project-knowledge-effective-list")).toBeVisible();
 });
+
+test("the project knowledge boundary follows the UI language", async ({ page, request, freshBackend: backend }) => {
+  const projectPath = await registerProject(request, backend, "Boundary");
+  await gotoApp(page, backend.bootBase);
+  await page.locator(`[data-testid="project-nav-item"][data-path="${projectPath}"]`).click();
+  await page.getByTestId("project-more").click();
+  await page.getByTestId("project-page-knowledge").click();
+  const note = page.getByTestId("knowledge-scope");
+  await expect(note).toContainText("This page does not send notes to a model.");
+  await page.keyboard.press("Alt+Shift+L");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+  await expect(note).toContainText("Эта страница не отправляет заметки модели");
+  await expect(note).not.toContainText("A project manager may later receive");
+  await expect(page.getByRole("region", { name: /Уведомления/ })).toBeAttached();
+});

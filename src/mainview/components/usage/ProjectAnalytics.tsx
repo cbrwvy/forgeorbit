@@ -120,8 +120,8 @@ export function ProjectAnalytics({
               <Fact label={t("usage.cost")} value={forecast.cost.totals.length
                 ? forecast.cost.totals.map((row) => `${t(`usage.${row.kind}` as TranslationKey)} ${money(row)}`).join(" · ")
                 : unknown()} />
-              <Fact label={t("usage.unknownCost")} value={number(forecast.cost.unknown)} />
-              <Fact label={t("usage.subscription")} value={number(forecast.cost.subscription)} />
+              <Fact label={t("analytics.project.unpricedRoles")} value={number(forecast.cost.unknown)} />
+              <Fact label={t("analytics.project.subscriptionRoles")} value={number(forecast.cost.subscription)} />
             </dl>
           )}
           {forecastForeign > 0 && <p className="text-sm text-warning">{t("analytics.project.foreign")}</p>}

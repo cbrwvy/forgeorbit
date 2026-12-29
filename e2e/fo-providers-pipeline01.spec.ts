@@ -5,6 +5,11 @@ import { expect, test } from "./fixtures";
 import { gotoApp, openExecutionPlans, openProjectAnalytics, openSettingsGeneral } from "./helpers";
 
 test("Owner navigation shows why live launch is unavailable and starts no provider", async ({ page, backend, request }) => {
+  const launches: string[] = [];
+  page.on("request", (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === "POST" && /\/(?:start|qc\/reviews|execute)\/?$/.test(pathname)) launches.push(pathname);
+  });
   await gotoApp(page, backend.bootBase);
   const dialog = await openSettingsGeneral(page);
   await dialog.getByTestId("settings-nav-providers").click();
@@ -25,12 +30,13 @@ test("Owner navigation shows why live launch is unavailable and starts no provid
   expect(registered.ok(), await registered.text()).toBeTruthy();
   await openProjectAnalytics(page, dir);
   await expect(page.getByTestId("usage-page")).toBeVisible();
-  await expect(page.getByTestId("usage-live-launch")).toContainText("does not start a process");
+  await expect(page.getByTestId("usage-live-launch")).toContainText("Opening this screen sends no model request.");
   await page.getByTestId("usage-tab-analytics").click();
   await expect(page.getByTestId("usage-live-launch")).toBeVisible();
   await openExecutionPlans(page);
   await expect(page.getByTestId("mission-control-page")).toBeVisible();
   await page.keyboard.press("Escape");
+  expect(launches).toEqual([]);
 
   const tasks = await request.get(`${backend.apiBase}/tasks`, { headers: { authorization: `Bearer ${backend.apiToken}` } });
   expect(tasks.ok()).toBeTruthy();

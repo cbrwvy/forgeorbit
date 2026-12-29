@@ -290,15 +290,15 @@ export function InfrastructureInventory({
           </p>
         )}
         <section className="glass-surface grid grid-cols-1 gap-3 rounded-xl border p-4 md:grid-cols-2 xl:grid-cols-4">
-          <Summary title={tr("projects.domains")} testId="infrastructure-domains" empty="No domain records.">
+          <Summary title={tr("projects.domains")} testId="infrastructure-domains">
             {domains.map((domain) => (
               <li key={domain.id} className="break-words" title={domain.hostname ?? domain.name}>{domain.name}{domain.hostname ? ` · ${domain.hostname}` : ""}</li>
             ))}
           </Summary>
-          <Summary title={tr("projects.providers")} testId="infrastructure-providers" empty="No provider is recorded.">
+          <Summary title={tr("projects.providers")} testId="infrastructure-providers">
             {providerRows.map((row) => <li key={row.name} className="break-words">{row.name} · {row.resourceIds.length}</li>)}
           </Summary>
-          <Summary title={tr("projects.known_costs")} testId="infrastructure-costs" empty="No cost is recorded.">
+          <Summary title={tr("projects.known_costs")} testId="infrastructure-costs">
             {knownCosts.map((cost) => (
               <li key={cost.resourceId} className="break-words">{cost.name}: {formatRecordedCost(cost.amount, cost.currency)}</li>
             ))}
@@ -652,14 +652,14 @@ function EnvironmentControls({
   );
 }
 
-function Summary({ title, testId, empty, children }: { title: string; testId: string; empty: string; children: ReactNode }) {
+function Summary({ title, testId, children }: { title: string; testId: string; children: ReactNode }) {
   useUILocale();
   const items = Array.isArray(children) ? children.filter(Boolean) : [children];
   const present = items.some((item) => item);
   return (
     <div data-testid={testId} className="min-w-0">
       <h3 className="text-xs font-semibold">{title}</h3>
-      {present ? <ul className="mt-1 space-y-1 text-sm">{children}</ul> : <p className="mt-1 text-sm text-muted-foreground">{empty}</p>}
+      {present ? <ul className="mt-1 space-y-1 text-sm">{children}</ul> : <p className="mt-1 text-sm text-muted-foreground"><I18nText id="projects.not_recorded" /></p>}
     </div>
   );
 }
