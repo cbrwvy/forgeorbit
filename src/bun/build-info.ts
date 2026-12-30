@@ -3,7 +3,7 @@ import path from "node:path";
 import pkg from "../../package.json" with { type: "json" };
 import { macBundleVersion, validateBuildMetadata, type AppBuildInfo, type BuildMetadata } from "../shared/release-version.ts";
 import { migrations } from "./migrations/index.ts";
-import { updatesEnabled } from "./update-policy.ts";
+import { nativeUpdateBlockReason, updatesEnabled } from "./update-policy.ts";
 
 export type { AppBuildInfo };
 
@@ -11,7 +11,7 @@ export function packagedBuildMetadataPath(execPath = process.execPath): string {
   return path.join(path.dirname(execPath), "../Resources/forgeorbit-build.json");
 }
 
-function readPackagedMetadata(metadataPath: string): BuildMetadata | null {
+export function readPackagedMetadata(metadataPath = packagedBuildMetadataPath()): BuildMetadata | null {
   try {
     const raw = JSON.parse(readFileSync(metadataPath, "utf8"));
     return validateBuildMetadata(raw);
@@ -45,6 +45,6 @@ export function readBuildInfo(options: {
     localBuild: metadata?.localBuild === true,
     builtAt: metadata?.builtAt ?? null,
     migrationCeiling: migrations.at(-1)?.id ?? null,
-    updatesEnabled: updatesEnabled(options.env ?? process.env),
+    updatesEnabled: updatesEnabled(options.env ?? process.env) && !nativeUpdateBlockReason(metadata),
   };
 }

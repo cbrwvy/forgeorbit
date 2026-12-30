@@ -1,8 +1,10 @@
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createOfflineMacosBoundary, offlineBoundaryRequest } from "./macos-offline-boundary.ts";
 
-const root = mkdtempSync("/private/tmp/fo-deepseek03-policy-");
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-deepseek03-policy-")));
 const project = root + "/project", scratch = root + "/scratch", runtime = root + "/runtime";
 for (const p of [project, scratch, runtime]) mkdirSync(p, { mode: 0o700 });
 const bin = runtime + "/probe";

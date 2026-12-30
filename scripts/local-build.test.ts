@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { localPlist, verifyLocalStyles } from "./local-app.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { validateBuildMetadata, type BuildMetadata } from "../src/shared/release-version.ts";
 import { stableBuildGates } from "./stable-build-gates.ts";
 
@@ -21,7 +23,7 @@ test("personal package remains dev with production identity and cannot enter sta
   expect(() => stableBuildGates(local, { codesign: false, notarize: false }, {})).toThrow();
 });
 test("package acceptance refuses missing or unprocessed Tailwind output", () => {
-  const root = mkdtempSync("/private/tmp/fo-local-css-");
+  const root = mkdtempSync(path.join(tmpdir(), "fo-local-css-"));
   writeFileSync(root + "/index.html", '<link rel="stylesheet" href="/style.css">');
   writeFileSync(root + "/style.css", "@tailwind utilities; body{@apply bg-background}");
   expect(() => verifyLocalStyles(root)).toThrow("Unprocessed");
@@ -41,7 +43,7 @@ test("local names are restamped before sealing while version, executable and ide
 test("production URL-scheme dictionaries do not capture top-level version/display fields", async () => {
   const { patchBundleInfoPlist } = await import("./macos-bundle-metadata.ts");
   const { spawnSync } = await import("node:child_process");
-  const root = mkdtempSync("/private/tmp/fo-local-plist-");
+  const root = mkdtempSync(path.join(tmpdir(), "fo-local-plist-"));
   const nested = '<plist><dict><key>CFBundleName</key><string>ForgeOrbit</string><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>forgeorbit</string><string>agetor</string></array></dict></array></dict></plist>';
   writeFileSync(root + "/Info.plist", patchBundleInfoPlist(nested, "1.0.3", 4));
   const result = spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", root + "/Info.plist"], { encoding: "utf8" });

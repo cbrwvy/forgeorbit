@@ -5,7 +5,7 @@ import path from "node:path";
 import { assertNativeQaEnvironment, nativeQaRuntimeEnv, NATIVE_QA_STUB } from "./native-qa-environment.ts";
 
 function fixture() {
-  const root = realpathSync(mkdtempSync(path.join("/private/tmp", "fo013a-qa-gate-")));
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo013a-qa-gate-")));
   const data = path.join(root, "data");
   const home = path.join(data, "home");
   mkdirSync(home, { recursive: true });
@@ -24,6 +24,15 @@ test("a guarded QA build accepts its audited isolated environment", () => {
   const { root, env } = fixture();
   expect(() => assertNativeQaEnvironment(root, env)).not.toThrow();
   expect(() => assertNativeQaEnvironment(root, { ...env, FORGEORBIT_BROWSER_ALLOW_LOOPBACK_FIXTURE: "1", PLAYWRIGHT_BROWSERS_PATH: root })).not.toThrow();
+});
+
+test("the harness cannot pre-supply metadata owned by the v2 launcher", () => {
+  const { root, env } = fixture();
+  const pid = { ELECTROBUN_LAUNCHER_PID: String(process.ppid) };
+  const installation = { ELECTROBUN_INSTALL_ROOT_NAME: "dev" };
+  for (const patch of [pid, installation, { ...pid, ...installation }]) {
+    expect(() => assertNativeQaEnvironment(root, { ...env, ...patch })).toThrow("inherited environment extensions");
+  }
 });
 
 test("browser loopback override and playwright browsers path fail closed on invalid values", () => {

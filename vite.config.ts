@@ -1,14 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
-import { electrobunViewSecurity } from "./scripts/electrobun-rpc-security.ts";
+import { verifiedView } from "./scripts/electrobun-sdk.ts";
 
 export default defineConfig({
-  plugins: [electrobunViewSecurity(), react()],
+  plugins: [react()],
   root: "src/mainview",
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "src/mainview"),
+      "electrobun/view": verifiedView(import.meta.dirname),
+      "@": path.resolve(import.meta.dirname, "src/mainview"),
     },
   },
   build: {

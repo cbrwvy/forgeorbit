@@ -1,5 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { expect, test } from "bun:test";
 import {
   relativeChromiumExecutablePath,
@@ -62,7 +63,7 @@ test("dynamically resolves expected Chromium revision and version without hardco
 });
 
 test("validates a healthy mock arm64 Chromium bundle", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-test-valid-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-test-valid-")));
   try {
     const execPath = createMockBundle(tmp, "1234", { fakeArch: "arm64", chmod: 0o755 });
     const result = validateChromiumExecutable(execPath, "1234", tmp);
@@ -74,7 +75,7 @@ test("validates a healthy mock arm64 Chromium bundle", () => {
 
 // Case 1: Bundled executable missing
 test("Case 1: bundled executable missing fails clearly", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-case1-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case1-")));
   try {
     const execPath = createMockBundle(tmp, "1234", { missingBinary: true });
     const result = validateChromiumExecutable(execPath, "1234", tmp);
@@ -87,7 +88,7 @@ test("Case 1: bundled executable missing fails clearly", () => {
 
 // Case 2: Browser revision mismatch
 test("Case 2: browser revision mismatch fails clearly", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-case2-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case2-")));
   try {
     // Bundle built for 9999, but expected is 1234
     const execPath = createMockBundle(tmp, "9999");
@@ -101,7 +102,7 @@ test("Case 2: browser revision mismatch fails clearly", () => {
 
 // Case 3: Invalid executable permissions
 test("Case 3: non-executable file permissions fail clearly", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-case3-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case3-")));
   try {
     const execPath = createMockBundle(tmp, "1234", { chmod: 0o644 });
     const result = validateChromiumExecutable(execPath, "1234", tmp);
@@ -114,9 +115,9 @@ test("Case 3: non-executable file permissions fail clearly", () => {
 
 // Case 4: Invalid resource path
 test("Case 4: invalid resource path escaping root fails clearly", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-case4-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case4-")));
   try {
-    const other = mkdtempSync("/private/tmp/fo-browser-case4-other-");
+    const other = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case4-other-")));
     try {
       const execPath = createMockBundle(other, "1234");
       const result = validateChromiumExecutable(execPath, "1234", tmp);
@@ -132,7 +133,7 @@ test("Case 4: invalid resource path escaping root fails clearly", () => {
 
 // Case 5: Unsupported architecture
 test("Case 5: unsupported CPU architecture (x86_64) or invalid Mach-O magic fails clearly", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-case5-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case5-")));
   try {
     // 5a: x86_64 architecture
     const execX86 = createMockBundle(tmp, "1234", { fakeArch: "x86_64" });
@@ -152,8 +153,8 @@ test("Case 5: unsupported CPU architecture (x86_64) or invalid Mach-O magic fail
 
 // Case 6: Corrupted or incomplete bundle
 test("Case 6: corrupted or incomplete bundle fails clearly", () => {
-  const tmpA = mkdtempSync("/private/tmp/fo-browser-case6a-");
-  const tmpB = mkdtempSync("/private/tmp/fo-browser-case6b-");
+  const tmpA = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case6a-")));
+  const tmpB = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case6b-")));
   try {
     // 6a: missing Frameworks
     const execNoFw = createMockBundle(tmpA, "1234", { corruptFramework: true });
@@ -174,7 +175,7 @@ test("Case 6: corrupted or incomplete bundle fails clearly", () => {
 
 // Case 7: Browser process fails to start cleans up profile directory completely
 test("Case 7: browser launch failure cleans up temporary profile directory without leaks", async () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-case7-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-case7-")));
   try {
     // Script that immediately exits 1
     const failingScript = path.join(tmp, "failing-browser.sh");
@@ -205,7 +206,7 @@ test("Case 7: browser launch failure cleans up temporary profile directory witho
 });
 
 test("resolveChromiumRuntime strictly fails with 503 browser_runtime_unavailable under test override when invalid", () => {
-  const tmp = mkdtempSync("/private/tmp/fo-browser-test-override-");
+  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-browser-test-override-")));
   const prevOverride = process.env.FORGEORBIT_CHROMIUM_DIR;
   try {
     process.env.FORGEORBIT_CHROMIUM_DIR = tmp; // empty dir without chromium

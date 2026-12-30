@@ -1,16 +1,10 @@
-/**
- * Reading Electrobun's native Open-panel answer. `Utils.openFileDialog`
- * returns the panel's paths joined with "," and split back on "," — so a
- * picked path that itself contains a comma ("Backups, 2026") arrives in
- * pieces. These helpers put such a path back together.
- *
- * The "," separator is Electrobun's own (verified in the 1.18.1 native
- * library, `package.json` pins `^1.18.1`). If an upgrade changes how the
- * answer is joined — another separator, or a real array — these helpers and
- * `native-pick.test.ts` need to follow.
- */
 import { existsSync } from "node:fs";
 import path from "node:path";
+
+/** Electrobun 2 decodes a JSON array. Its path boundaries are authoritative,
+ * even if a different file happens to exist at two paths joined by a comma.
+ * Bare arrays are accepted from older injected bridges that split on commas. */
+export type DialogSelection = { paths: readonly string[] } | readonly string[];
 
 /**
  * The one path a single-selection panel picked, or null when it was
@@ -18,7 +12,11 @@ import path from "node:path";
  * chosen. A relative answer isn't a pick. The answer is never trimmed: a
  * folder name may end in a space.
  */
-export function singlePickedPath(picks: readonly string[]): string | null {
+export function singlePickedPath(picks: DialogSelection): string | null {
+  if ("paths" in picks) {
+    const [selected] = picks.paths;
+    return picks.paths.length === 1 && selected && path.isAbsolute(selected) ? selected : null;
+  }
   const joined = picks.join(",");
   return joined.length > 0 && path.isAbsolute(joined) ? joined : null;
 }
@@ -39,7 +37,8 @@ export function singlePickedPath(picks: readonly string[]): string | null {
  * of `/d/Backups` beside it would span two listings). Empty pieces (a
  * cancelled panel) are dropped.
  */
-export function pickedPaths(picks: readonly string[], exists: (p: string) => boolean = existsSync): string[] {
+export function pickedPaths(picks: DialogSelection, exists: (p: string) => boolean = existsSync): string[] {
+  if ("paths" in picks) return picks.paths.filter((p) => path.isAbsolute(p));
   const out: string[] = [];
   let i = 0;
   while (i < picks.length) {

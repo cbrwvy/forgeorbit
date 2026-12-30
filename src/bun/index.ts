@@ -2,7 +2,8 @@ import { recoverHeadAuto } from "./head-pm-auto.ts";
 import { writeFileSync, existsSync } from "node:fs";
 import { parentPort } from "node:worker_threads";
 import { isAbsolute } from "node:path";
-import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Updater, Utils } from "electrobun/bun";
+import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Utils } from "electrobun/main";
+import { readPackagedMetadata } from "./build-info.ts";
 import { rehydratePath } from "./login-path.ts";
 import { startApiServer, disposeActiveBackupService, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
@@ -121,11 +122,12 @@ const VITE_URL = `http://localhost:${VITE_PORT}`;
 declare const __FORGEORBIT_LOCAL_BUILD__: boolean | undefined;
 
 async function getMainViewUrl(): Promise<string> {
-  // Personal packages always load their own view, even beside a running Vite.
+  // Local, preview and QA packages always load their own view, even beside
+  // a running Vite. Selecting the view must never initialize the Core updater.
   if (typeof __FORGEORBIT_LOCAL_BUILD__ !== "undefined" && __FORGEORBIT_LOCAL_BUILD__) return "views://mainview/index.html";
   if (nativeQaRoot()) return "views://mainview/index.html";
-  const channel = await Updater.localInfo.channel();
-  if (channel === "dev") {
+  const build = readPackagedMetadata();
+  if (build?.channel === "dev" && !build.localBuild && !build.previewBuild) {
     try {
       await fetch(VITE_URL, { method: "HEAD" });
       console.log(`[agetor] HMR enabled: ${VITE_URL}`);
@@ -421,8 +423,9 @@ const native: ApiNative = {
   // Electrobun spreads `opts` over its defaults, so an explicit
   // `allowedFileTypes: undefined` would wipe its "*" default — only pass the
   // filter when a caller set one (`/bundle/pick-file` asks for "json").
-  openFileDialog: ({ allowedFileTypes, ...opts }) =>
-    Utils.openFileDialog(allowedFileTypes ? { ...opts, allowedFileTypes } : opts),
+  openFileDialog: async ({ allowedFileTypes, ...opts }) => ({
+    paths: await Utils.openFileDialog(allowedFileTypes ? { ...opts, allowedFileTypes } : opts),
+  }),
   openPath: (p) => Utils.openPath(p),
   // No Electrobun `Utils.revealPath` equivalent — spawn macOS's own
   // Finder-reveal command directly (agetor ships arm64 macOS only, so no
@@ -738,6 +741,10 @@ const windowLifecycle = makeWindowLifecycle({
       url: isHttpUrl
         ? `${url}${buildWindowHash({ port: String(API_PORT), token: API_TOKEN, theme, fontSize })}`
         : url,
+      // Native bridge messages are scoped to this view. Keep its top-level
+      // navigation on the bundled page or the selected local Vite origin.
+      navigationRules: JSON.stringify(["^*", ...(isHttpUrl
+        ? [new URL(url).origin + "/*"] : [url, url + "#*"])]),
       preload: bootGlobals,
       frame: safeFrame,
     });
@@ -788,9 +795,9 @@ Electrobun.events.on("close", (e: { data: { id: number } }) => {
 
 // macOS Dock-icon click on an already-running app fires Cocoa's
 // `applicationShouldHandleReopen:hasVisibleWindows:`, which Electrobun
-// surfaces as the "reopen" event (see node_modules/electrobun/dist/api/
-// bun/proc/native.ts setAppReopenHandler). Re-create the window if the
-// user dismissed it earlier, or raise+focus it if it's merely buried or
+// surfaces as the "reopen" event (SDK proc/native.ts setAppReopenHandler).
+// Re-create the window if the user dismissed it earlier, or raise+focus
+// it if it's merely buried or
 // minimized — createMainWindow() no-ops when a window is already
 // registered, so without the focus branch a Dock click on a minimized or
 // background window did nothing from our side. This is the modern

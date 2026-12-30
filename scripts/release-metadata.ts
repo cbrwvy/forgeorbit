@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, lstatSync, readdirSync, readlinkSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, lstatSync, readdirSync, readlinkSync, realpathSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import path from "node:path";
 import { macBundleVersion, validateBuildMetadata, validateBuildNumber, versionParts, type BuildChannel, type BuildMetadata } from "../src/shared/release-version.ts";
 
@@ -11,35 +11,78 @@ export function productIdentity(project: string): { version: string; buildNumber
   versionParts(pkg.version); validateBuildNumber(pkg.forgeorbitBuildNumber);
   return { version: pkg.version, buildNumber: pkg.forgeorbitBuildNumber };
 }
-function git(project: string, args: string[]): string {
-  const out = spawnSync("git", args, { cwd: project, encoding: "utf8" });
-  if (out.status !== 0) throw new Error("Build provenance requires a readable local Git checkout");
-  return out.stdout.trim();
+function git(project: string, args: string[], env: NodeJS.ProcessEnv): string {
+  const out = spawnSync("git", args, { cwd: project, env, encoding: "utf8" });
+  if (out.error || out.signal || out.status !== 0) throw new Error("Build provenance requires a readable local Git checkout");
+  return out.stdout.trimEnd();
 }
-export const sourcePaths = ["package.json", "bun.lock", "electrobun.config.ts", "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json", "src", "scripts", "native", "patches", "resources"];
+const requiredFiles = ["package.json", "bun.lock", "bunfig.toml", "hutch.config.ts", "electrobun.config.ts",
+  "vite.config.ts", "postcss.config.js", "tailwind.config.js", "tsconfig.json"];
+const sourceDirectories = ["src", "scripts", "native", "patches", "resources"];
+export const sourcePaths = [...requiredFiles, ...sourceDirectories];
+
+function sourceEntry(project: string, file: string) {
+  if (path.isAbsolute(file) || file.split("/").includes("..") || !sourcePaths.some(name => file === name || file.startsWith(name + "/"))) {
+    throw new Error(`Unexpected build input: ${file}`);
+  }
+  const full = path.join(project, file), stat = lstatSync(full);
+  if (!stat.isFile() || realpathSync(full) !== full) throw new Error(`Non-regular build source: ${file}`);
+  return { path: file, mode: stat.mode & 0o777, sha256: sha256(readFileSync(full)) };
+}
+type SourceEntry = ReturnType<typeof sourceEntry>;
+
+/** A plain export may carry dependencies and outputs beside the selected
+ * sources. Only the listed files are copied. Reject extra inputs under the
+ * selected directories, including ignored files and symlinks. */
+export function verifySourceCopy(project: string, entries: SourceEntry[]): void {
+  const expected = new Set(entries.map(entry => entry.path));
+  function walk(relative: string) {
+    const full = path.join(project, relative);
+    if (!lstatSync(full).isDirectory()) throw new Error(`Invalid build source directory: ${relative}`);
+    for (const item of readdirSync(full, { withFileTypes: true })) {
+      const name = path.join(relative, item.name);
+      if (item.isDirectory()) walk(name);
+      else if (!item.isFile() || !expected.has(name)) throw new Error(`Unexpected build source: ${name}`);
+    }
+  }
+  for (const dir of sourceDirectories) if (existsSync(path.join(project, dir))) walk(dir);
+  for (const entry of entries) {
+    const actual = sourceEntry(project, entry.path);
+    if (actual.mode !== entry.mode || actual.sha256 !== entry.sha256) throw new Error(`Build source differs from checkout: ${entry.path}`);
+  }
+}
+
+export function buildSources(project: string, repository: string, env: NodeJS.ProcessEnv) {
+  const repo = realpathSync(repository);
+  if (realpathSync(git(repo, ["rev-parse", "--show-toplevel"], env)) !== repo) throw new Error("Expected the source checkout root");
+  const files = new Set(git(repo, ["ls-files", "-co", "--exclude-standard", "-z", "--", ...sourcePaths], env).split("\0").filter(Boolean));
+  // An unstaged deletion is still in the index. Keep it in the dirty status,
+  // but do not resurrect the old bytes or add a nonexistent build input.
+  for (const name of git(repo, ["ls-files", "--deleted", "-z", "--", ...sourcePaths], env).split("\0")) files.delete(name);
+  for (const name of requiredFiles) if (!files.has(name)) throw new Error(`Required build input missing: ${name}`);
+  const entries = [...files].sort().map(file => sourceEntry(repo, file));
+  const root = realpathSync(project);
+  if (root !== repo) verifySourceCopy(root, entries);
+  return {
+    entries,
+    sourceRevision: git(repo, ["rev-parse", "HEAD"], env),
+    sourceDirty: Boolean(git(repo, ["status", "--porcelain", "--untracked-files=all", "--", ...sourcePaths], env)),
+    sourceTreeSHA256: sha256(json(entries)),
+  };
+}
+
 export function captureBuild(project: string, channel: BuildChannel, identifier: string): BuildMetadata {
   const product = productIdentity(project);
-  // Dev-only plain QA copies can read the existing checkout's revision/file
-  // list without creating a Git checkout/worktree. Their actual copied inputs
-  // are hashed below and are always explicitly marked dirty.
   const sourceRepository = process.env.FORGEORBIT_BUILD_SOURCE_REPOSITORY ?? project;
-  if (channel === "stable" && sourceRepository !== project) throw new Error("Stable requires the actual clean source checkout");
-  const files = git(sourceRepository, ["ls-files", "-co", "--exclude-standard", "-z", "--", ...sourcePaths]).split("\0").filter(Boolean);
-  if (existsSync(path.join(project, "electrobun.base.ts"))) files.push("electrobun.base.ts");
-  files.sort();
-  const entries = [...new Set(files)].map(file => {
-    const full = path.join(project, file), stat = lstatSync(full);
-    if (!stat.isFile()) throw new Error(`Non-regular build source: ${file}`);
-    return { path: file, mode: stat.mode & 0o777, sha256: sha256(readFileSync(full)) };
-  });
-  const sourceDirty = sourceRepository !== project || Boolean(git(project, ["status", "--porcelain", "--untracked-files=all", "--", ...sourcePaths]));
   const previewBuild = process.env.FORGEORBIT_PREVIEW_BUILD === "1";
+  if ((channel === "stable" || previewBuild) && sourceRepository !== project) throw new Error("Stable and preview builds require the actual clean source checkout");
+  const { sourceRevision, sourceDirty, sourceTreeSHA256 } = buildSources(project, sourceRepository, process.env);
   if (previewBuild && (channel !== "dev" || sourceDirty)) {
     throw new Error("Public preview builds require clean committed source on the dev channel");
   }
   return validateBuildMetadata({ schemaVersion: 1, productVersion: product.version, buildNumber: product.buildNumber,
-    macBundleVersion: macBundleVersion(product.buildNumber), sourceRevision: git(sourceRepository, ["rev-parse", "HEAD"]),
-    sourceTreeSHA256: sha256(json(entries)), sourceDirty, channel, identifier,
+    macBundleVersion: macBundleVersion(product.buildNumber), sourceRevision,
+    sourceTreeSHA256, sourceDirty, channel, identifier,
     platform: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "win" : "linux",
     arch: process.arch, builtAt: new Date().toISOString(),
     ...(process.env.FORGEORBIT_LOCAL_BUILD === "1" ? { localBuild: true as const } : {}),
@@ -56,6 +99,7 @@ export function hookMetadata(): BuildMetadata {
   const product = productIdentity(process.cwd());
   if (Boolean(m.localBuild) !== (process.env.FORGEORBIT_LOCAL_BUILD === "1") || Boolean(m.previewBuild) !== (process.env.FORGEORBIT_PREVIEW_BUILD === "1") || product.version !== m.productVersion || product.buildNumber !== m.buildNumber
     || process.env.ELECTROBUN_APP_VERSION !== m.productVersion || process.env.ELECTROBUN_APP_IDENTIFIER !== m.identifier
+    || process.env.ELECTROBUN_OS !== m.platform || process.env.ELECTROBUN_ARCH !== m.arch
     || process.env.ELECTROBUN_BUILD_ENV !== m.channel) throw new Error("Conflicting build/config/hook metadata");
   return m;
 }
@@ -132,18 +176,35 @@ export function verifyShipping(artifacts: string, receiptDir: string) {
   const shipped = JSON.parse(readFileSync(path.join(artifacts, "forgeorbit-provenance.json"), "utf8"));
   const { shipped: files, ...base } = shipped;
   if (json(base) !== json(original) || !Array.isArray(files) || !files.length) throw new Error("Shipping provenance mismatch");
-  if (readFileSync(path.join(artifacts, "forgeorbit-artifact-manifest.json"), "utf8") !== readFileSync(path.join(receiptDir, "forgeorbit-artifact-manifest.json"), "utf8")) throw new Error("Shipping manifest mismatch");
+  const manifest = readFileSync(path.join(artifacts, "forgeorbit-artifact-manifest.json"), "utf8");
+  if (manifest !== readFileSync(path.join(receiptDir, "forgeorbit-artifact-manifest.json"), "utf8")
+    || sha256(manifest) !== original.artifactManifestSHA256) throw new Error("Shipping manifest mismatch");
   const m = validateBuildMetadata(original.metadata);
+  const hash = original.sdk.hash;
+  if (m.channel !== "stable" || m.platform !== "macos" || original.sdk.channel !== m.channel
+    || original.sdk.version !== m.productVersion || original.sdk.identifier !== m.identifier
+    || typeof hash !== "string" || hash === "dev" || !/^[a-z0-9]{1,13}$/.test(hash)) throw new Error("Shipping SDK identity mismatch");
   const prefix = `${m.channel}-${m.platform}-${m.arch}`;
-  const names = new Set<string>();
+  const archive = `${prefix}-ForgeOrbit.app.tar.zst`;
+  const names = new Map<string, string>();
   for (const file of files) {
     if (typeof file.name !== "string" || file.name !== path.basename(file.name) || names.has(file.name)
+      || !lstatSync(path.join(artifacts, file.name)).isFile()
       || !/^[a-f0-9]{64}$/.test(file.sha256) || sha256(readFileSync(path.join(artifacts, file.name))) !== file.sha256) throw new Error("Shipping bytes/hash mismatch");
-    names.add(file.name);
+    names.set(file.name, file.sha256);
   }
-  if (!names.has(`ForgeOrbit-${m.arch}.dmg`) || !names.has(`${prefix}-ForgeOrbit.app.tar.zst`)) throw new Error("Shipping artifact missing");
+  if (names.size !== 2 || !names.has(`ForgeOrbit-${m.arch}.dmg`) || !names.has(archive)) throw new Error("Shipping artifact missing or ambiguous");
   const feed = JSON.parse(readFileSync(path.join(artifacts, `${prefix}-update.json`), "utf8"));
-  if (feed.version !== m.productVersion || feed.hash !== original.sdk.hash || feed.platform !== m.platform || feed.arch !== m.arch
+  if (feed.schemaVersion !== 1 || feed.identifier !== m.identifier || feed.channel !== m.channel
+    || feed.version !== m.productVersion || feed.hash !== hash || feed.platform !== m.platform || feed.arch !== m.arch
+    || json(feed.artifact) !== json({ file: archive })
     || json(feed.forgeorbit) !== json({ ...m, artifactManifestSHA256: original.artifactManifestSHA256 })) throw new Error("Shipping feed mismatch");
+  // Hutch copies the same compressed bytes into the installer. Its separate
+  // checksum document describes the exact uncompressed tar, including padding.
+  const embedded = path.join(receiptDir, "ForgeOrbit.app", "Contents/Resources", `${hash}.tar.zst`);
+  if (!lstatSync(embedded).isFile() || sha256(readFileSync(embedded)) !== names.get(archive)) throw new Error("Shipping wrapper archive mismatch");
+  const checksum = JSON.parse(readFileSync(path.join(artifacts, `${prefix}-checksum.json`), "utf8"));
+  const tar = Bun.zstdDecompressSync(readFileSync(path.join(artifacts, archive)));
+  if (checksum.hash !== hash || tar.length === 0 || checksum.tarSize !== tar.length || checksum.tarSha256 !== sha256(tar)) throw new Error("Shipping tar checksum mismatch");
   return shipped;
 }

@@ -1,34 +1,17 @@
-#!/usr/bin/env bun
-// Electrobun emits artifacts as <env>-<platform>-<arch>-<AppName>.dmg.
-// Rename to <AppName>-<arch>.dmg for end-user downloads — the unversioned
-// name lets the marketing site link at
-// github.com/<repo>/releases/latest/download/ForgeOrbit-arm64.dmg without
-// rewriting it on every release.
-// The .app.tar.zst and update.json keep their structured names — they're
-// consumed by the auto-update flow, which expects the platform/arch suffix.
-
-import { readdir, rename } from "node:fs/promises";
+import { lstatSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { validateBuildMetadata, type BuildMetadata } from "../src/shared/release-version.ts";
 
-const APP_NAME = "ForgeOrbit";
-
-let entries;
-try {
-  entries = await readdir("artifacts");
-} catch {
-  process.exit(0);
-}
-
-// Match e.g. "stable-macos-arm64-ForgeOrbit.dmg" → captures arch ("arm64").
-const re = new RegExp(`^[^-]+-(?:macos|darwin)-(arm64|x64)-${APP_NAME}\\.dmg$`);
-
-for (const name of entries) {
-  const m = name.match(re);
-  if (!m) continue;
-  const arch = m[1];
-  const from = join("artifacts", name);
-  const to = join("artifacts", `${APP_NAME}-${arch}.dmg`);
-  if (from === to) continue;
-  await rename(from, to);
-  console.log(`[rename-dmg] ${name} → ${APP_NAME}-${arch}.dmg`);
+/** Hutch omits the channel on the stable installer only. Keep the channel
+ * prefix on the update archive, manifest and checksum. Preview uses a ZIP. */
+export function renameStableDmg(artifacts: string, metadata: BuildMetadata) {
+  const m = validateBuildMetadata(metadata);
+  if (m.channel !== "stable" || m.platform !== "macos") throw new Error("Expected a stable macOS release");
+  const from = `macos-${m.arch}-ForgeOrbit.dmg`, to = `ForgeOrbit-${m.arch}.dmg`;
+  const dmgs = readdirSync(artifacts, { withFileTypes: true }).filter(entry => entry.name.toLowerCase().endsWith(".dmg"));
+  if (!lstatSync(artifacts).isDirectory() || dmgs.length !== 1 || dmgs[0]?.name !== from || !dmgs[0].isFile()) {
+    throw new Error("Missing or ambiguous stable DMG");
+  }
+  renameSync(join(artifacts, from), join(artifacts, to));
+  console.log(`[rename-dmg] ${from} → ${to}`);
 }

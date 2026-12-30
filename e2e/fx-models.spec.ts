@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoBoard, openNewTaskAdvanced } from "./helpers";
+import { gotoBoard, openNewTaskAdvanced, putPreference } from "./helpers";
 import { AGENT_OPTIONS } from "../src/shared/types.ts";
 
 /**
@@ -393,6 +393,9 @@ test.describe("fx model catalog picker", () => {
     const title = `fx-models-details-e2e ${randomUUID()}`;
     const task = await createFxTask(request, backend, title);
 
+    // Keep the discovered catalog on this worker and set the label language
+    // explicitly before the first render of the task editor.
+    await putPreference(request, backend, "locale", "en");
     await gotoBoard(page, backend.bootBase);
     const panel = await openTask(page, title);
 

@@ -1,7 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { closeSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, mkdtempSync, realpathSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { containedStdio, descendantPids, killOwnedTree, workspaceHardLinkPreflight } from "./containment.ts";
 import { DEEPSEEK_POLICY } from "../deepseek-execution-policy.ts";
 
@@ -11,7 +12,7 @@ afterAll(() => {
 });
 
 function scratch(): string {
-  const root = mkdtempSync("/private/tmp/fo-runtime-");
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-runtime-")));
   roots.push(root);
   return root;
 }

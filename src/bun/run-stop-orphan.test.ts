@@ -4,6 +4,7 @@
  * A child process plays the app that stopped. The task must not start another process while that one lives, and must
  * return to its normal manual flow once it is confirmed gone. Nothing here signals the old process.
  */
+import { bindStubCodexAccount } from "./fixtures/stub-codex-account.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,6 +59,7 @@ beforeAll(async () => {
   orchestrator = await import("./orchestrator.ts");
   qc = await import("./task-quality-control.ts");
   terminations = await import("./run-terminations.ts");
+  bindStubCodexAccount(store.db, ROOT, STUB);
   store.harnesses.setEnabled("codex", true);
 });
 afterAll(() => { for (const pid of spawned) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } });

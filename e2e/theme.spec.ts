@@ -34,6 +34,9 @@ async function setThemePreference(
   backend: E2EBackend,
   value: "auto" | "dark" | "light",
 ): Promise<void> {
+  // The picker checks exact English labels. A prior spec can leave this
+  // worker in another locale even after a new browser context is created.
+  await putPreference(request, backend, "locale", "en");
   await putPreference(request, backend, "theme", value);
 }
 

@@ -197,12 +197,14 @@ test.describe("layout", () => {
   for (const locale of ["en", "ru"] as const) {
     for (const scheme of ["light", "dark"] as const) {
       for (const width of [1024, 800]) {
-        test(`${locale} ${scheme} ${width}px: nothing is clipped and every section fits`, async ({ page, backend }, testInfo) => {
+        test(`${locale} ${scheme} ${width}px: nothing is clipped and every section fits`, async ({ page, freshBackend: backend }, testInfo) => {
           test.setTimeout(90_000);
           await page.setViewportSize({ width, height: 800 });
           await gotoApp(page, backend.bootBase);
           const dialog = await openSettings(page);
-          if (locale === "ru") await dialog.locator("#interface-language").selectOption("ru");
+          const language = dialog.locator("#interface-language");
+          await language.selectOption(locale);
+          await expect(language).toHaveValue(locale);
           const theme = dialog.getByTestId(`theme-${scheme}`);
           await theme.click();
           await expect(theme).toHaveAttribute("aria-pressed", "true");

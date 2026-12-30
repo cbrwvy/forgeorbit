@@ -19,7 +19,12 @@
     "noImplicitOverride": true,
 
     "paths": {
-      "@/*": ["./src/mainview/*"]
+      "@/*": ["./src/mainview/*"],
+      "electrobun": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/main": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/bun": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/main/updater": ["./.hutch/devkit/api/sdks/main/entries/updater.ts"],
+      "electrobun/view": ["./.hutch/devkit/api/browser/index.ts"]
     }
   },
   "include": ["src", "e2e", "electrobun.config.ts", "vite.config.ts", "playwright.config.ts"]

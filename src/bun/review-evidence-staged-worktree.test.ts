@@ -1,3 +1,4 @@
+import { bindStubCodexAccount } from "./fixtures/stub-codex-account.ts";
 import { test, expect } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,6 +60,7 @@ test("a published, task-staged worktree-isolated task gets first-review evidence
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "fixture");
   store.projects.upsert(repo, "Staged worktree fixture");
+  bindStubCodexAccount(store.db, DATA_DIR, STUB);
   store.harnesses.setEnabled("codex", true);
 
   const created = await orchestrator.createTask({

@@ -374,25 +374,54 @@ async function provisionBackend(
     downloadsDir,
   };
 
-  await use(backend);
-
-  if (deathReport.info) {
-    const tails = await formatLogTails(logFile, daemonLogFile);
-    // eslint-disable-next-line no-console -- deliberate loud stderr so the
-    // report points at infrastructure, not a flaky test.
-    console.error(
-      `[e2e] backend for ${logLabel} died mid-suite: ` +
-        `code=${deathReport.info.code} signal=${deathReport.info.signal}\n${tails}`,
-    );
+  try {
+    await use(backend);
+  } finally {
+    if (deathReport.info) {
+      const tails = await formatLogTails(logFile, daemonLogFile);
+      console.error(
+        `[e2e] backend for ${logLabel} died mid-suite: ` +
+          `code=${deathReport.info.code} signal=${deathReport.info.signal}\n${tails}`,
+      );
+    }
+    tearingDown = true;
+    await killGracefully(child);
+    logStream.end();
+    if (process.env.E2E_KEEP_DATA_DIR) {
+      console.log(`[e2e] E2E_KEEP_DATA_DIR set — keeping ${dataDir}`);
+    } else {
+      await rm(dataDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
+}
 
-  tearingDown = true;
-  await killGracefully(child);
-  logStream.end();
-  if (process.env.E2E_KEEP_DATA_DIR) {
-    console.log(`[e2e] E2E_KEEP_DATA_DIR set — keeping ${dataDir}`);
-  } else {
-    await rm(dataDir, { recursive: true, force: true }).catch(() => {});
+// A worker can spend longer than the daemon idle limit on freshBackend
+// tests before returning to its shared database. Keep a real client attached
+// for the lifetime of that worker. A dead worker loses its connection, so
+// the daemon's normal idle reaper still works even if teardown never runs.
+async function useWorkerBackend(backend: E2EBackend, use: (backend: E2EBackend) => Promise<void>) {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  let closed: Promise<boolean> | undefined;
+  try {
+    const response = await fetch(`${backend.apiBase}/events`, {
+      headers: { authorization: `Bearer ${backend.apiToken}` },
+      redirect: "error",
+      signal: controller.signal,
+    });
+    clearTimeout(deadline);
+    if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+      throw new Error(`[e2e] worker event stream unavailable (HTTP ${response.status})`);
+    }
+    // Discard frames as they arrive. Treat unexpected disconnects as fixture
+    // failures without racing Playwright's ownership of the running test.
+    const wasAborted = () => controller.signal.aborted;
+    closed = response.body.pipeTo(new WritableStream(), { signal: controller.signal }).then(wasAborted, wasAborted);
+    await use(backend);
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+    if (closed && !(await closed)) throw new Error("[e2e] worker event stream closed before teardown");
   }
 }
 
@@ -428,7 +457,9 @@ export const test = base.extend<
       // instead.
       const apiToken = `e2e-w${workerInfo.parallelIndex}-${randomUUID()}`;
       const githubStubPort = GITHUB_STUB_BASE_PORT + workerInfo.parallelIndex;
-      await provisionBackend(apiPort, apiToken, githubStubPort, `worker ${workerInfo.parallelIndex}`, use);
+      await provisionBackend(apiPort, apiToken, githubStubPort, `worker ${workerInfo.parallelIndex}`, (backend) =>
+        useWorkerBackend(backend, use),
+      );
     },
     { scope: "worker" },
   ],

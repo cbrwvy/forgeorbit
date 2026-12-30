@@ -24,9 +24,8 @@ async function openSystemDiagnostics(page: Page, dialog: Locator): Promise<Locat
   return matrix;
 }
 
-test("Owner inspects provider runtime readiness without starting a run", async ({ page, backend, request }) => {
-  // The worker-scoped backend shares its `locale` preference with every spec
-  // on this worker; pin English before mounting the app.
+test("Owner inspects provider runtime readiness without starting a run", async ({ page, freshBackend: backend, request }) => {
+  // Isolate the database-wide run check and the English to Russian switch.
   await putPreference(request, backend, "locale", "en");
   await gotoApp(page, backend.bootBase);
   const dialog = await openSettings(page);

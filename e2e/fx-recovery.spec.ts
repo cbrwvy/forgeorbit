@@ -714,8 +714,13 @@ test.describe("fx recovery", () => {
     const followUpText = `fx-recovery-followup ${randomUUID()}`;
     const textarea = panel.getByTestId("send-textarea");
     await expect(textarea).toBeVisible();
+    await textarea.focus();
+    await expect(textarea).toBeFocused();
     await textarea.fill(followUpText);
-    await panel.getByRole("button", { name: "Send" }).click();
+    await expect(textarea).toHaveValue(followUpText);
+    const send = panel.getByRole("button", { name: "Send" });
+    await expect(send).toBeEnabled();
+    await send.click();
 
     // A plain follow-up with no recovery marker hits the fake driver's
     // generic echo fallback (src/bun/agents.ts) — not the recovery scenario,
@@ -1020,8 +1025,13 @@ test.describe("fx recovery", () => {
     // sidesteps worktree/branch bookkeeping, which isn't this test's concern.
     const title = `fx-recovery-default-mode-e2e ${randomUUID()}`;
     await form.getByPlaceholder("Short description").fill(title);
-    await form.getByTestId("prompt-textarea").fill(title);
+    const composer = form.getByTestId("prompt-textarea");
+    await composer.focus();
+    await expect(composer).toBeFocused();
+    await composer.fill(title);
+    await expect(composer).toHaveValue(title);
     await form.getByTestId("worktree-options").getByTestId("isolate-toggle").uncheck();
+    await expect(composer).toHaveValue(title);
 
     const runButton = form.getByRole("button", { name: "Run task", exact: true });
     await expect(runButton).toBeEnabled();

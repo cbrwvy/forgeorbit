@@ -10,6 +10,7 @@ import { addressDecision, type BrowserPolicyMode, type DestinationDecision } fro
 import { BROWSER_LIMITS } from "../shared/browser/types.ts";
 import { loginLabel, type BrowserTaskAction, type TaskComputerOutcome } from "../shared/task-computer-workflow.ts";
 import { BrowserSessionError } from "./browser-session-error.ts";
+import { nativeQaRoot } from "./native-qa-state.ts";
 import { resolveChromiumRuntime } from "./browser-runtime.ts";
 
 // Compile-time flag set only by scripts/build-cli.ts. Desktop and source builds
@@ -71,6 +72,8 @@ export interface BrowserEngine {
 export function chromiumIsolationOptions(profileDir: string, executablePath?: string) {
   return {
     headless: true as const,
+    // Playwright otherwise opts out of Chromium's process sandbox.
+    chromiumSandbox: true,
     acceptDownloads: false as const,
     viewport: { width: 1280, height: 800 },
     javaScriptEnabled: true,
@@ -83,6 +86,7 @@ export function chromiumIsolationOptions(profileDir: string, executablePath?: st
     args: [...BROWSER_ISOLATION_ARGS],
     env: {
       HOME: profileDir,
+      CFFIXED_USER_HOME: profileDir,
       TMPDIR: profileDir,
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
       LANG: "en_US.UTF-8",
@@ -116,26 +120,60 @@ export async function createPlaywrightBrowserEngine(options?: { executablePath?:
   } catch {
     throw new BrowserSessionError("Playwright is not available to this ForgeOrbit process.", 503, "browser_runtime_unavailable");
   }
-  const chromium = playwright.chromium;
   return {
-    async launch(profileDir: string, mode: BrowserPolicyMode): Promise<BrowserController> {
-      let context: BrowserContext;
-      try {
-        context = await chromium.launchPersistentContext(profileDir, chromiumIsolationOptions(profileDir, runtime.executablePath));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "";
-        if (/Executable doesn't exist|Failed to launch|browserType\.launch|ENOENT/i.test(message)) {
-          throw new BrowserSessionError("The Playwright Chromium runtime is not installed for this process.", 503, "browser_runtime_unavailable");
-        }
-        throw new BrowserSessionError("The browser process failed to start.", 500, "browser_crashed");
-      }
-      const page = context.pages()[0] ?? await context.newPage();
-      const controller = new PlaywrightController(context, page, mode, profileDir);
-      await controller.install();
-      controller.pid = pidsForProfile(profileDir)[0] ?? null;
-      return controller;
-    },
+    launch: (profileDir, mode) => launchChromiumSession(
+      () => playwright.chromium.launchPersistentContext(profileDir, chromiumIsolationOptions(profileDir, runtime.executablePath)),
+      profileDir, mode,
+    ),
   };
+}
+
+// Playwright includes argv, paths and browser stderr in launch exceptions.
+// Keep diagnostics categorical, even in the private QA log.
+export async function launchChromiumSession(
+  launch: () => Promise<BrowserContext>, profileDir: string, mode: BrowserPolicyMode,
+): Promise<BrowserController> {
+  let context: BrowserContext | undefined;
+  let stage: "launch" | "page" | "controller" = "launch";
+  try {
+    context = await launch();
+    stage = "page";
+    const page = context.pages()[0] ?? await context.newPage();
+    stage = "controller";
+    const controller = new PlaywrightController(context, page, mode, profileDir);
+    await controller.install();
+    controller.pid = pidsForProfile(profileDir)[0] ?? null;
+    return controller;
+  } catch (error) {
+    if (context) await closeContext(context).catch(() => undefined);
+    const message = error instanceof Error ? error.message : "";
+    const pidSeen = Boolean(context) || /\bpid=\d+/.test(message);
+    const missing = !pidSeen && /Executable doesn't exist|spawn[^\n]*ENOENT/i.test(message);
+    const refused = !pidSeen && /(?:spawn|exec)[^\n]*(?:EPERM|EACCES)/i.test(message);
+    const socket = stage === "launch" && /Failed to create socket directory/i.test(message);
+    if (nativeQaRoot()) {
+      console.warn("[forgeorbit] Chromium startup", JSON.stringify({
+        stage, pidSeen, missing, refused, socket, contextReady: Boolean(context),
+      }));
+    }
+    if (missing || refused || socket) {
+      const detail = socket ? "Chromium could not create its isolated session socket directory."
+        : refused ? "Chromium launch was denied by the operating system."
+        : "The Playwright Chromium runtime is not installed for this process.";
+      throw new BrowserSessionError(detail, 503, "browser_runtime_unavailable");
+    }
+    throw new BrowserSessionError(context ? "The browser session could not be initialized."
+      : "The browser process failed to start.", 500, "browser_crashed");
+  }
+}
+
+async function closeContext(context: BrowserContext): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([context.close(), new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class PlaywrightController implements BrowserController {
@@ -430,10 +468,7 @@ class PlaywrightController implements BrowserController {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    await Promise.race([
-      this.context.close(),
-      new Promise((resolve) => setTimeout(resolve, 5_000)),
-    ]);
+    await closeContext(this.context);
     for (const pid of pidsForProfile(this.profileDir)) {
       try { process.kill(pid, "SIGTERM"); } catch { /* already exited */ }
     }

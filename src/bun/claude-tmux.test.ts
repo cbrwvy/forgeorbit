@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { homedir, tmpdir } from "node:os";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 // cycleToMode's tmux send-keys call runs `Bun.spawnSync` on the tmux
@@ -1518,43 +1518,45 @@ test("flush: fires a staged end_turn after END_TURN_IDLE_FIRE_MS with no new dat
   // via normal continuation logic. flush() detects idle (no new bytes +
   // stagedAt age ≥ END_TURN_IDLE_FIRE_MS) and fires the pending directly.
   const { __forTest } = await import("./claude-tmux.ts");
-  const { mkdtempSync, writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync("/tmp/agetor-flush-idle-test-");
-  const jsonlPath = join(dir, "session.jsonl");
-  // Write a single end_turn line — this is the whole file.
-  writeFileSync(jsonlPath, JSON.stringify({
-    type: "assistant", uuid: "et-idle",
-    message: { id: "msg-IDLE", role: "assistant",
-      content: [{ type: "text", text: "done" }], stop_reason: "end_turn" },
-  }) + "\n");
-
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-flush-idle-test-"));
   const taskId = "task-flush-idle";
-  const state = __forTest.installSession(taskId, jsonlPath);
-  const recorded: { stream: string; data: string }[] = [];
-  const donePromise = __forTest.pushTurnSlot(state, (stream, data) => recorded.push({ stream, data }));
+  try {
+    const jsonlPath = path.join(dir, "session.jsonl");
+    // Write a single end_turn line — this is the whole file.
+    writeFileSync(jsonlPath, JSON.stringify({
+      type: "assistant", uuid: "et-idle",
+      message: { id: "msg-IDLE", role: "assistant",
+        content: [{ type: "text", text: "done" }], stop_reason: "end_turn" },
+    }) + "\n");
 
-  // First flush: reads the end_turn line, stages the pending.
-  await __forTest.flush(state);
-  expect(state.pendingEndTurn?.messageId).toBe("msg-IDLE");
-  expect(state.turnQueue.length).toBe(1); // not popped yet
+    const state = __forTest.installSession(taskId, jsonlPath);
+    const recorded: { stream: string; data: string }[] = [];
+    const donePromise = __forTest.pushTurnSlot(state, (stream, data) => recorded.push({ stream, data }));
 
-  // Second flush with no new data but NOT yet past the idle threshold — still pending.
-  await __forTest.flush(state);
-  expect(state.pendingEndTurn).not.toBeNull(); // still waiting
+    // First flush: reads the end_turn line, stages the pending.
+    await __forTest.flush(state);
+    expect(state.pendingEndTurn?.messageId).toBe("msg-IDLE");
+    expect(state.turnQueue.length).toBe(1); // not popped yet
 
-  // Backdate stagedAt past the idle threshold, then flush again with no data.
-  const pending = state.pendingEndTurn;
-  if (!pending) throw new Error("expected pending end_turn before idle backdate");
-  pending.stagedAt -= 1000; // older than END_TURN_IDLE_FIRE_MS (800ms)
-  await __forTest.flush(state);
+    // Second flush with no new data but NOT yet past the idle threshold — still pending.
+    await __forTest.flush(state);
+    expect(state.pendingEndTurn).not.toBeNull(); // still waiting
 
-  // Idle path fires: pending cleared, slot popped, banner emitted, done resolves.
-  expect(state.pendingEndTurn).toBeNull();
-  expect(state.turnQueue.length).toBe(0);
-  expect(recorded.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(true);
-  expect(await donePromise).toBe(0);
-  __forTest.uninstallSession(taskId);
+    // Backdate stagedAt past the idle threshold, then flush again with no data.
+    const pending = state.pendingEndTurn;
+    if (!pending) throw new Error("expected pending end_turn before idle backdate");
+    pending.stagedAt -= 1000; // older than END_TURN_IDLE_FIRE_MS (800ms)
+    await __forTest.flush(state);
+
+    // Idle path fires: pending cleared, slot popped, banner emitted, done resolves.
+    expect(state.pendingEndTurn).toBeNull();
+    expect(state.turnQueue.length).toBe(0);
+    expect(recorded.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(true);
+    expect(await donePromise).toBe(0);
+  } finally {
+    __forTest.uninstallSession(taskId);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("staging: a cancelled run drops its pending end_turn so a late JSONL line cannot fire a stale banner", async () => {

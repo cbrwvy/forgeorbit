@@ -231,7 +231,7 @@ test("scopes, Brain grants, privileged actions, stale approvals, and restart fai
       launches: fakeTurnLog.portfolio + fakeTurnLog.manager, tasks: tasks.list().map((task) => task.id), runs: runs.listForTask(${JSON.stringify(approvedId)}).length }));
   `;
   const restart = Bun.spawnSync([process.execPath, "--no-env-file", "-e", script], {
-    env: { ...env, NODE_ENV: "test", PATH: "/usr/bin:/bin:/opt/homebrew/bin", HOME: root },
+    env: { ...env, NODE_ENV: "test", PATH: "/usr/bin:/bin", HOME: root, TMPDIR: root },
   });
   expect(restart.exitCode, restart.stderr.toString()).toBe(0);
   const restored = JSON.parse(restart.stdout.toString().trim().split("\n").at(-1)!);

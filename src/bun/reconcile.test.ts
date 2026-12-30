@@ -1,3 +1,4 @@
+import { bindStubCodexAccount } from "./fixtures/stub-codex-account.ts";
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -339,9 +340,11 @@ test("startTask honors cancel — exit handler records status 'cancelled'", asyn
     else process.env.AGETOR_CODEX_ARGS = savedCodexArgs;
   };
 
+  let restoreAccount: (() => void) | undefined;
   try {
     const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
-    const { runs, harnesses } = await import("./db.ts");
+    const { db, runs, harnesses } = await import("./db.ts");
+    restoreAccount = bindStubCodexAccount(db, binDir, fakeBin);
     // Codex is shipped disabled-by-default (see migration 016); re-enable the
     // built-in for the test database so startTask doesn't reject it.
     harnesses.setEnabled("codex", true);
@@ -384,6 +387,7 @@ test("startTask honors cancel — exit handler records status 'cancelled'", asyn
     expect(list[0]?.status).toBe("cancelled");
   } finally {
     restoreEnv();
+    restoreAccount?.();
   }
 }, 30_000);
 

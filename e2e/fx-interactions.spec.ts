@@ -159,12 +159,10 @@ function runPanel(page: Page) {
   return page.locator("aside").last();
 }
 
-/** Click a task card by its exact title and wait for the run panel to mount
- *  (composer textarea visible) — same idiom as todo-progress.spec.ts's
- *  `openTask`. `.first()` resolves the board `CardTitle` over any later
- *  text-match inside the (not-yet-open) panel. */
+// A prompt may duplicate the title in the composer's highlight backdrop.
+// Only the task card's title button is an interactive match.
 async function openTask(page: Page, title: string) {
-  await page.getByText(title, { exact: true }).first().click();
+  await page.getByTestId("task-card").getByRole("button", { name: title, exact: true }).click();
   const panel = runPanel(page);
   // FO-UX02-D: the transcript/composer is behind the header "Details" toggle.
   if (!(await panel.getByTestId("send-textarea").isVisible().catch(() => false))) {
@@ -596,8 +594,14 @@ test.describe("fx interactions", () => {
 
     // --- Create + start, then confirm the id round-trips as "yolo" ----------
     const title = `fx-mode-full-access-e2e ${randomUUID()}`;
-    await form.getByPlaceholder("Short description").fill(title);
-    await form.getByTestId("prompt-textarea").fill(title);
+    const description = form.getByPlaceholder("Short description");
+    const prompt = form.getByTestId("prompt-textarea");
+    await description.fill(title);
+    await prompt.focus();
+    await expect(prompt).toBeFocused();
+    await prompt.fill(title);
+    await expect(description).toHaveValue(title);
+    await expect(prompt).toHaveValue(title);
 
     // Isolation off — same "run directly in a plain non-git dir" shape the
     // direct-API tests above use (`createAndStartFakeFxTask`'s `isolation:

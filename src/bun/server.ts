@@ -525,7 +525,7 @@ import {
   writeBundleFile,
   type BundleImportError,
 } from "./bundle.ts";
-import { pickedPaths, singlePickedPath } from "./native-pick.ts";
+import { pickedPaths, singlePickedPath, type DialogSelection } from "./native-pick.ts";
 import { BackupService, BackupServiceError } from "./backup-service.ts";
 import {
   activationRouteError,
@@ -661,9 +661,7 @@ function withRunningSubagents(t: Task): Task & { runningSubagents: number } {
 // Turn raw path strings into references: keep only existing absolute paths,
 // dedupe, and read directory-ness from the filesystem (authoritative — more
 // reliable than the webview's view). A path is never trimmed: a file name may
-// end in a space. `/refs/pick` re-joins the native panel's comma-split answer
-// first (`pickedPaths`, ./native-pick.ts); any piece that still doesn't exist
-// on disk falls out here rather than reaching the prompt as a broken ref.
+// end in a space. Missing files are discarded before reaching the prompt.
 function refsFromPaths(rawPaths: unknown[]): TaskReference[] {
   const refs: TaskReference[] = [];
   const seen = new Set<string>();
@@ -1553,7 +1551,7 @@ export const NATIVE_FILE_DIALOG_LAG_LABEL = "native file dialog";
 async function openFileDialogLabelled(
   native: ApiNative,
   opts: Parameters<ApiNative["openFileDialog"]>[0],
-): Promise<string[]> {
+): Promise<DialogSelection> {
   const end = beginLagLabel(NATIVE_FILE_DIALOG_LAG_LABEL);
   try {
     return await native.openFileDialog(opts);
@@ -1580,7 +1578,7 @@ export interface ApiNative {
     canChooseFiles: boolean;
     canChooseDirectory: boolean;
     allowsMultipleSelection: boolean;
-  }): Promise<string[]>;
+  }): Promise<DialogSelection>;
   openPath(p: string): boolean;
   /** Reveal `p` in the OS file manager (Finder on macOS, the only release
    *  target) with the item itself selected, rather than opening it with its
@@ -1764,8 +1762,7 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
     port: PORT,
     hostname: HOST,
     development: false,
-    // Bun 1.3.13 (the bundled native runtime) can reuse a production-mode
-    // listener unless explicitly disabled. One API owner is required.
+    // Keep a single API owner regardless of the Bun runtime's reuse default.
     reusePort: false,
     // Bun's default idleTimeout is 10s, which is far too short here: it closes
     // idle pooled keep-alive sockets that WKWebView then reuses for a POST
@@ -3150,8 +3147,6 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
             canChooseDirectory: true,
             allowsMultipleSelection: false,
           });
-          // Electrobun splits the panel's answer on ",", so a folder whose
-          // path has a comma arrives in pieces; nothing at all means cancelled.
           const picked = singlePickedPath(paths);
           if (!picked) {
             return json({ project: null }, { headers: corsHeaders(req) });
@@ -8465,9 +8460,6 @@ export function startApiServer(deps: { native?: ApiNative; hostname?: string; cu
             canChooseDirectory: mode === "folder",
             allowsMultipleSelection: true,
           });
-          // Electrobun splits the panel's answer on ",", so a path with a
-          // comma arrives in pieces — put them back together; nothing at all
-          // means the user cancelled.
           return json({ refs: refsFromPaths(pickedPaths(paths)) }, { headers: corsHeaders(req) });
         }),
       },

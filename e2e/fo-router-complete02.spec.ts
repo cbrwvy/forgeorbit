@@ -20,7 +20,7 @@ async function openRouter(page: Page, dialog: Locator): Promise<void> {
   await expect(dialog.getByTestId("ai-router-v2-dashboard")).toBeVisible();
 }
 
-test("Owner inspects Router policy and fallback boundary without starting a run", async ({ page, backend, request }) => {
+test("Owner inspects Router policy and fallback boundary without starting a run", async ({ page, freshBackend: backend, request }) => {
   await gotoApp(page, backend.bootBase);
   const dialog = await openSettings(page);
   await dialog.locator("#interface-language").selectOption("ru");

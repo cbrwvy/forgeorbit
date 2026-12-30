@@ -1,5 +1,5 @@
 /**
- * FO-QC-FIRST-TEST01. Synthetic database, fake Codex, and one fake test child.
+ * FO-QC-FIRST-TEST01. Synthetic database, fake Codex, and real offline test children.
  * Does not open the historical Owner profile or the historical Task B workspace.
  */
 import { createHash } from "node:crypto";
@@ -28,10 +28,12 @@ const clampSource = `export function clampInt(value: number, min: number, max: n
 }
 `;
 const clampHash = createHash("sha256").update(clampSource).digest("hex");
+const marker = crypto.randomUUID();
 const clampTest = `import { expect, test } from "bun:test";
 import { clampInt } from "./clamp.ts";
 test("keeps an in-range value", () => {
   expect(clampInt(5, 0, 10)).toBe(5);
+  console.log(${JSON.stringify(marker)});
 });
 `;
 const clampTestHash = createHash("sha256").update(clampTest).digest("hex");
@@ -86,12 +88,12 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function project(name: string): Promise<string> {
+async function project(name: string, testSource = clampTest): Promise<string> {
   const dir = path.join(root, name);
   assertSynthetic(root);
   mkdirSync(path.join(dir, "src"), { recursive: true });
   writeFileSync(path.join(dir, "README.md"), "# synthetic first review\n");
-  writeFileSync(path.join(dir, "src/clamp.test.ts"), clampTest);
+  writeFileSync(path.join(dir, "src/clamp.test.ts"), testSource);
   writeFileSync(path.join(dir, ".env"), "TOKEN=secret-value\n");
   await git(dir, ["init", "-b", "main"]);
   await git(dir, ["add", "README.md", "src/clamp.test.ts"]);
@@ -282,9 +284,10 @@ test("a first review with no QC review can authorize one observed test", async (
   expect((await fetch(url(`/tasks/${taskId}/qc-evidence/test-authorization/${live.id}/approve`), { method: "POST", headers: auth() })).status).toBe(200);
   const executed = await fetch(url(`/tasks/${taskId}/qc-evidence/test-authorization/${live.id}/execute`), { method: "POST", headers: auth() });
   expect(executed.status, await executed.clone().text()).toBe(200);
-  const executedBody = await executed.json() as { authorization: { status: string; invocationsUsed: number; sourceFingerprint: string }; bundle: { status: string; digest: string; sourceFingerprint: string; test: { command: string; exitCode: number; sourceFingerprint: string; provenance: string } | null } };
+  const executedBody = await executed.json() as { authorization: { status: string; invocationsUsed: number; sourceFingerprint: string }; bundle: { status: string; digest: string; sourceFingerprint: string; test: { command: string; stdout: string; exitCode: number; sourceFingerprint: string; provenance: string } | null } };
   expect(executedBody.authorization).toMatchObject({ status: "consumed", invocationsUsed: 1, sourceFingerprint: live.sourceFingerprint });
   expect(executedBody.bundle.status).toBe("complete");
+  expect(executedBody.bundle.test?.stdout).toContain(marker);
   expect(executedBody.bundle.test).toMatchObject({ command: "bun test ./src/clamp.test.ts", exitCode: 0, provenance: "forgeorbit-observed-test", sourceFingerprint: executedBody.bundle.sourceFingerprint });
   expect(observationCount(taskId)).toBe(1);
   expect(runs.listForTask(taskId)).toHaveLength(1);
@@ -440,3 +443,45 @@ test("first-review eligibility rejects the wrong column, a failed run, a live ru
   expect(observationCount(taskId)).toBe(0);
   expect(runs.listForTask(taskId).every((run) => !run.qcReviewId)).toBe(true);
 });
+
+for (const failure of ["settlement", "signal", "timeout"] as const) {
+  test(`interrupted first-review ${failure} consumes the grant without publishing an observation or replaying`, async () => {
+    const body = failure === "timeout" ? "await Bun.sleep(30000);" :
+      failure === "signal" ? 'process.kill(process.pid, "SIGKILL");' : "";
+    const dir = await project(failure, body + "\n" + clampTest);
+    const taskId = await makeTask(dir, "Interrupted " + failure);
+    await workspace.prepareTaskWorkspace(taskId, { outputPaths: ["src/clamp.ts"] });
+    expect("error" in await orchestrator.startTask(taskId)).toBe(false);
+    await waitSettled(taskId);
+    expect((await workspace.publishTaskWorkspace(taskId, { approve: true, paths: ["src/clamp.ts"] })).status).toBe("published");
+    const deadline = Date.now() + 8_000;
+    while (tasks.get(taskId)?.column !== "review" && Date.now() < deadline) await Bun.sleep(40);
+    const endpoint = url(`/tasks/${taskId}/qc-evidence/test-authorization`);
+    const prepared = await fetch(endpoint, { method: "POST", headers: auth(),
+      body: JSON.stringify({ acknowledgeRisk: true, validMinutes: 15, purpose: "first-review" }) });
+    expect(prepared.status).toBe(201);
+    const { id } = await prepared.json() as { id: string };
+    const post = (action: string) => fetch(`${endpoint}/${id}/${action}`, { method: "POST", headers: auth() });
+    expect((await post("approve")).status).toBe(200);
+    if (failure === "settlement") {
+      db.run(`CREATE TEMP TRIGGER interrupt_observation BEFORE UPDATE ON review_test_authorizations
+        WHEN OLD.status = 'consumed' AND json_extract(NEW.authorization_json, '$.observationId') IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'synthetic interruption'); END`);
+    }
+    try {
+      const response = await post("execute");
+      expect(response.status).toBe(409);
+      const result = await response.json() as { error: string };
+      expect(result.error).toMatch(failure === "settlement" ? /could not be saved/i :
+        failure === "timeout" ? /exceeded/i : /interrupted/i);
+    } finally {
+      if (failure === "settlement") db.run("DROP TRIGGER interrupt_observation");
+    }
+    await recoverQcRecoveryGrants();
+    expect((await post("execute")).status).toBe(409);
+    expect(observationCount(taskId)).toBe(0);
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+    expect(tasks.get(taskId)?.qcState?.latestVerdict ?? null).toBeNull();
+    expect(db.query("SELECT status FROM review_test_authorizations WHERE id = ?").get(id)).toEqual({ status: "consumed" });
+  }, 35_000);
+}

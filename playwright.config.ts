@@ -59,6 +59,7 @@ export default defineConfig({
   reporter: process.env.CI ? [["list"]] : [["list"], ["html", { open: "never" }]],
   use: {
     baseURL: E2E_BASE_URL,
+    launchOptions: { chromiumSandbox: true },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },

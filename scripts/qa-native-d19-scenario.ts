@@ -115,7 +115,7 @@ export async function run(c: Ctx) {
       const { chromium } = await import("playwright");
       const chrome = join(bundledChromium, "chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
       const profile = mkdtempSync(join(runtime, "tmp/d19-ref-"));
-      const context = await chromium.launchPersistentContext(profile, { executablePath: chrome, headless: true, viewport: { width: 1280, height: 800 }, env: { HOME: profile, TMPDIR: profile, PATH: "/usr/bin:/bin" } });
+      const context = await chromium.launchPersistentContext(profile, { executablePath: chrome, headless: true, chromiumSandbox: true, viewport: { width: 1280, height: 800 }, env: { HOME: profile, TMPDIR: profile, PATH: "/usr/bin:/bin" } });
       try {
         const page = context.pages()[0] ?? await context.newPage();
         await page.goto(url, { waitUntil: "domcontentloaded" });

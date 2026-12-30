@@ -2,7 +2,7 @@
  * FO-AUTO03-RECOVERY-LAUNCH-FIX03. Isolated databases and fake drivers only.
  * Does not open the Owner database or call a live provider.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -175,6 +175,40 @@ async function throughReviewerGate(name: string): Promise<{ dir: string; taskId:
   });
   return { dir, taskId: task.id, batchId: batch.id, implId: impl.id };
 }
+
+test("a pending queue decision cannot undo a newer failed-review pause", async () => {
+  const scene = await throughReviewerGate("late-wait");
+  const workflow = await import("./pm-orchestrated-workflow.ts");
+  const queue = await import("./queue-gates.ts");
+  const id = workflow.getWorkflowForTask(scene.taskId)!.id;
+  await workflow.scheduleOrchestratedTick(id);
+  const before = workflow.getWorkflow(id)!;
+  expect(before.status).toBe("active");
+  const runIds = runs.listForTask(scene.taskId).map((run) => run.id);
+  const decide = queue.decideQueueStep;
+  let interrupted = false;
+  // Settle the newer operation between gathering the real evidence and
+  // applying its result. No sleeps or assumptions about filesystem speed.
+  const decision = spyOn(queue, "decideQueueStep").mockImplementation(async (input) => {
+    const action = await decide(input);
+    if (input.task.id === scene.taskId && action.kind === "wait" && !interrupted) {
+      interrupted = true;
+      workflow.reconcileStuckFailedReview(scene.taskId, "Review failed while evidence was loading");
+    }
+    return action;
+  });
+  try {
+    await workflow.scheduleOrchestratedTick(id);
+  } finally {
+    decision.mockRestore();
+  }
+  expect(interrupted).toBe(true);
+  const after = workflow.getWorkflow(id)!;
+  expect(after.status).toBe("paused");
+  expect(after.progress.pauseReason).toBe("Review failed while evidence was loading");
+  expect(after.counters).toEqual(before.counters);
+  expect(runs.listForTask(scene.taskId).map((run) => run.id)).toEqual(runIds);
+}, 30_000);
 
 async function appliedRecovery(name: string): Promise<{ dir: string; taskId: string; batchId: string; implId: string; reviewRunId: string; reviewId: string; recoveryId: string }> {
   const scene = await throughReviewerGate(name);

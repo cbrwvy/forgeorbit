@@ -64,11 +64,11 @@ async function git(cwd: string, args: string[]): Promise<void> {
 }
 
 /** A registered project whose Developer run has settled in a task-owned workspace. */
-async function settledTask(name: string, promptExtra = ""): Promise<{ dir: string; taskId: string; staging: string }> {
+async function settledTask(name: string, promptExtra = "", testSource = clampTest): Promise<{ dir: string; taskId: string; staging: string }> {
   const dir = path.join(root, name);
   mkdirSync(path.join(dir, "src"), { recursive: true });
   writeFileSync(path.join(dir, "README.md"), "# fixture\n");
-  writeFileSync(path.join(dir, "src/clamp.test.ts"), clampTest);
+  writeFileSync(path.join(dir, "src/clamp.test.ts"), testSource);
   await git(dir, ["init", "-b", "main"]);
   await git(dir, ["add", "README.md", "src/clamp.test.ts"]);
   await git(dir, ["-c", "user.email=fo@example.com", "-c", "user.name=FO", "commit", "-m", "seed"]);
@@ -121,8 +121,12 @@ test("Ask is the default: a request waits, nothing is started, reads have no sid
 });
 
 test("Allow once runs the real fixture test in the offline sandbox, exactly once", async () => {
-  const { taskId } = await settledTask("allow-once");
+  const marker = `clamp-${crypto.randomUUID()}`;
+  const { taskId, staging } = await settledTask("allow-once", "", clampTest.replace('"clamps"', JSON.stringify(marker)));
+  const developerRunId = developerRunOf(taskId);
+  expect(store.runs.get(developerRunId)?.taskId).toBe(taskId);
   const request = await permissions.requestProjectTest({ taskId });
+  expect(request.cwd).toBe(staging);
   const before = spawnAttempts;
   const done = await permissions.approveOnce(request.id, approvalBody(request));
   expect(spawnAttempts).toBe(before + 1);
@@ -131,6 +135,14 @@ test("Allow once runs the real fixture test in the offline sandbox, exactly once
   expect(done.exitCode).toBe(0);
   expect(done.isolation).toBe("macos-offline-seatbelt");
   expect(done.summary).toMatch(/1 pass/);
+  expect(done.summary).toContain(marker);
+  expect(done.id).toBe(request.id);
+  expect(done.taskId).toBe(taskId);
+  expect(done.sourceFingerprint).toBe(request.sourceFingerprint);
+  expect(done.commandFingerprint).toBe(request.commandFingerprint);
+  expect(developerRunOf(taskId)).toBe(developerRunId);
+  expect(workspace.getTaskWorkspace(taskId)?.status).toBe("settled");
+  expect(permissions.getRequest(request.id)?.summary).toBe(done.summary);
   // Replay: the grant was consumed. Nothing runs again, also after a "reload".
   await expect(permissions.approveOnce(request.id, approvalBody(request))).rejects.toThrow(/already completed/);
   expect(permissions.readProjectPermissions().requests.find((row) => row.id === request.id)?.status).toBe("completed");

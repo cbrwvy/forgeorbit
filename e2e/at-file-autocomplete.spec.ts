@@ -292,18 +292,12 @@ function taskCard(page: Page, title: string): Locator {
   return page.locator('[data-testid="task-card"]').filter({ has: page.getByText(title, { exact: true }) });
 }
 
-/**
- * FO-UX02-E: the board's compact card exposes an explicit "Open" action in
- * addition to the card body. Clicking the body's centre can land on the
- * estimate/metadata row, so open through the named action when it is present
- * (the same one a person clicks) and fall back to the body click otherwise.
- */
+// The primary action can change from Open to View next step while the
+// fake run settles. The title button opens the task in either column.
 async function openTaskCard(page: Page, title: string): Promise<void> {
   const card = taskCard(page, title);
   await expect(card).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-  const open = card.getByRole("button", { name: "Open", exact: true });
-  if ((await open.count()) > 0) await open.first().click();
-  else await card.click();
+  await card.getByRole("button", { name: title, exact: true }).click();
 }
 
 // ---- Task API helpers -------------------------------------------------
@@ -564,8 +558,11 @@ test.describe("@ file references", () => {
     await form.getByPlaceholder("Short description").fill(title);
 
     const textarea = promptTextarea(form);
+    const prompt = "look at @README.md";
     await textarea.click();
-    await page.keyboard.type("look at @README.md");
+    await expect(textarea).toBeFocused();
+    await textarea.pressSequentially(prompt, { delay: 20 });
+    await expect(textarea).toHaveValue(prompt);
 
     // Isolate stays ON (default) — "Run task" creates + starts in one step.
     const runButton = form.getByRole("button", { name: "Run task", exact: true });
@@ -576,7 +573,7 @@ test.describe("@ file references", () => {
     startedTaskId = task.id;
     startedTaskTitle = title;
 
-    expect(task.prompt).toBe("look at @README.md");
+    expect(task.prompt).toBe(prompt);
 
     await expect(async () => {
       const t = await getTaskById(request, backend, task.id);
@@ -842,14 +839,21 @@ test.describe("@ file references", () => {
 
     const textarea = issueTaskDialog.getByTestId("prompt-textarea");
     await expect(textarea).toBeVisible();
+    // The dialog can be visible before the issue thread has populated it.
+    await expect(textarea).toHaveValue(/Fixture issue for the @ file-reference e2e spec\./);
+    const seed = await textarea.inputValue();
     await textarea.click();
+    await expect(textarea).toBeFocused();
     // Caret to the very end (the field is pre-seeded with the issue's
     // rendered thread text), then a leading "\n" so "@" satisfies the
     // BOF-or-whitespace trigger guard.
     await textarea.evaluate((el: HTMLTextAreaElement) => {
       el.setSelectionRange(el.value.length, el.value.length);
     });
-    await page.keyboard.type("\n@REA");
+    await page.keyboard.press("Enter");
+    await expect(textarea).toHaveValue(seed + "\n");
+    await page.keyboard.type("@REA");
+    await expect(textarea).toHaveValue(seed + "\n@REA");
 
     await expect(atRow(issueTaskDialog, "README.md")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 

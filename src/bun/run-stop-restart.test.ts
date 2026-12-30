@@ -3,6 +3,7 @@
  * to it, and the time limit that was armed before the restart is still enforced. Nothing is relaunched. A child process
  * plays the app that stopped; it is killed without cleanup.
  */
+import { bindStubCodexAccount } from "./fixtures/stub-codex-account.ts";
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,6 +45,7 @@ afterAll(() => { if (stubPid) { try { process.kill(-stubPid, "SIGKILL"); } catch
 test("a limit armed before a restart is enforced after the run is reattached, and nothing is relaunched", async () => {
   const store = await import("./db.ts");
   const orchestrator = await import("./orchestrator.ts");
+  bindStubCodexAccount(store.db, ROOT, STUB);
   store.harnesses.setEnabled("codex", true);
   const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-run-stop-restart-proj-")));
   store.projects.upsert(workdir, "restart");

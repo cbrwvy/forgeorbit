@@ -88,8 +88,14 @@ test("manual task in a Git project: staging needs isolation off, prepares a task
     // The fixture resource: Codex (fake driver behind an inert stub). Its default model is the one the live plan names.
     await s.getByRole("button", { name: "Codex", exact: true }).click();
     await s.getByPlaceholder("Short description").fill(title);
-    await s.locator("textarea").first().fill(prompt);
-    await s.getByRole("button", { name: "To backlog" }).click();
+    const composer = s.getByTestId("prompt-textarea");
+    await composer.focus();
+    await expect(composer).toBeFocused();
+    await composer.fill(prompt);
+    await expect(composer).toHaveValue(prompt);
+    const backlog = s.getByRole("button", { name: "To backlog" });
+    await expect(backlog).toBeEnabled();
+    await backlog.click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect.poll(async () => {
       const res = await request.get(`${b.apiBase}/tasks`, { headers: auth(b) });

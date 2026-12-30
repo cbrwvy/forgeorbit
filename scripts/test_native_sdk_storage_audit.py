@@ -26,10 +26,15 @@ class StorageAuditTests(unittest.TestCase):
         for relative in audit.FILES.values():
             file = self.sdk / relative
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text('{"version":"synthetic"}' if relative == "package.json" else "// fixture\n")
+            file.write_text("// fixture\n")
+        self.manifest = self.sdk / audit.FILES["package"]
+        self.manifest.write_text(json.dumps({
+            "schemaVersion": 1, "product": {"name": "electrobun", "version": "synthetic"},
+            "target": {"os": "macos", "arch": "arm64"},
+        }))
 
     def test_missing_sdk_and_sources_remain_blocked(self):
-        for root in [self.root / "missing", self.root]:
+        for root in [None, self.root / "missing", self.root]:
             result = audit.inspect_sdk(root)
             self.assertEqual(result["status"], "BLOCKED")
             self.assertTrue(result["errors"])
@@ -38,8 +43,36 @@ class StorageAuditTests(unittest.TestCase):
     def test_unknown_or_changed_sdk_is_never_promoted_to_safe(self):
         result = audit.inspect_sdk(self.sdk)
         self.assertFalse(result["errors"])
+        self.assertEqual(result["version"], "synthetic")
         self.assertEqual(result["status"], "BLOCKED")
         self.assertTrue(all(o["status"] == "UNKNOWN" for o in result["observations"].values()))
+        self.assertFalse(result["nativeExecuted"])
+
+    def test_missing_target_or_conflicting_product_never_establishes_version(self):
+        manifest = json.loads(self.manifest.read_text())
+        for change in [{"target": None}, {"target": {"os": "macos", "arch": "x64"}},
+                       {"product": {"name": "other", "version": "2.0.8"}}, {"schemaVersion": 2}]:
+            self.manifest.write_text(json.dumps({**manifest, **change}))
+            result = audit.inspect_sdk(self.sdk)
+            self.assertEqual(result["version"], "Unknown")
+            self.assertIn("Missing or invalid SDK version", result["errors"])
+            self.assertEqual(result["status"], "BLOCKED")
+
+    def test_v2_sources_show_each_creation_path_without_certifying_a_runtime(self):
+        sources = {
+            "window": "const webview = new BrowserView({});",
+            "view": 'ffi.request.createWebview({partition: "fo-native005-qa-ephemeral"});',
+            "ffi": 'const webviewForTag = new BrowserView({});\ncore_.symbols.createWebview();',
+            "launcher": "lib.symbols.electrobun_core_run_main_thread();",
+            "utils": "ffi.request.quitGracefully({});",
+        }
+        for key, text in sources.items():
+            (self.sdk / audit.FILES[key]).write_text(text)
+        result = audit.inspect_sdk(self.sdk)
+        for key in ["initialViewCreation", "nestedViewCreation", "viewCreation", "nativeViewCreation",
+                    "ephemeralArgument", "nativeEventLoop", "supportedQuit"]:
+            self.assertEqual(result["observations"][key]["status"], "CONFIRMED_SOURCE")
+        self.assertEqual(result["status"], "BLOCKED")
         self.assertFalse(result["nativeExecuted"])
 
     def test_fixed_prefix_is_only_source_evidence(self):

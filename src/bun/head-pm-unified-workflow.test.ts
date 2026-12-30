@@ -327,7 +327,15 @@ test("FO-HEAD-UNIFIED01 Complete 15-step Unified Head of PM Management Workflow"
   `;
   const actualDataDir = store.dataDir;
   const restart = Bun.spawnSync([process.execPath, "--no-env-file", "-e", restartScript], {
-    env: { ...env, AGETOR_DATA_DIR: actualDataDir, FORGEORBIT_DATA_DIR: actualDataDir, NODE_ENV: "test", PATH: "/usr/bin:/bin:/opt/homebrew/bin", HOME: root },
+    env: {
+      ...env,
+      AGETOR_DATA_DIR: actualDataDir,
+      FORGEORBIT_DATA_DIR: actualDataDir,
+      NODE_ENV: "test",
+      PATH: "/usr/bin:/bin",
+      HOME: root,
+      TMPDIR: root,
+    },
   });
   expect(restart.exitCode, restart.stderr.toString()).toBe(0);
   const restored = JSON.parse(restart.stdout.toString().trim().split("\n").at(-1)!);

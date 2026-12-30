@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { NativeBridge } from "./native-computer-bridge.ts";
@@ -16,9 +16,11 @@ import { FIXTURE_BUNDLE_ID, FIXTURE_BUTTON_ID, type NativeApplicationRecord } fr
  * - Real packaged Swift helper CLI safety contract when `vendor/computer-use/forgeorbit-native-cu` is present
  */
 
-if (!process.env.AGETOR_DATA_DIR) {
-  process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "fo-native-d20-int-"));
-}
+// An inherited runner profile can already contain other suites' synthetic projects.
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-native-d20-int-")));
+const dataDir = path.join(root, "data");
+process.env.FORGEORBIT_DATA_DIR = dataDir;
+process.env.AGETOR_DATA_DIR = dataDir;
 process.env.AGETOR_API_PORT = "4789";
 process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
@@ -125,7 +127,6 @@ let nativeSession: typeof import("./native-computer-session.ts");
 let nativeAgent: typeof import("./native-computer-agent.ts");
 let consent = "";
 const spies: Array<ReturnType<typeof spyOn>> = [];
-const roots: string[] = [];
 
 function identityOf(application: NativeApplicationRecord) {
   const { displayName: _displayName, ...identity } = application;
@@ -159,6 +160,7 @@ beforeAll(async () => {
     spies.push(spyOn(console, method).mockImplementation(() => {}));
   }
   db = await import("./db.ts");
+  expect(db.dataDir).toBe(dataDir);
   fakePm = await import("./project-manager-fake.ts");
   fakePortfolio = await import("./portfolio-manager-fake.ts");
   nativeSession = await import("./native-computer-session.ts");
@@ -203,8 +205,7 @@ beforeAll(async () => {
     },
   };
 
-  const sessionRoot = mkdtempSync(path.join(tmpdir(), "fo-native-d20-session-"));
-  roots.push(sessionRoot);
+  const sessionRoot = mkdtempSync(path.join(root, "session-"));
   nativeSession.useNativeComputerSessionManager(new NativeComputerSessionManager({
     root: sessionRoot,
     bridge,
@@ -226,12 +227,11 @@ afterAll(() => {
   server?.stop?.();
   nativeSession?.useNativeComputerSessionManager(null);
   for (const spy of spies) spy.mockRestore();
+  rmSync(root, { recursive: true, force: true });
 });
 
 async function registerProject(name: string) {
-  const dir = mkdtempSync(path.join(tmpdir(), `fo-native-d20-${name}-`));
-  mkdirSync(dir, { recursive: true });
-  const resolved = realpathSync(dir);
+  const resolved = mkdtempSync(path.join(root, `project-${name}-`));
   db.projects.upsert(resolved, `Project ${name}`);
   const cfg = await call("PUT", "/project-manager/config", {
     path: resolved,

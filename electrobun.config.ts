@@ -2,9 +2,7 @@ import { productIdentity } from "./scripts/release-metadata.ts";
 import type { ElectrobunConfig } from "electrobun";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { electrobunRpcSecurity } from "./scripts/electrobun-rpc-security.ts";
-import { electrobunLifecycle } from "./scripts/electrobun-lifecycle.ts";
-import { electrobunQaStorage, QA_IDENTIFIER } from "./scripts/electrobun-qa-storage.ts";
+import { QA_IDENTIFIER } from "./scripts/electrobun-qa-storage.ts";
 
 // Ephemeral NATIVE-005 QA (fake drivers, inert stubs, baked root) stays on
 // FORGEORBIT_NATIVE_QA_ROOT. A packaged Owner acceptance build needs the same
@@ -74,17 +72,15 @@ export default {
     urlSchemes: qaIdentity ? [] : ["forgeorbit", "agetor"],
   },
   release: {
-    // GitHub Releases' "latest" download URL for ForgeOrbit — always redirects
-    // to the most recent non-prerelease tag on cbrwvy/forgeorbit.
-    // `electrobun build` bakes this into Resources/version.json, and
-    // Updater.checkForUpdate() fetches <baseUrl>/<channel>-macos-arm64-update.json
-    // from there.
-    baseUrl: "https://github.com/cbrwvy/forgeorbit/releases/latest/download",
+    updateAuthority: process.env.FORGEORBIT_STABLE_BUILD === "1" && !localBuild && !previewBuild && !qaIdentity ? "direct" : "none",
+    baseUrl: process.env.FORGEORBIT_STABLE_BUILD === "1" && !localBuild && !previewBuild && !qaIdentity
+      ? "https://github.com/cbrwvy/forgeorbit/releases/latest/download" : "",
     // Full local artifacts only. Delta generation would read a previous feed;
     // publication and production updater acceptance are separate Owner steps.
     generatePatch: false,
   },
   runtime: {
+    rpcTransport: "native",
     // Don't quit the bun process when the user closes the window. ForgeOrbit
     // hosts long-running claude/codex sessions in tmux that should survive
     // a dismissed window — the user can bring the window back via the Dock
@@ -94,7 +90,7 @@ export default {
     exitOnLastWindowClosed: false,
   },
   scripts: {
-    // 1.18.1 merely logs missing copy sources. Fail the build if its actual
+    // Check actual output independently of the SDK copy log. Fail the build if its actual
     // output lacks any catalog file, or if the pinned snapshot is damaged.
     // macos-post-build stamps Info.plist first: postBuild runs before codesign.
     postBuild: "scripts/macos-post-build.ts",
@@ -103,33 +99,18 @@ export default {
     postWrap: "scripts/macos-bundle-metadata.ts",
   },
   build: {
-    // The catalog uses node:fs, so keep assets as regular files (Electrobun 1.18.1).
-    useAsar: false,
-    // A QA artifact must fail closed if LaunchServices cold-starts it without
-    // the isolated environment (including after an automation observation).
-    // Only the ephemeral root selects the refusing bootstrap and the
-    // non-persist partition plugin. Live QA identity keeps native-bootstrap
-    // so a builtin harness with home null can reach the owner's Claude login.
-    ...(process.env.FORGEORBIT_NATIVE_QA_ROOT ? {
-      bun: {
-        plugins: [electrobunRpcSecurity(), electrobunLifecycle(), electrobunQaStorage()],
-        entrypoint: "src/bun/native-qa-bootstrap.ts",
-        naming: "index.[ext]",
-        external: ["playwright", "playwright-core", "@xenova/transformers", "onnxruntime-node", "onnxruntime-web"],
-        define: { __FORGEORBIT_NATIVE_QA_ROOT__: JSON.stringify(realpathSync(process.env.FORGEORBIT_NATIVE_QA_ROOT)) },
+    // Hutch writes the selected Bun entry to Resources/app/bun/index.js.
+    // Security transformations are applied to the temporary devkit before projection.
+    mainProcess: "bun",
+    bun: {
+      entrypoint: qaRoot ? "src/bun/native-qa-bootstrap.ts" : "src/bun/native-bootstrap.ts",
+      external: ["playwright", "playwright-core", "@xenova/transformers", "onnxruntime-node", "onnxruntime-web"],
+      define: {
+        ...(process.env.FORGEORBIT_NATIVE_QA_ROOT
+          ? { __FORGEORBIT_NATIVE_QA_ROOT__: JSON.stringify(realpathSync(process.env.FORGEORBIT_NATIVE_QA_ROOT)) } : {}),
+        ...(localBuild || previewBuild || qaLiveIdentity ? { __FORGEORBIT_LOCAL_BUILD__: "true" } : {}),
       },
-    } : {
-      // The Electrobun launcher loads flat bundles only from bun/index.js.
-      // Without this naming, the entry file name (native-bootstrap.js) is
-      // emitted and the app cannot start.
-      bun: {
-        entrypoint: "src/bun/native-bootstrap.ts",
-        naming: "index.[ext]",
-        external: ["playwright", "playwright-core", "@xenova/transformers", "onnxruntime-node", "onnxruntime-web"],
-        plugins: [electrobunRpcSecurity(), electrobunLifecycle(), ...(isolatedStorage ? [electrobunQaStorage()] : [])],
-        ...(localBuild ? { define: { __FORGEORBIT_LOCAL_BUILD__: "true" } } : {}),
-      },
-    }),
+    },
     copy: {
       // Recursive copy preserves profiles (including nested game roles), strategy,
       // manifest, README, MIT license and provenance under Resources/app/.
@@ -174,8 +155,8 @@ export default {
       // Personal local and public preview builds are sealed ad-hoc by
       // scripts/local-app.ts after the SDK build. Stable keeps the existing
       // Developer ID/notarization gates.
-      codesign: !localBuild && !previewBuild,
-      notarize: !localBuild && !previewBuild,
+      codesign: !qaIdentity && !localBuild && !previewBuild,
+      notarize: !qaIdentity && !localBuild && !previewBuild,
     },
     linux: { bundleCEF: false, icon: "src/assets/forgeorbit-icon.png" },
     win: { bundleCEF: false, icon: "src/assets/forgeorbit-icon.ico" },

@@ -114,6 +114,9 @@ for (const language of ["en", "ru"]) {
         await page.emulateMedia({ reducedMotion: width === 1282 ? "reduce" : "no-preference" });
         await activity.click();
         await expect(page.getByTestId("activity-journal")).toBeVisible();
+        const refresh = page.getByTestId("company-refresh");
+        await expect(refresh).toBeHidden();
+        await expect(refresh).toBeDisabled();
         await page.mouse.move(1, 1);
         await page.evaluate(() => document.fonts.ready.then(() => true));
         const start = await measure(dashboard);
@@ -128,6 +131,13 @@ for (const language of ["en", "ru"]) {
         await page.mouse.click(x, y);
         await expect(page.getByTestId("company-dashboard")).toBeVisible();
         expect(hover).toEqual(start);
+        await expect(refresh).toBeVisible();
+        await expect(refresh).toBeEnabled();
+        expect(await measure(dashboard)).toEqual(start);
+        await page.mouse.click(x, y);
+        await expect(dashboard).toHaveAttribute("aria-selected", "true");
+        await expect(page.getByTestId("company-dashboard")).toBeVisible();
+        expect(await measure(dashboard)).toEqual(start);
         await activity.click();
         await page.keyboard.press("Home");
         await expect(dashboard).toBeFocused();

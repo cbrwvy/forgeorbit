@@ -207,10 +207,13 @@ Owner Trust requires a build signed by the Owner's pinned local certificate and 
 
 ### Clone and install
 
+Prepare the [verified Electrobun 2.0.8 SDK](docs/electrobun.md) and export `FORGEORBIT_SDK_ROOT` before running these commands. TypeScript and Vite require the generated devkit. Keep the native model runtime and browser prerequisites separate from the frozen package install.
+
 ```bash
 git clone https://github.com/cbrwvy/forgeorbit.git
 cd forgeorbit
-bun install --frozen-lockfile
+bun --no-env-file install --frozen-lockfile --ignore-scripts
+bun run sdk:prepare
 ```
 
 ### Run the development webview
@@ -223,6 +226,8 @@ scripts/dev-headless.sh stop
 ```
 
 Development mode uses a separate data directory (`~/.agetor-dev`) and API port (`4318`). Use synthetic projects and test tasks. See [Contributing](CONTRIBUTING.md).
+
+For native development, [prepare the watch inputs](docs/electrobun.md#native-development) before running `bun run dev` or `bun run dev:hmr`. Both launch an app with the production bundle identifier. Use [ephemeral QA](docs/electrobun.md#ephemeral-qa-and-local-packaging) for isolated checks.
 
 ### Verify types, copy, and tests
 
@@ -237,12 +242,19 @@ The full suite is intentionally expensive and is not required for every change. 
 
 ### Build a local app bundle
 
-For a personal, ad-hoc-signed development build:
+First [restore the verified native dependencies](docs/electrobun.md#native-inputs). The frozen install skips Sharp's install script. The model command below needs the arm64 Sharp binding and libvips even for text embeddings.
+
+The Chromium and model preparation commands may download files. Skip them if the matching `vendor/chromium` and model cache are already staged. The isolated build cannot use your personal caches.
 
 ```bash
-./node_modules/.bin/electrobun --version
 bunx playwright install chromium
-bun -e 'import { pipeline } from "@xenova/transformers"; await pipeline("feature-extraction", "Xenova/paraphrase-multilingual-MiniLM-L12-v2");'
+bun run vendor:browser
+bun --no-env-file -e 'import { pipeline } from "@xenova/transformers"; await pipeline("feature-extraction", "Xenova/paraphrase-multilingual-MiniLM-L12-v2");'
+```
+
+The personal ad-hoc build uses the production identifier `app.forgeorbit`. Keep the resulting bundle separate from the installed app.
+
+```bash
 bun run build:local
 bun --no-env-file scripts/verify-provenance.ts build/local/ForgeOrbit.app build/local
 ```

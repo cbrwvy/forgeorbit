@@ -4,7 +4,8 @@ import path from "node:path";
 import { expect, test } from "./fixtures";
 import { gotoApp, openExecutionPlans, openProjectAnalytics, openSettingsGeneral } from "./helpers";
 
-test("Owner navigation shows why live launch is unavailable and starts no provider", async ({ page, backend, request }) => {
+// The no-run assertion covers the whole database, including every project.
+test("Owner navigation shows why live launch is unavailable and starts no provider", async ({ page, freshBackend: backend, request }) => {
   const launches: string[] = [];
   page.on("request", (req) => {
     const pathname = new URL(req.url()).pathname;

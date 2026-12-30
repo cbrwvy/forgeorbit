@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import path from "node:path";
 import { FAKE_TASK_FILES_MARKER } from "../shared/task-workspace.ts";
 import { OWNER_TRUST_SCHEMA, parseOwnerOperation } from "../shared/owner-trust/protocol.ts";
 
-const root = realpathSync(mkdtempSync("/private/tmp/fo-d21-integ-"));
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-d21-integ-")));
 const dataDir = path.join(root, "data");
 const homeDir = path.join(root, "home");
 const repoDir = path.join(root, "project");

@@ -89,7 +89,8 @@ async function findPipelineIdByName(backend: E2EBackend, name: string): Promise<
 }
 
 function boardReadyColumn(page: Page): Locator {
-  return page.getByText("Ready", { exact: true });
+  // A task card can display the same status as its column heading.
+  return page.getByRole("heading", { level: 2, name: "Ready", exact: true });
 }
 
 /** Opens the topbar menu and returns the Pipelines entry (FO-UX02-E). */

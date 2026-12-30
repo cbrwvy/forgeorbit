@@ -3,7 +3,7 @@
  * The staged tree lives under gitignored vendor/ and is copied by electrobun.
  * It is not a development-only node_modules lookup and it is not the user cache.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
@@ -63,9 +63,19 @@ export function verifyBrainModelPackage(appCode: string): void {
   const model = path.join(appCode, "models", MODEL_ID, "onnx/model_quantized.onnx");
   const tokenizer = path.join(appCode, "models", MODEL_ID, "tokenizer.json");
   const runtime = path.join(appCode, "node_modules/@xenova/transformers/package.json");
-  const binding = path.join(appCode, "node_modules/onnxruntime-node/bin/napi-v3/darwin/arm64/onnxruntime_binding.node");
-  for (const file of [model, tokenizer, runtime, binding]) {
-    if (!existsSync(file)) throw new Error(`Packaged Brain model is incomplete: ${file}`);
+  // The frozen Transformers version loads Sharp at import time, even for text.
+  // A script-free install can leave the JS package without its native libraries.
+  const onnx = path.join(appCode, "node_modules/onnxruntime-node/bin/napi-v3/darwin/arm64");
+  const sharp = path.join(appCode, "node_modules/sharp");
+  for (const file of [
+    model, tokenizer, runtime,
+    path.join(onnx, "onnxruntime_binding.node"),
+    path.join(onnx, "libonnxruntime.1.14.0.dylib"),
+    path.join(sharp, "build/Release/sharp-darwin-arm64v8.node"),
+    path.join(sharp, "vendor/8.14.5/darwin-arm64v8/lib/libvips-cpp.42.dylib"),
+  ]) {
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size === 0) throw new Error(`Packaged Brain model is incomplete: ${file}`);
   }
   console.log("[FO-BRAIN-PACK] packaged multilingual model accepted");
 }

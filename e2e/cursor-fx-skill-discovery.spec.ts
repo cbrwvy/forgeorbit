@@ -159,6 +159,14 @@ test.afterAll(async ({ backend }) => {
   }
 });
 
+// A missing leading slash also makes an absent-row assertion pass spuriously.
+// Exercise real keystrokes and verify the query before inspecting the menu.
+async function typeSlashQuery(textarea: Locator, query: string) {
+  await expect(textarea).toBeFocused();
+  await textarea.pressSequentially(query, { delay: 20 });
+  await expect(textarea).toHaveValue(query);
+}
+
 test.describe("cursor and fx skill discovery", () => {
   test("Claude still lists its own project skill and does not list a Cursor skill", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
@@ -167,20 +175,20 @@ test.describe("cursor and fx skill discovery", () => {
     await openNewTaskAdvanced(form);
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
-    await page.keyboard.type("/ini");
+    await typeSlashQuery(textarea, "/ini");
     const slashMenu = form.getByTestId("slash-autocomplete");
     await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/init" })).toBeVisible({
       timeout: CONVERGE_TIMEOUT,
     });
 
     await textarea.fill("");
-    await page.keyboard.type("/e2e-claude-keep");
+    await typeSlashQuery(textarea, "/e2e-claude-keep");
     await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-claude-keep" })).toBeVisible({
       timeout: CONVERGE_TIMEOUT,
     });
 
     await textarea.fill("");
-    await page.keyboard.type("/e2e-cursor-committed");
+    await typeSlashQuery(textarea, "/e2e-cursor-committed");
     await expect(
       slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-cursor-committed" }),
     ).toHaveCount(0);
@@ -201,20 +209,20 @@ test.describe("cursor and fx skill discovery", () => {
     const slashMenu = form.getByTestId("slash-autocomplete");
     for (const name of ["e2e-cursor-user", "e2e-cursor-builtin", "e2e-cursor-agents", "e2e-cursor-committed"]) {
       await textarea.fill("");
-      await page.keyboard.type(`/${name}`);
+      await typeSlashQuery(textarea, `/${name}`);
       await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: `/${name}` })).toBeVisible({
         timeout: CONVERGE_TIMEOUT,
       });
     }
 
     await textarea.fill("");
-    await page.keyboard.type("/e2e-cursor-shared");
+    await typeSlashQuery(textarea, "/e2e-cursor-shared");
     const shared = slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-cursor-shared" });
     await expect(shared).toHaveCount(1, { timeout: CONVERGE_TIMEOUT });
     await expect(shared).toContainText("from user");
 
     await textarea.fill("");
-    await page.keyboard.type("/e2e-cursor-dirty");
+    await typeSlashQuery(textarea, "/e2e-cursor-dirty");
     await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-cursor-dirty" })).toHaveCount(
       0,
     );
@@ -329,14 +337,14 @@ test.describe("cursor and fx skill discovery", () => {
 
     for (const name of ["e2e-fx-user", "e2e-fx-oc", "e2e-fx-proj", "e2e-fx-bare"]) {
       await textarea.fill("");
-      await page.keyboard.type(`/${name}`);
+      await typeSlashQuery(textarea, `/${name}`);
       await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: `/${name}` })).toBeVisible({
         timeout: CONVERGE_TIMEOUT,
       });
     }
 
     await textarea.fill("");
-    await page.keyboard.type("/e2e-fx-dirty");
+    await typeSlashQuery(textarea, "/e2e-fx-dirty");
     await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-fx-dirty" })).toHaveCount(0);
   });
 
@@ -389,14 +397,14 @@ test.describe("cursor and fx skill discovery", () => {
     const textarea = panel.getByTestId("send-textarea");
     await expect(textarea).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await textarea.click();
-    await page.keyboard.type("/e2e-cursor-committed");
+    await typeSlashQuery(textarea, "/e2e-cursor-committed");
     const slashMenu = panel.getByTestId("slash-autocomplete");
     await expect(
       slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-cursor-committed" }),
     ).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
     await textarea.fill("");
-    await page.keyboard.type("/e2e-cursor-dirty");
+    await typeSlashQuery(textarea, "/e2e-cursor-dirty");
     await expect(slashMenu.getByTestId("slash-autocomplete-row").filter({ hasText: "/e2e-cursor-dirty" })).toHaveCount(
       0,
     );

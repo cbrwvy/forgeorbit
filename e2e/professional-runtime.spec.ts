@@ -63,7 +63,12 @@ test("owner reviews exact professional prompt; employee card history retains rev
   await expect.poll(async () => (await call(request, backend, "GET", `/employee-execution/attempts?taskId=${task.id}`)).attempts[0].professional.payloadStatus).toBe("included");
   const attempt = (await call(request, backend, "GET", `/employee-execution/attempts?taskId=${task.id}`)).attempts[0];
   await call(request, backend, "PUT", `/employees/${employee.id}/professional-profile`, { expectedRevision: 1, promptMarkdown: "# Active revision two\nLATER_PROFILE_MARKER" });
-  await page.keyboard.press("Escape");
+  // Confirmation opens task details asynchronously. Wait for the panel
+  // before closing it so its backdrop cannot cover the employee navigator.
+  const closeDetails = page.getByRole("button", { name: "Close task details", exact: true });
+  await expect(closeDetails).toBeVisible();
+  await closeDetails.click();
+  await expect(page.getByRole("button", { name: "Close task panel", exact: true })).toHaveCount(0);
   await page.getByTestId("workspace-company").click();
   await page.getByTestId("company-tab-staff").click();
   await page.locator(`[data-employee-id="${employee.id}"]`).click();

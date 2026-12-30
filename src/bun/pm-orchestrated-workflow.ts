@@ -736,12 +736,21 @@ async function stepGatedWorkflow(record: OrchestratedWorkflowRecord, task: Task,
     now: Date.now(),
   });
   if (action.kind === "legacy" || action.kind === "noop") return;
+  // Gathering evidence yields to QC settlement, cancellation and batch
+  // control. A decision made for an earlier step must not write its active
+  // snapshot over a newer pause or consume a grant for a different step.
+  const fresh = getWorkflow(record.id);
+  if (
+    !fresh || fresh.status !== "active" || fresh.updatedAt !== record.updatedAt ||
+    fresh.progress.phase !== record.progress.phase || fresh.grant.orchestratedBatchId !== batchId
+  ) return;
+  if (batchId && readBatchGateState(batchId)?.status !== "running") return;
   if (action.kind === "wait") {
-    record.progress.waitReason = action.reason;
-    record.progress.failureClass = action.failureClass;
-    record.progress.lastCompletedStep = action.lastCompletedStep;
-    record.updatedAt = Date.now();
-    save(record);
+    fresh.progress.waitReason = action.reason;
+    fresh.progress.failureClass = action.failureClass;
+    fresh.progress.lastCompletedStep = action.lastCompletedStep;
+    fresh.updatedAt = Date.now();
+    save(fresh);
     if (batchId) {
       const { noteGatedWait } = await import("./pm-orchestrated-batch.ts");
       await noteGatedWait(batchId, record.taskId, action);
@@ -749,12 +758,12 @@ async function stepGatedWorkflow(record: OrchestratedWorkflowRecord, task: Task,
     return;
   }
   if (action.kind === "pause") {
-    pause(record, action.reason);
+    pause(fresh, action.reason);
     return;
   }
   if (!batchId) return;
-  const fresh = getWorkflow(record.id) ?? record;
-  const current = tasks.get(fresh.taskId) ?? task;
+  const current = tasks.get(fresh.taskId);
+  if (!current || current.archivedAt != null) return;
   const lifecycle = checkProjectLaunchAdmission(fresh.projectPath);
   if (!lifecycle.allowed) {
     pause(fresh, lifecycle.reason!, "paused", "project-paused");
@@ -765,10 +774,10 @@ async function stepGatedWorkflow(record: OrchestratedWorkflowRecord, task: Task,
     if (current.column !== "ready") return;
     const availability = taskAvailabilityFor(current, taskAvailabilityNow());
     if (!availability.available) {
-      record.progress.waitReason = "Waiting for scheduled time.";
-      record.updatedAt = Date.now();
-      save(record);
-      scheduleWorkflowAvailabilityWake(record.id, availability.availableFromMs);
+      fresh.progress.waitReason = "Waiting for scheduled time.";
+      fresh.updatedAt = Date.now();
+      save(fresh);
+      scheduleWorkflowAvailabilityWake(fresh.id, availability.availableFromMs);
       return;
     }
     if (fresh.grant.requireTaskWorkspace) {

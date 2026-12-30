@@ -5,10 +5,10 @@
  * vendor/chromium for packaging into the ForgeOrbit application bundle.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import {
   relativeChromiumExecutablePath,
   resolveExpectedChromiumDetails,
@@ -17,6 +17,16 @@ import {
 
 const repoRoot = path.resolve(import.meta.dir, "..");
 const vendorDir = path.join(repoRoot, "vendor", "chromium");
+
+// Native capsules must already have the approved vendor tree. Never source
+// replacement bytes from the checkout or the machine's Playwright profile.
+export function browserCacheCandidates(env: NodeJS.ProcessEnv, revision: string): string[] {
+  if (env.FORGEORBIT_BUILD_SOURCE_REPOSITORY || env.FORGEORBIT_LOCAL_BUILD || env.FORGEORBIT_PREVIEW_BUILD
+    || env.FORGEORBIT_NATIVE_QA_ROOT || env.FORGEORBIT_QA_LIVE_IDENTITY) return [];
+  const roots = [path.join(env.HOME || homedir(), "Library", "Caches", "ms-playwright")];
+  if (env.FORGEORBIT_PLAYWRIGHT_CACHE) roots.unshift(env.FORGEORBIT_PLAYWRIGHT_CACHE);
+  return roots.map(root => path.join(root, `chromium-${revision}`));
+}
 
 export function prepareBundledBrowser(): {
   vendorDir: string;
@@ -29,6 +39,7 @@ export function prepareBundledBrowser(): {
   mkdirSync(vendorDir, { recursive: true, mode: 0o755 });
   const destRevisionDir = path.join(vendorDir, `chromium-${details.revision}`);
   const destExecutable = path.join(vendorDir, relativeChromiumExecutablePath(details.revision));
+  const candidates = browserCacheCandidates(process.env, details.revision);
 
   // If vendor/chromium is already present and valid, this is a fast no-op.
   if (existsSync(destExecutable)) {
@@ -48,28 +59,13 @@ export function prepareBundledBrowser(): {
         sizeBytes,
       };
     }
-    console.log(`[vendor-browser] Existing vendor/chromium is invalid (${existing.code}), refreshing...`);
-    rmSync(destRevisionDir, { recursive: true, force: true });
-  }
-
-  // Find source Playwright installation
-  const candidates: string[] = [];
-  if (process.env.FORGEORBIT_PLAYWRIGHT_CACHE) {
-    candidates.push(path.join(process.env.FORGEORBIT_PLAYWRIGHT_CACHE, `chromium-${details.revision}`));
-  }
-  if (process.env.FORGEORBIT_BUILD_SOURCE_REPOSITORY) {
-    candidates.push(path.join(process.env.FORGEORBIT_BUILD_SOURCE_REPOSITORY, "vendor", "chromium", `chromium-${details.revision}`));
-  }
-  const realHome = (() => {
-    try {
-      return userInfo().homedir;
-    } catch {
-      return homedir();
+    if (candidates.length) {
+      console.log(`[vendor-browser] Existing vendor/chromium is invalid (${existing.code}), refreshing...`);
+      rmSync(destRevisionDir, { recursive: true, force: true });
     }
-  })();
-  candidates.push(path.join(realHome, "Library", "Caches", "ms-playwright", `chromium-${details.revision}`));
-  if (process.env.HOME && process.env.HOME !== realHome) {
-    candidates.push(path.join(process.env.HOME, "Library", "Caches", "ms-playwright", `chromium-${details.revision}`));
+  }
+  if (!candidates.length) {
+    throw new Error(`[vendor-browser] Isolated build requires prepared vendor/chromium/chromium-${details.revision}`);
   }
 
   let sourceRoot: string | null = null;
@@ -113,7 +109,7 @@ export function prepareBundledBrowser(): {
     encoding: "utf8",
   });
   if (signResult.status !== 0) {
-    console.warn(`[vendor-browser] Warning: ad-hoc re-signing returned code ${signResult.status}: ${signResult.stderr}`);
+    throw new Error(`[vendor-browser] Chromium signing failed: ${signResult.error ?? signResult.signal ?? signResult.stderr}`);
   }
 
   // Validate the resulting destination

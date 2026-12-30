@@ -1,8 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { classifyCursorSandboxProbe } from "../shared/provider-readiness.ts";
 import {
   buildCursorSeatbeltProfile,
-  checkCursorReadiness,
   cursorIsolationRefusal,
   cursorProfileGrantsInternalSandbox,
   cursorIpcSocketPath,
@@ -17,12 +16,18 @@ import {
   wrapCursorArgv,
 } from "./cursor-runtime-isolation.ts";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 describe("Cursor Runtime Isolation", () => {
-  const home = homedir();
-  const testParent = path.join(tmpdir(), "fo-c02-unit-tests");
+  const testParent = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-c02-")));
+  afterAll(() => rmSync(testParent, { recursive: true, force: true }));
+  const home = path.join(testParent, "home");
+  for (const dir of [".cursor", ".ssh", "code", "Library/Application Support/ForgeOrbit"]) {
+    mkdirSync(path.join(home, dir), { recursive: true, mode: 0o700 });
+  }
+  writeFileSync(path.join(home, ".cursor/cli-config.json"), "{}");
+  const fixtureInstall = syntheticInstall(makeTestDir("cli"));
 
   function makeTestDir(prefix: string): string {
     mkdirSync(testParent, { recursive: true, mode: 0o700 });
@@ -31,11 +36,9 @@ describe("Cursor Runtime Isolation", () => {
     return dir;
   }
 
-  test("1. Cursor install resolution succeeds for genuine install and fails closed on invalid layouts", () => {
-    const realBin = Bun.which("cursor-agent", { PATH: process.env.PATH });
-    if (!realBin) throw new Error("cursor-agent must be installed on host");
-
-    const resolved = resolveCursorInstall(realBin);
+  test("1. Cursor install resolution follows the versioned launcher and fails closed on invalid layouts", () => {
+    const resolved = resolveCursorInstall("cursor-agent", () => fixtureInstall.entry);
+    expect(resolved).toEqual({ ok: true, value: fixtureInstall });
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
 
@@ -77,8 +80,7 @@ describe("Cursor Runtime Isolation", () => {
   });
 
   test("3. Seatbelt policy generation denies sensitive access and allows only runtime paths", () => {
-    const realBin = Bun.which("cursor-agent", { PATH: process.env.PATH })!;
-    const install = resolveCursorInstall(realBin);
+    const install = resolveCursorInstall(fixtureInstall.entry);
     expect(install.ok).toBe(true);
     if (!install.ok) return;
     checkPolicy(install.value);
@@ -131,7 +133,7 @@ describe("Cursor Runtime Isolation", () => {
   });
 
   test("fresh runtimes are private and their full IPC paths fit the Darwin budget", () => {
-    checkFreshRoots(() => prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false }));
+    checkFreshRoots(() => prepareFixture(fixtureInstall.entry));
   });
 
   function checkFreshRoots(prepare: () => ReturnType<typeof prepareCursorRuntime>) {
@@ -179,16 +181,35 @@ describe("Cursor Runtime Isolation", () => {
       'exec -a "$0" "$NODE_BIN" --use-system-ca "$SCRIPT_DIR/index.js" "$@"',
       'exec -a "$0" "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"',
     ].join("\n"), { mode: 0o700 });
-    writeFileSync(node, "#!/bin/sh\nexit 125\n", { mode: 0o700 });
-    writeFileSync(script, "ForgeOrbit synthetic Cursor IPC fixture 2026.10.22");
+    const nodeBin = Bun.which("node");
+    if (!nodeBin) throw new Error("The offline Cursor fixture needs Node.js");
+    // Keep the interpreter beside its own dynamic libraries.
+    symlinkSync(realpathSync(nodeBin), node);
+    writeFileSync(script, `switch (process.argv.slice(2).join(" ")) {
+  case "--version": console.log("2026.10.22-27dcf5f"); break;
+  case "--help": console.log("--mode ask --sandbox enabled --trust"); break;
+  case "status --format json": console.log(JSON.stringify({isAuthenticated:true})); break;
+  default: process.exitCode = 125;
+}
+`);
     symlinkSync(launcher, entry);
     return { entry, launcher, installRoot, versionDir, node, script, useSystemCa: true };
   }
 
-  function prepareFixture(entry: string, root?: string): ReturnType<typeof prepareCursorRuntime> {
-    const child = Bun.spawnSync([process.execPath, path.join(import.meta.dir, "fixtures/cursor-prepare.fixture.ts"), entry, ...(root ? [root] : [])]);
+  // Keep the test-only script pin in a separate process. All production pin
+  // refusal cases below still use the original module and the same fixture.
+  function fixtureProbe(entry: string, mode: "prepare" | "readiness", root?: string, protectedPath?: string) {
+    const child = Bun.spawnSync([process.execPath, "--no-env-file", path.join(import.meta.dir, "fixtures/cursor-prepare.fixture.ts"),
+      entry, mode, root ?? "", protectedPath ?? ""], {
+      env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: testParent, AGETOR_DATA_DIR: path.join(testParent, "data"),
+        AGETOR_DISABLE_UPDATES: "1", AGETOR_USAGE_OFFLINE: "1", BUN_CONFIG_NO_INSTALL: "1" },
+    });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
-    return JSON.parse(child.stdout.toString());
+    return JSON.parse(child.stdout.toString().trim().split("\n").at(-1)!);
+  }
+
+  function prepareFixture(entry: string, root?: string, protectedPath?: string): ReturnType<typeof prepareCursorRuntime> {
+    return fixtureProbe(entry, "prepare", root, protectedPath);
   }
 
   test("synthetic installation exercises policy generation, independent IPC roots and receipt cleanup", () => {
@@ -287,7 +308,7 @@ describe("Cursor Runtime Isolation", () => {
   });
 
   test("restart receipts only clean up the original inode and never follow symlinks", () => {
-    checkReceipt(prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false }));
+    checkReceipt(prepareFixture(fixtureInstall.entry));
   });
 
   function checkReceipt(prep: ReturnType<typeof prepareCursorRuntime>) {
@@ -331,7 +352,7 @@ describe("Cursor Runtime Isolation", () => {
     const ownerConfig = path.join(home, ".cursor/cli-config.json");
     const before = readFileSync(ownerConfig);
     const beforeMtime = lstatSync(ownerConfig).mtimeMs;
-    const prep = prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [fixture], network: false });
+    const prep = prepareFixture(fixtureInstall.entry, undefined, fixture);
     if (!prep.ok) throw new Error(prep.error);
     const rt = prep.value;
     const socket = cursorIpcSocketPath(rt.paths);
@@ -396,7 +417,7 @@ describe("Cursor Runtime Isolation", () => {
       }
       expect(chunks).toContain("assistant: fake Cursor probe");
       expect(existsSync(path.join(rt.paths.config, "cli-config.json"))).toBe(true);
-      const readiness = await checkCursorReadiness();
+      const { readiness, flags } = fixtureProbe(rt.install.entry, "readiness");
       expect(readiness).toMatchObject({
         cliInstalled: true, version: "2026.10.22-27dcf5f", accountAuthenticated: true,
         configWritable: true, sandboxReady: true, runtimeCompatible: false,
@@ -404,11 +425,6 @@ describe("Cursor Runtime Isolation", () => {
         internalSandbox: { sandboxExecAccess: "EPERM", compatible: false },
       });
       expect(readiness.blockers.join("\n")).toContain("Sandbox mode is enabled but not available");
-      const { resolveInterviewIsolation } = await import("./interview-isolation.ts");
-      const flags = await resolveInterviewIsolation({
-        id: "cursor", kind: "cursor", label: "Cursor", home: null, bin: rt.install.entry, env: {},
-        isBuiltin: true, enabled: true,
-      }, { noCache: true });
       expect(flags).toMatchObject({ ok: true, isolation: { args: ["--mode", "ask", "--sandbox", "enabled", "--trust"] } });
       expect(readFileSync(ownerConfig).equals(before)).toBe(true);
       expect(lstatSync(ownerConfig).mtimeMs).toBe(beforeMtime);
@@ -422,7 +438,7 @@ describe("Cursor Runtime Isolation", () => {
   }, 20_000);
 
   test("8b. Production Seatbelt denies Cursor's sandbox helper, and a nested apply cannot replace it", () => {
-    const prep = prepareCursorRuntime({ bin: "cursor-agent", protectedPaths: [], network: false });
+    const prep = prepareFixture(fixtureInstall.entry);
     expect(prep.ok).toBe(true);
     if (!prep.ok) return;
     try {

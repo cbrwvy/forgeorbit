@@ -1,17 +1,19 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { verifiedSdkRoot } from "../../scripts/electrobun-sdk.ts";
+import { nativeUpdateBlockReason } from "./update-policy.ts";
+import type { BuildMetadata } from "../shared/release-version.ts";
 
 const repoRoot = path.resolve(import.meta.dir, "../..");
 const prevForgeorbitDataDir = process.env.FORGEORBIT_DATA_DIR;
 const prevAgetorDataDir = process.env.AGETOR_DATA_DIR;
-const ownedDbDir = !prevForgeorbitDataDir && !prevAgetorDataDir ? mkdtempSync(path.join(tmpdir(), "fo-updater-db-")) : null;
-if (ownedDbDir) {
-  process.env.FORGEORBIT_DATA_DIR = ownedDbDir;
-  process.env.AGETOR_DATA_DIR = ownedDbDir;
-}
-const tempRoot = mkdtempSync(path.join(tmpdir(), "fo-updater-test-"));
+const tempRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-updater-test-")));
+const ownedDbDir = path.join(tempRoot, "data");
+mkdirSync(ownedDbDir, { mode: 0o700 });
+process.env.FORGEORBIT_DATA_DIR = ownedDbDir;
+process.env.AGETOR_DATA_DIR = ownedDbDir;
 
 const prevEnable = process.env.FORGEORBIT_ENABLE_UPDATES;
 const prevDisable = process.env.FORGEORBIT_DISABLE_UPDATES;
@@ -68,8 +70,9 @@ describe("disabled updater offline proof", () => {
         hash: "dev",
         channel: "dev",
         baseUrl: `http://127.0.0.1:${server.port}/releases/latest/download`,
-        name: "ForgeOrbit",
-        identifier: "app.forgeorbit",
+        name: "ForgeOrbitQA",
+        identifier: "app.forgeorbit.qa",
+        updateAuthority: "none",
       }),
     );
 
@@ -84,37 +87,64 @@ describe("disabled updater offline proof", () => {
       sourceTreeSHA256: "a".repeat(64),
       sourceDirty: true,
       channel: "dev" as const,
-      identifier: "app.forgeorbit",
+      identifier: "app.forgeorbit.qa",
       platform: "macos",
       arch: "arm64",
       builtAt: "2026-11-18T08:30:00.000Z",
-      localBuild: true as const,
     };
     writeFileSync(path.join(resourcesDir, "forgeorbit-build.json"), JSON.stringify(localBuild));
 
     try {
-      // Run Electrobun's real Updater in a fresh process with cwd=Contents/MacOS before importing
-      // electrobun/bun in this process so its RPC listener port does not collide and localInfo is fresh.
+      // Core verifies the running executable directory against Contents/MacOS.
+      // Use private copies of the admitted runtime and Core. The standalone
+      // updater entry loads neither the main RPC listener nor a native window.
       const outFile = path.join(tempRoot, "sdk-probe-result.json");
-      const updaterModulePath = path.join(repoRoot, "node_modules/electrobun/dist/api/bun/index.ts");
+      const sdk = verifiedSdkRoot(repoRoot);
+      const updaterModulePath = path.join(sdk, "core/api/sdks/main/entries/updater.ts");
+      const runtime = path.join(macOsDir, "bun");
+      const core = "libElectrobunCore.dylib";
+      const clone = constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE;
+      // Resolve both inputs from the same freshly verified tree. Verification
+      // includes the pinned runtime, all Core files and their signatures.
+      copyFileSync(path.join(sdk, "bun/bun-darwin-aarch64/bun"), runtime, clone);
+      copyFileSync(path.join(sdk, "core", core), path.join(macOsDir, core), clone);
+      const home = path.join(tempRoot, "home");
+      mkdirSync(home, { mode: 0o700 });
       const sdkProbe = Bun.spawnSync(
         [
-          process.execPath,
+          runtime,
+          "--no-env-file",
+          "--no-install",
           "-e",
-          `import { writeFileSync } from "node:fs"; import { Updater } from ${JSON.stringify(updaterModulePath)}; const info = await Updater.getLocalInfo(); const r = await Updater.checkForUpdate(); writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ info, r })); process.exit(0);`,
+          `import { writeFileSync } from "node:fs";
+           import { Updater } from ${JSON.stringify(updaterModulePath)};
+           const info = await Updater.getLocalInfo();
+           const r = await Updater.checkForUpdate();
+           writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({ info, r, runtime: Bun.version }));`,
         ],
-        { cwd: macOsDir, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+        {
+          cwd: macOsDir, stdout: "pipe", stderr: "pipe", timeout: 15_000,
+          env: { HOME: home, CFFIXED_USER_HOME: home, TMPDIR: tempRoot, PATH: "/usr/bin:/bin" },
+        },
       );
+      expect(sdkProbe.signalCode ?? null).toBeNull();
       expect(sdkProbe.exitCode, new TextDecoder().decode(sdkProbe.stderr)).toBe(0);
-      const { info, r: rawResult } = JSON.parse(readFileSync(outFile, "utf8"));
+      expect(sdkProbe.success).toBe(true);
+      const { info, r: rawResult, runtime: version } = JSON.parse(readFileSync(outFile, "utf8"));
+      expect(version).toBe("1.4.4");
+      expect(info.identifier).toBe(localBuild.identifier);
+      expect(info.version).toBe(localBuild.productVersion);
+      expect(info.updateAuthority).toBe("none");
       expect(info.channel).toBe("dev");
       expect(info.hash).toBe("dev");
+      expect(rawResult.version).toBe(info.version);
+      expect(rawResult.hash).toBe(info.hash);
       expect(rawResult.updateAvailable).toBe(false);
       expect(rawResult.updateReady).toBe(false);
       expect(rawResult.error).toBe("");
 
       let guardedSdkCalled = 0;
-      const sdk = {
+      const fixture = {
         getLocalInfo: async () => ({
           version: localBuild.productVersion,
           channel: "dev",
@@ -127,8 +157,8 @@ describe("disabled updater offline proof", () => {
           return { version: "1.0.4", hash: "next", updateAvailable: true, updateReady: false, error: "" };
         },
       };
-      installUpdateGuard(sdk, () => localBuild);
-      const guardedResult = await sdk.checkForUpdate();
+      installUpdateGuard(fixture, () => localBuild);
+      const guardedResult = await fixture.checkForUpdate();
       expect(guardedResult.updateAvailable).toBe(false);
       expect(guardedSdkCalled).toBe(0);
       expect(requests).toEqual([]);
@@ -138,7 +168,7 @@ describe("disabled updater offline proof", () => {
   });
 
   test("startUpdaterLoop, checkForUpdate, and applyUpdate perform zero fetches when disabled by default or flag", async () => {
-    const { Updater } = await import("electrobun/bun");
+    const { Updater } = await import("electrobun/main/updater");
     const {
       applyUpdate,
       checkForUpdate,
@@ -212,6 +242,21 @@ describe("disabled updater offline proof", () => {
       Updater.applyUpdate = originalSdkApply;
       server.stop(true);
     }
+  });
+
+  test("Core update dispatch refuses missing provenance, dev identities and unbound stable manifests", () => {
+    const stable: BuildMetadata = {
+      schemaVersion: 1, productVersion: "1.0.3", buildNumber: 4, macBundleVersion: "1.0.3",
+      sourceRevision: "1".repeat(40), sourceTreeSHA256: "2".repeat(64), sourceDirty: false,
+      channel: "stable", identifier: "app.forgeorbit", platform: "macos", arch: "arm64",
+      builtAt: "2026-11-18T08:30:00.000Z",
+    };
+    const dev: BuildMetadata = { ...stable, channel: "dev" };
+    expect(nativeUpdateBlockReason(null)).toContain("metadata");
+    expect(nativeUpdateBlockReason({ ...dev, localBuild: true })).toContain("dev");
+    expect(nativeUpdateBlockReason({ ...dev, previewBuild: true })).toContain("dev");
+    expect(nativeUpdateBlockReason({ ...dev, identifier: "app.forgeorbit.qa" })).toContain("dev");
+    expect(nativeUpdateBlockReason(stable)).toContain("provenance");
   });
 
   test("isAllowedUpdateBaseUrl permits only cbrwvy/forgeorbit releases and rejects upstream or empty feeds", async () => {

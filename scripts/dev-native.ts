@@ -1,5 +1,5 @@
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { runHutch } from "./electrobun-sdk.ts";
 import { captureBuild } from "./release-metadata.ts";
 import { assertUpdaterContract } from "./updater-sdk-contract.ts";
 
@@ -9,8 +9,6 @@ const project = process.cwd();
 assertUpdaterContract(project);
 const { default: config } = await import(path.join(project, "electrobun.config.ts"));
 const metadata = captureBuild(project, "dev", config.app.identifier);
-const cli = path.join(project, "node_modules/electrobun/bin", process.platform === "win32" ? "electrobun.exe" : "electrobun");
-const result = spawnSync(cli, ["dev", ...process.argv.slice(2)], { cwd: project, stdio: "inherit",
-  env: { ...process.env, FORGEORBIT_DEV_WATCH: "1", FORGEORBIT_BUILD_METADATA: JSON.stringify(metadata) } });
-if (result.error) throw result.error;
-process.exitCode = result.status ?? 1;
+const args = process.argv.slice(2);
+if (args.some(arg => arg !== "--watch")) throw new Error("Expected only --watch");
+runHutch(project, ["dev", ...args], JSON.stringify(metadata));

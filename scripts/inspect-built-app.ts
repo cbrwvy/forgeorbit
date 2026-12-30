@@ -1,3 +1,4 @@
+import { verifiedSdkRoot } from "./electrobun-sdk.ts";
 import { readdirSync, mkdtempSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -10,7 +11,7 @@ export function runtimeApp(app: string, project: string): string {
   const packed = readdirSync(resources).filter(n => n.endsWith(".tar.zst"));
   if (packed.length !== 1) throw new Error("Missing/ambiguous inner app archive");
   const temp = mkdtempSync(path.join(path.dirname(app), "verify-inner-"));
-  const zstd = path.join(project, "node_modules/electrobun/dist-macos-arm64/zig-zstd");
+  const zstd = path.join(verifiedSdkRoot(project), "core/zig-zstd");
   const tar = path.join(temp, "inner.tar");
   function run(cmd: string[]) {
     const p = spawnSync(cmd[0]!, cmd.slice(1), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });

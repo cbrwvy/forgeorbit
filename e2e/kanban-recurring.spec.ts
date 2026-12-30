@@ -195,7 +195,7 @@ test("New Task recurring controls, Kanban card indicator, Task Details, and Proj
   await expect(page.getByTestId("task-make-recurring")).toBeVisible();
 });
 
-test("Russian localization and compact MacBook layout (980x720)", async ({ page, request, backend }) => {
+test("Russian localization and compact MacBook layout (980x720)", async ({ page, request, freshBackend: backend }) => {
   mkdirSync(SHOTS, { recursive: true });
   const projectPath = await setupProject(request, backend, "rec-ru");
 

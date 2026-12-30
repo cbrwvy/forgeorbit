@@ -7,11 +7,12 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   LOCAL_OWNER_ANCHOR_ACCOUNT,
+  TEST_SIGNING_CERT_CN,
   LOCAL_OWNER_ANCHOR_SERVICE,
   LOCAL_OWNER_CERT_CN,
 } from "../src/shared/owner-trust/signing-policy.ts";
@@ -34,10 +35,6 @@ function shred(file: string): void {
 
 export function loginKeychainPath(): string {
   return run(["security", "login-keychain"]).stdout.trim().replaceAll("\"", "");
-}
-
-function samePath(left: string, right: string): boolean {
-  try { return realpathSync(left) === realpathSync(right); } catch { return path.resolve(left) === path.resolve(right); }
 }
 
 export function certificateDerSha256(pem: string): { sha256: string; sha1: string } {
@@ -105,18 +102,82 @@ export function keychainCertificateSha256(commonName: string, keychain?: string)
   return certificatePins(commonName, keychain)[0]?.sha256 ?? null;
 }
 
-/**
- * Imports a disposable code-signing certificate into a caller-supplied keychain.
- * It refuses the Owner common name and the login keychain.
- */
-export function createDisposableCodeSigningIdentity(input: { commonName: string; keychain: string; password: string }): { sha256: string; sha1: string } {
-  if (input.commonName === LOCAL_OWNER_CERT_CN || input.commonName.toLowerCase().includes("local owner")) {
-    throw new Error("Refusing to create the Owner signing identity from a test or agent path.");
+/** A private file keychain. Never register it, make it the default or call
+ * delete-keychain (which also manages the user's search list). All clients
+ * finish synchronously before the fixture locks and unlinks its private files. */
+export function withDisposableSigningKeychain(
+  use: (keychain: string, create: (name: string, target: string) => { sha256: string; sha1: string }) => void,
+): void {
+  const base = realpathSync(tmpdir());
+  if (!/^\/private\/(?:tmp|var\/folders)(?:\/|$)/.test(base) || base.includes("/login.keychain")) {
+    throw new Error("Expected a private macOS temporary location");
   }
-  if (samePath(input.keychain, loginKeychainPath())) {
-    throw new Error("Refusing to import a disposable identity into the login keychain.");
+  const root = mkdtempSync(path.join(base, "fo-sign-test-"));
+  const owner = lstatSync(root);
+  const keychain = path.join(root, "test.keychain-db");
+  const password = randomBytes(32).toString("hex");
+  const security = (...args: string[]) => run(["/usr/bin/security", ...args, keychain]).status;
+  let active = true;
+  let created = false;
+  let imported = false;
+  const checkRoot = () => {
+    const st = lstatSync(root);
+    if (!st.isDirectory() || st.dev !== owner.dev || st.ino !== owner.ino ||
+        st.uid !== process.getuid?.() || (st.mode & 0o077) || realpathSync(root) !== root) {
+      throw new Error("The signing fixture directory is no longer private");
+    }
+  };
+  function dispose() {
+    if (!active) return;
+    active = false;
+    checkRoot();
+    try {
+      if (created && realpathSync(keychain) === keychain && lstatSync(keychain).nlink === 1 && security("lock-keychain") !== 0) {
+        throw new Error("Failed to lock the disposable signing keychain");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
-  return importSelfSignedIdentity({ ...input, nonExtractable: false, allowCodesign: true });
+  const interrupt = () => { try { dispose(); } finally { process.exit(130); } };
+  process.once("exit", dispose);
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    checkRoot();
+    if (security("create-keychain", "-p", password) !== 0) throw new Error("Private keychain creation failed");
+    created = true;
+    const privateFile = () => {
+      checkRoot();
+      const file = lstatSync(keychain);
+      if (!file.isFile() || file.nlink !== 1 || file.uid !== owner.uid || realpathSync(keychain) !== keychain) {
+        throw new Error("Unexpected signing keychain file");
+      }
+      return file;
+    };
+    privateFile();
+    if (security("set-keychain-settings", "-t", "600") !== 0) throw new Error("Private keychain settings failed");
+    privateFile();
+    if (security("unlock-keychain", "-p", password) !== 0) throw new Error("Private keychain unlock failed");
+    // Configuration can atomically replace the database. Pin its identity
+    // after the last setup operation, before giving control to the test.
+    const file = privateFile();
+    use(keychain, (commonName, target) => {
+      if (commonName !== TEST_SIGNING_CERT_CN) throw new Error("Refusing to create the Owner signing identity");
+      if (!active || target !== keychain) throw new Error("Refusing the login keychain or any non-fixture target");
+      const st = privateFile();
+      if (imported || st.dev !== file.dev || st.ino !== file.ino || st.nlink !== 1) {
+        throw new Error("Replaced or reused signing fixture");
+      }
+      imported = true;
+      return importSelfSignedIdentity({ commonName, keychain, password, nonExtractable: true, allowCodesign: true });
+    });
+  } finally {
+    process.off("exit", dispose);
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+    dispose();
+  }
 }
 
 function importSelfSignedIdentity(input: { commonName: string; keychain: string; password: string; nonExtractable: boolean; allowCodesign: boolean }): { sha256: string; sha1: string } {
@@ -126,7 +187,7 @@ function importSelfSignedIdentity(input: { commonName: string; keychain: string;
   // the imported key was never extractable at any point. `security import -x`
   // makes the Keychain item non-extractable after import; the temporary PEM is
   // overwritten and removed in the finally block.
-  const dir = mkdtempSync(path.join(tmpdir(), "fo-signing-"));
+  const dir = mkdtempSync(path.join(input.allowCodesign ? path.dirname(input.keychain) : tmpdir(), "fo-signing-"));
   const key = path.join(dir, "key.pem");
   const cert = path.join(dir, "cert.pem");
   const p12 = path.join(dir, "identity.p12");
@@ -204,8 +265,8 @@ function ownerInstructions(): string {
 
 function main(): void {
   const args = new Set(process.argv.slice(2));
-  const login = loginKeychainPath();
   if (args.has("--status")) {
+    const login = loginKeychainPath();
     const present = Boolean(login && findCodesigningIdentity(LOCAL_OWNER_CERT_CN, login));
     const pins = login ? certificatePins(LOCAL_OWNER_CERT_CN, login) : [];
     const anchor = readLocalOwnerAnchor();
@@ -234,6 +295,7 @@ function main(): void {
     console.error(ownerInstructions());
     process.exit(2);
   }
+  const login = loginKeychainPath();
   if (!login) {
     console.error("The login keychain could not be resolved. No identity was created.");
     process.exit(2);

@@ -1,5 +1,7 @@
-import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach, afterAll } from "bun:test";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { db, tasks, projects } from "../db.ts";
 import { routerV2Service, RouterV2Service } from "./router-v2-service.ts";
 import { routerV2HistoryCore } from "./router-v2-history.ts";
@@ -64,8 +66,10 @@ function createCandidate(overrides: Partial<EvaluatorCandidateInput> = {}): Eval
 }
 
 describe("FO-ROUTING04: AI Router 2.0 — Acceptance Test Suite (17 Requirements)", () => {
-  const projectAlpha = "/tmp/forgeorbit-acceptance-project-alpha";
-  const projectBeta = "/tmp/forgeorbit-acceptance-project-beta";
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "forgeorbit-router-acceptance-")));
+  const projectAlpha = join(root, "alpha");
+  const projectBeta = join(root, "beta");
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
   // Pre-configured test candidates
   const candidateAstraHighQuality = createCandidate({

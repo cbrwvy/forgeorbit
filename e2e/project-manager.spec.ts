@@ -259,12 +259,21 @@ test("reject, invalid reply with retry, cancel, and separate chats per project",
   // the read-only history records the failed turn's state instead.
   await expect(page.locator('[data-testid="manager-message"][data-role="owner"][data-status="failed"]')).toHaveCount(1);
 
-  // A slow turn is owned by the page's live cancel control.
+  // Leave Alpha before starting the slow turn. A full page reload inside
+  // the cancellation window can outlast the fixture's running state.
+  await openManager(page, b);
+  await expect(page.getByTestId("manager-empty")).toBeVisible();
   const slowId = await arrangeTurn(request, backend, a, "__fake_pm_slow__ hello");
-  await page.reload();
   await openManager(page, a);
   await expect(page.getByTestId("manager-cancel")).toBeVisible({ timeout: 20_000 });
+  const cancellation = page.waitForResponse(response =>
+    response.request().method() === "DELETE" &&
+    response.url() === `${backend.apiBase}/project-manager/turns/${slowId}`
+  );
   await page.getByTestId("manager-cancel").click();
+  const cancelled = await cancellation;
+  expect(cancelled.status()).toBe(200);
+  expect(await cancelled.json()).toEqual({ cancelled: true });
   await awaitTurn(request, backend, slowId, "cancelled");
   await page.reload();
   await openManager(page, a);

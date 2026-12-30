@@ -6,9 +6,9 @@ interface SdkUpdater {
 }
 const guards = new WeakMap<object, { beginCheck(): void }>();
 
-/** Guard the SDK method itself, including its internal download/apply rechecks.
- * A feed changing after selection aborts the operation rather than silently
- * switching the artifact. No updater framework or SDK files are replaced.
+/** Guard a manifest-aware SDK that calls checkForUpdate for each recheck.
+ * Electrobun 2 moves those transactions into Core. Never treat this JS
+ * guard alone as authorization to start a native transaction.
  */
 export function installUpdateGuard(sdk: SdkUpdater, readBuild: () => BuildMetadata) {
   const existing = guards.get(sdk); if (existing) return existing;
@@ -38,4 +38,14 @@ export function installUpdateGuard(sdk: SdkUpdater, readBuild: () => BuildMetada
 /** Disabled by default pending separate production auto-updater acceptance. */
 export function updatesEnabled(env: NodeJS.ProcessEnv): boolean {
   return env.FORGEORBIT_ENABLE_UPDATES === "1" && env.FORGEORBIT_DISABLE_UPDATES !== "1" && env.AGETOR_DISABLE_UPDATES !== "1";
+}
+
+/** A null result would permit native dispatch. Core 2.0.8 exposes only
+ * version/hash in UpdateInfo and owns download/apply rechecks. Until we can
+ * bind every operation to the accepted ForgeOrbit manifest and rollback
+ * policy, even an explicit stable opt-in must fail before Core initialization. */
+export function nativeUpdateBlockReason(build: BuildMetadata | null): string | null {
+  if (!build) return "Missing or invalid ForgeOrbit build metadata";
+  if (build.channel === "dev") return "Updates disabled on the dev channel";
+  return "Electrobun Core cannot verify ForgeOrbit update provenance";
 }

@@ -171,7 +171,7 @@ export async function runSeatbeltBunTest(input: {
   }
   const diagnostic = stderr.join("");
   if (sandboxNotApplied({ exitCode: exit.code, stderr: diagnostic })) {
-    return empty("The offline sandbox could not be applied. The test did not run. Check Seatbelt availability before retrying.");
+    return empty("macOS refused to apply the offline sandbox. The test did not run. This can happen inside another Seatbelt profile.");
   }
   const interrupted = !timedOut && exit.signal != null && exit.code == null;
   return {

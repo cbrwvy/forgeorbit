@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, openAllTasks } from "./helpers";
+import { gotoApp, openAllTasks, putPreference } from "./helpers";
 
 /**
  * E2E coverage for U3 of docs/plans/tagged-user-messages.md: the run panel's
@@ -83,6 +83,11 @@ async function openTask(page: Page, title: string) {
 }
 
 test.describe("tagged user messages", () => {
+  // The worker backend persists preferences across files. These assertions use English copy.
+  test.beforeEach(async ({ request, backend }) => {
+    await putPreference(request, backend, "locale", "en");
+  });
+
   test("forked background-skill launch renders as command output + skill card, no raw tags, no 'you' header", async ({
     page,
     request,

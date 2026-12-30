@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { HELPER_BUNDLE_RELATIVE_PATH, LOCAL_OWNER_CERT_CN, PRODUCTION_HELPER_ID, TEST_SIGNING_CERT_CN } from "../../shared/owner-trust/signing-policy.ts";
-import { createDisposableCodeSigningIdentity, loginKeychainPath, certificatePins, findCodesigningIdentity, matchingSigningIdentity, checkIdentityBeforeCreation } from "../../../scripts/local-owner-identity.ts";
+import { withDisposableSigningKeychain, certificatePins, findCodesigningIdentity, matchingSigningIdentity, checkIdentityBeforeCreation } from "../../../scripts/local-owner-identity.ts";
 import { developmentHelperPath } from "./helper-integrity.ts";
-import { identityFromCodesign, readLocalOwnerAnchor, realUserHome } from "./identity.ts";
+import { identityFromCodesign, realUserHome } from "./identity.ts";
 import { evaluateLocalSignature } from "./local-signature.ts";
 import { signApplication } from "../../../scripts/sign-macos-app.ts";
 
@@ -31,43 +31,32 @@ test("signing readiness requires the pinned identity even among duplicate names"
   expect(matchingSigningIdentity(first + "\n" + second, TEST_SIGNING_CERT_CN, pinned.toUpperCase())).toBe(second);
 });
 
-// These tests must never change the user's keychain search list or default
-// keychain. codesign --keychain <path> finds the disposable identity without
-// either, so a stray test keychain can never make the Owner's signing prompt
-// for a different keychain.
+// The native caller check must fail without an Owner anchor. Restrict this
+// child before it can contact a keychain service, even on an enrolled Mac.
+const noKeychain = `(version 1)
+(allow default)
+(deny network*)
+(deny file-read* file-write* (regex #"/Library/Keychains(/|$)") (subpath "/Library/Keychains"))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.secd") (global-name "com.apple.security.agent")
+  (global-name "com.apple.security.authhost"))`;
+
 describe("local owner signing", () => {
   // The helper performs a first-launch code-signature evaluation, which can
   // take several seconds for a freshly built binary. Allow for it explicitly.
   test("a disposable certificate is not the Owner anchor, and a replaced helper is rejected", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "fo-local-owner-"));
-    const keychain = path.join(root, "test.keychain-db");
-    const password = "fixture-password";
-    const app = path.join(root, "ForgeOrbit.app");
-    const helper = path.join(app, "Contents/Resources/app/bin/forgeorbit-owner-trust");
-    const launcher = path.join(app, "Contents/MacOS/launcher");
-    let created = false;
-    try {
-      const made = run(["security", "create-keychain", "-p", password, keychain]);
-      expect(made.status).toBe(0);
-      created = true;
-      run(["security", "set-keychain-settings", "-t", "600", keychain]);
-      run(["security", "unlock-keychain", "-p", password, keychain]);
-      const fingerprint = createDisposableCodeSigningIdentity({
-        commonName: TEST_SIGNING_CERT_CN,
-        keychain,
-        password,
-      });
+    let disposable = "";
+    withDisposableSigningKeychain((keychain, create) => {
+      disposable = keychain;
+      const root = path.dirname(keychain);
+      const app = path.join(root, "ForgeOrbit.app");
+      const helper = path.join(app, "Contents/Resources/app/bin/forgeorbit-owner-trust");
+      const launcher = path.join(app, "Contents/MacOS/launcher");
+      const fingerprint = create(TEST_SIGNING_CERT_CN, keychain);
       expect(fingerprint.sha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(() => createDisposableCodeSigningIdentity({
-        commonName: LOCAL_OWNER_CERT_CN,
-        keychain,
-        password,
-      })).toThrow(/Owner signing identity/);
-      expect(() => createDisposableCodeSigningIdentity({
-        commonName: TEST_SIGNING_CERT_CN,
-        keychain: loginKeychainPath(),
-        password,
-      })).toThrow(/login keychain/);
+      expect(() => create(LOCAL_OWNER_CERT_CN, keychain)).toThrow(/Owner signing identity/);
+      expect(() => create(TEST_SIGNING_CERT_CN, path.join(root, "login.keychain-db"))).toThrow(/login keychain/);
+      expect(findCodesigningIdentity(LOCAL_OWNER_CERT_CN, keychain)).toBeNull();
 
       mkdirSync(path.dirname(helper), { recursive: true });
       mkdirSync(path.dirname(launcher), { recursive: true });
@@ -114,8 +103,10 @@ int main(int argc, char **argv) {
       sign([launcher]);
       sign(["--identifier", "app.forgeorbit", app]);
 
-      const ownerRefused = evaluateLocalSignature(app, { requireOwnerCn: true });
+      const ownerRefused = evaluateLocalSignature(app, { anchor: fingerprint.sha256, requireOwnerCn: true });
       expect(ownerRefused.ok).toBe(false);
+      expect(ownerRefused.code).toBe("untrusted-authority");
+      expect(evaluateLocalSignature(app, { anchor: null }).code).toBe("anchor-mismatch");
       expect(ownerRefused.authoritative).toBe(false);
       expect(ownerRefused.adhoc).toBe(false);
       expect(ownerRefused.teamId).toBeNull();
@@ -138,16 +129,9 @@ int main(int argc, char **argv) {
       expect(parsed.trustClass).toBe("production");
       expect(identityFromCodesign(`${text.stdout}\n${text.stderr}`, "app.forgeorbit", app).trustClass).toBe("unestablished");
 
-      // The helper reads the real login-keychain anchor when its parent is a
-      // bundle. With a real Owner anchor present, an untrusted disposable
-      // helper can make macOS ask for that keychain item, which is exactly the
-      // kind of prompt this test must not trigger. The genuine signed-app path
-      // is covered by the Owner acceptance, not by this disposable test.
-      if (!readLocalOwnerAnchor()) {
-        const checked = run([launcher, helper, "check-caller"]);
-        expect(checked.status).toBe(4);
-        expect(checked.stdout).toContain("application-identity-unestablished");
-      }
+      const checked = run(["/usr/bin/sandbox-exec", "-p", noKeychain, launcher, helper, "check-caller"]);
+      expect(checked.status).toBe(4);
+      expect(checked.stdout).toContain("application-identity-unestablished");
       // A shell parent is rejected before any anchor access.
       const shell = run([helper, "check-caller"]);
       expect(shell.status).toBe(3);
@@ -176,17 +160,27 @@ int main(int argc, char **argv) {
       expect(refusedIdentity.stderr).toContain(LOCAL_OWNER_CERT_CN);
       const developerId = run(["bun", "scripts/sign-macos-app.ts", `--app=${app}`, "--channel=local-owner", "--identity=Developer ID Application: Example"]);
       expect(developerId.status).not.toBe(0);
-    } finally {
-      if (created) run(["security", "delete-keychain", keychain]);
-      rmSync(root, { recursive: true, force: true });
-    }
-    const identities = run(["security", "find-identity", "-v", "-p", "codesigning"]).stdout;
-    expect(identities).not.toContain(LOCAL_OWNER_CERT_CN);
-    expect(identities).not.toContain(TEST_SIGNING_CERT_CN);
+    });
+    expect(disposable).not.toBe("");
+    expect(existsSync(path.dirname(disposable))).toBe(false);
   }, 90_000);
 
+  test("a failed signing fixture removes its private files and rejects late imports", () => {
+    let keychain = "";
+    let late: (() => void) | undefined;
+    expect(() => withDisposableSigningKeychain((file, create) => {
+      keychain = file;
+      late = () => create(TEST_SIGNING_CERT_CN, file);
+      throw new Error("fixture interrupted");
+    })).toThrow("fixture interrupted");
+    expect(keychain).not.toBe("");
+    expect(existsSync(path.dirname(keychain))).toBe(false);
+    expect(() => late!()).toThrow(/non-fixture/);
+  });
+
   test("an agent session cannot create the Owner identity", async () => {
-    const child = Bun.spawn(["bun", "scripts/local-owner-identity.ts", "--create", "--confirm-owner-action"], {
+    const child = Bun.spawn(["/usr/bin/sandbox-exec", "-p", noKeychain, process.execPath, "--no-env-file", "scripts/local-owner-identity.ts", "--create", "--confirm-owner-action"], {
+      env: { PATH: "/var/empty", HOME: "/var/empty" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -194,14 +188,9 @@ int main(int argc, char **argv) {
     const stderr = await new Response(child.stderr).text();
     expect(await child.exited).toBe(2);
     expect(stderr).toContain("non-interactive");
-    const identities = run(["security", "find-identity", "-v", "-p", "codesigning"]).stdout;
-    expect(identities).not.toContain(LOCAL_OWNER_CERT_CN);
+    expect(await new Response(child.stdout).text()).toBe("");
   });
   test("the inside-out signer preserves entitlements and rejects a modified or substituted bundle", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "fo-sign-core-"));
-    const keychain = path.join(root, "test.keychain-db");
-    const password = "fixture-password";
-    let created = false;
     const plist = (bundleId: string, executable: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -210,14 +199,11 @@ int main(int argc, char **argv) {
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `;
-    try {
-      const made = run(["security", "create-keychain", "-p", password, keychain]);
-      expect(made.status).toBe(0);
-      created = true;
-      run(["security", "set-keychain-settings", "-t", "600", keychain]);
-      run(["security", "unlock-keychain", "-p", password, keychain]);
-      const fingerprint = createDisposableCodeSigningIdentity({ commonName: TEST_SIGNING_CERT_CN, keychain, password });
-
+    let disposable = "";
+    withDisposableSigningKeychain((keychain, create) => {
+      disposable = keychain;
+      const root = path.dirname(keychain);
+      const fingerprint = create(TEST_SIGNING_CERT_CN, keychain);
       const app = path.join(root, "Fixture.app");
       const launcher = path.join(app, "Contents/MacOS/launcher");
       const helper = path.join(app, HELPER_BUNDLE_RELATIVE_PATH);
@@ -310,13 +296,24 @@ int main(int argc, char **argv) {
       mkdirSync(path.dirname(resourceFile), { recursive: true });
       writeFileSync(resourceFile, "tampered");
       expect(run(["codesign", "--verify", "--strict", app]).status).not.toBe(0);
-    } finally {
-      if (created) run(["security", "delete-keychain", keychain]);
-      rmSync(root, { recursive: true, force: true });
-    }
+    });
+    expect(disposable).not.toBe("");
+    expect(existsSync(path.dirname(disposable))).toBe(false);
   }, 30_000);
 
   test("realUserHome keeps the OS account home directory when HOME is redirected and USER is absent", () => {
+    // The runner's original HOME may itself be a disposable directory under
+    // /Users. Query the account record independently of Bun's environment.
+    const account = run(["/usr/bin/id", "-un"]);
+    expect(account.status).toBe(0);
+    expect(account.stdout.trim()).not.toBe("");
+    const record = run([
+      "/usr/bin/dscl", "/Search", "-read", path.join("/Users", account.stdout.trim()), "NFSHomeDirectory",
+    ]);
+    expect(record.status).toBe(0);
+    const accountHome = /^NFSHomeDirectory:\s*(.+)$/m.exec(record.stdout)?.[1]?.trim() ?? "";
+    expect(path.isAbsolute(accountHome)).toBe(true);
+
     const previousHome = process.env.HOME;
     const previousUser = process.env.USER;
     const previousLogname = process.env.LOGNAME;
@@ -329,9 +326,7 @@ int main(int argc, char **argv) {
       expect(resolved).toBeTruthy();
       expect(resolved).not.toBe(fakeHome);
       expect(resolved).not.toBe("/var/empty");
-      if (previousHome && previousHome.startsWith("/Users/")) {
-        expect(resolved).toBe(previousHome);
-      }
+      expect(resolved).toBe(accountHome);
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;

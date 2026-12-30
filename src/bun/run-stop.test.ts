@@ -3,6 +3,7 @@
  * and a stub `codex` that stays alive until it is stopped. Process exit is checked with kill(pid, 0), not through the
  * app. No provider is called.
  */
+import { bindStubCodexAccount } from "./fixtures/stub-codex-account.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,6 +64,7 @@ beforeAll(async () => {
   qc = await import("./task-quality-control.ts");
   termination = await import("./process-termination.ts");
   reconcileDb = await import("./run-terminations.ts");
+  bindStubCodexAccount(store.db, ROOT, STUB);
   store.harnesses.setEnabled("codex", true);
   termination.__setTerminationTimingForTest({ graceMs: 1500, termMs: 1000, killMs: 1500, pollMs: 50 });
 });

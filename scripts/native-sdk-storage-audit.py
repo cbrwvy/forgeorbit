@@ -8,31 +8,37 @@ Exit 2 means native safety remains blocked, including when inspection succeeds.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
 
 FILES = {
-    "package": "package.json",
-    "window": "dist/api/bun/core/BrowserWindow.ts",
-    "view": "dist/api/bun/core/BrowserView.ts",
-    "ffi": "dist/api/bun/proc/native.ts",
-    "socket": "dist/api/bun/core/Socket.ts",
-    "launcher": "dist/main.js",
-    "config": "dist/api/bun/ElectrobunConfig.ts",
-    "utils": "dist/api/bun/core/Utils.ts",
+    "package": "native-devkit.json",
+    "window": "api/sdks/main/core/BrowserWindow.ts",
+    "view": "api/sdks/main/core/BrowserView.ts",
+    "ffi": "api/sdks/main/proc/native.ts",
+    "socket": "api/sdks/main/core/Socket.ts",
+    "launcher": "main.js",
+    "config": "api/config/ElectrobunConfig.ts",
+    "utils": "api/sdks/main/core/Utils.ts",
 }
 PATTERNS = {
     "initialViewCreation": ("window", r"const webview = new BrowserView\("),
+    "nestedViewCreation": ("ffi", r"const webviewForTag = new BrowserView\("),
     "viewPartition": ("view", r"this\.partition = options\.partition \|\| null"),
+    "viewCreation": ("view", r"ffi\.request\.createWebview\("),
+    "nativeViewCreation": ("ffi", r"core_\.symbols\.createWebview\("),
+    "ephemeralArgument": ("view", r'partition: "fo-native005-qa-ephemeral"'),
     "fixedIpcPrefixString": ("view", r"/private/tmp/electrobun_ipc_pipe_"),
     "inactivePipeDestructure": ("ffi", r"// pipePrefix: string;"),
     "persistentFallback": ("ffi", r'toCString\(partition \|\| "persist:default"\)'),
     "socketListener": ("socket", r"server = Bun\.serve"),
+    "coreTransport": ("socket", r"ffi\.request\.sendHostMessageToWebviewViaTransport\("),
     "workerCreation": ("launcher", r"new Worker\(appEntrypointPath, \{\}\)"),
-    "nativeEventLoop": ("launcher", r"lib\.symbols\.startEventLoop\("),
+    "nativeEventLoop": ("launcher", r"lib\.symbols\.electrobun_core_run_main_thread\("),
     "asarTemporaryRoot": ("launcher", r"const systemTmpDir = tmpdir\(\)"),
-    "supportedQuit": ("utils", r"native\.symbols\.stopEventLoop\(\)"),
+    "supportedQuit": ("utils", r"ffi\.request\.quitGracefully\("),
 }
 
 
@@ -45,10 +51,12 @@ def inspect_sdk(sdk_root):
     }
     sources = {}
     try:
+        if sdk_root is None:
+            raise ValueError("SDK root required")
         root = Path(sdk_root).resolve(strict=True)
         if not root.is_dir():
             raise ValueError("SDK root must be a directory")
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         report["errors"].append("SDK root unavailable")
         return report
     for key, relative in FILES.items():
@@ -61,11 +69,15 @@ def inspect_sdk(sdk_root):
             data = file.read_bytes()
             sources[key] = data.decode("utf-8")
             report["sources"][relative] = {"sha256": hashlib.sha256(data).hexdigest()}
-        except (OSError, ValueError, UnicodeError):
+        except (OSError, RuntimeError, ValueError, UnicodeError):
             report["errors"].append("Missing, unsafe or unreadable source: " + relative)
     try:
-        version = json.loads(sources.get("package", "{}"))["version"]
-        if not isinstance(version, str):
+        manifest = json.loads(sources.get("package", "{}"))
+        product = manifest["product"]
+        version = product["version"]
+        if (manifest.get("schemaVersion") != 1 or product.get("name") != "electrobun"
+                or manifest.get("target") != {"os": "macos", "arch": "arm64"}
+                or not isinstance(version, str) or not version):
             raise ValueError("invalid version")
         report["version"] = version
     except (KeyError, TypeError, ValueError):
@@ -84,8 +96,9 @@ def inspect_sdk(sdk_root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sdk-root", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "node_modules/electrobun")
+    sdk = os.environ.get("FORGEORBIT_SDK_ROOT")
+    parser.add_argument("--sdk-root", type=Path, help="Extracted Electrobun core containing native-devkit.json",
+                        default=Path(sdk) / "core" if sdk else None)
     args = parser.parse_args()
     print(json.dumps(inspect_sdk(args.sdk_root), indent=2))
     return 2

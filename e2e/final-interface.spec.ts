@@ -311,7 +311,12 @@ test("a rejected task creation preserves the editable draft until a successful r
   const prompt = page.getByTestId("prompt-textarea");
   const submit = panel.getByRole("button", { name: "To backlog" });
   await title.fill("Keep my task");
+  await prompt.focus();
+  await expect(prompt).toBeFocused();
   await prompt.fill("Preserve this draft · Сохранить");
+  await expect(title).toHaveValue("Keep my task");
+  await expect(prompt).toHaveValue("Preserve this draft · Сохранить");
+  await expect(submit).toBeEnabled();
   let rejected = false;
   await page.route("**/tasks", async route => {
     if (route.request().method() !== "POST" || rejected) return route.continue();
@@ -320,6 +325,7 @@ test("a rejected task creation preserves the editable draft until a successful r
   });
   await submit.click();
   await expect(page.getByText("Synthetic create refusal", { exact: false }).first()).toBeVisible();
+  expect(rejected).toBe(true);
   await expect(title).toHaveValue("Keep my task");
   await expect(prompt).toHaveValue("Preserve this draft · Сохранить");
   expect(await api(request, b, "GET", "/tasks")).toEqual([]);

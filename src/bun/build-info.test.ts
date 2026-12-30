@@ -6,6 +6,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { macBundleVersion } from "../shared/release-version.ts";
 import { migrations } from "./migrations/index.ts";
 import { packagedBuildMetadataPath, readBuildInfo } from "./build-info.ts";
+import { updatesEnabled } from "./update-policy.ts";
 
 const tempDirs: string[] = [];
 
@@ -43,6 +44,7 @@ describe("readBuildInfo", () => {
     writeFileSync(packagedBuildMetadataPath(execPath), JSON.stringify(metadata));
 
     const info = readBuildInfo({ execPath, env: {} });
+    expect(readBuildInfo({ execPath, env: { FORGEORBIT_ENABLE_UPDATES: "1" } }).updatesEnabled).toBe(false);
     expect(info).toEqual({
       version: pkg.version,
       buildNumber: pkg.forgeorbitBuildNumber,
@@ -66,6 +68,7 @@ describe("readBuildInfo", () => {
     writeFileSync(invalidPath, "{bad json");
 
     const info = readBuildInfo({ metadataPath: invalidPath, env: {} });
+    expect(readBuildInfo({ metadataPath: invalidPath, env: { FORGEORBIT_ENABLE_UPDATES: "1" } }).updatesEnabled).toBe(false);
     expect(info.version).toBe(pkg.version);
     expect(info.buildNumber).toBe(pkg.forgeorbitBuildNumber);
     expect(info.macBundleVersion).toBe(macBundleVersion(pkg.forgeorbitBuildNumber));
@@ -76,12 +79,14 @@ describe("readBuildInfo", () => {
     expect(info.updatesEnabled).toBe(false);
   });
 
-  test("respects disabled-by-default and override semantics for updatesEnabled", () => {
+  test("an explicit update request cannot enable native updates without build metadata", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "fo-build-info-env-"));
     tempDirs.push(dir);
     const absent = path.join(dir, "missing.json");
     expect(readBuildInfo({ metadataPath: absent, env: {} }).updatesEnabled).toBe(false);
-    expect(readBuildInfo({ metadataPath: absent, env: { FORGEORBIT_ENABLE_UPDATES: "1" } }).updatesEnabled).toBe(true);
+    const optIn = { FORGEORBIT_ENABLE_UPDATES: "1" };
+    expect(updatesEnabled(optIn)).toBe(true);
+    expect(readBuildInfo({ metadataPath: absent, env: optIn }).updatesEnabled).toBe(false);
     expect(readBuildInfo({ metadataPath: absent, env: { FORGEORBIT_ENABLE_UPDATES: "1", FORGEORBIT_DISABLE_UPDATES: "1" } }).updatesEnabled).toBe(false);
   });
 });

@@ -91,17 +91,19 @@ bun run build:qa-native
 ```
 
 Output defaults to `build/qa-native/ForgeOrbitQA-dev.app` with
-`build/qa-native/runtime/` and `qa-native-build.json`. Launch only through the
-NATIVE-005 environment (`docs/qa/fo-native-qa02-results.md`). This does not
-replace or modify `build/local/ForgeOrbit.app`.
+`build/qa-native/runtime/` and `qa-native-build.json`. This default output is
+build-only. For interactive QA, [bake a fresh canonical QA root](electrobun.md#ephemeral-qa-and-local-packaging)
+and admit the artifact and NATIVE-005 environment before using the contained
+runner. This does not replace or modify `build/local/ForgeOrbit.app`.
 
 The command creates a private plain source/dependency/vendor copy, includes
 PostCSS/Tailwind config in the source digest, and gives build tools an empty
 HOME with a sanitized environment. Repository `.env*`, signing/provider env and
 runtime profiles are not copied. Vendor helpers are prepared locally, Vite
 styles must be processed, then the secure SDK builder verifies its receipts.
-The final dev bundle is renamed/restamped **before** an ad-hoc deep seal and
-complete manifest generation. Installed SDK/repository dependencies are not
+For local packages, renaming and restamping precede the ad-hoc deep seal.
+QA keeps the unsigned outer bundle and verifies the required signed components
+individually. Both paths record the final manifest. Installed SDK/repository dependencies are not
 edited. Build prerequisites must already be installed locally; vendor source
 downloads, if needed, retain their existing pinned checksums. Failed capsules
 and prior `build/local.retained-*` outputs are preserved for diagnosis.
@@ -246,28 +248,23 @@ if an attacker can replace both artifact and receipts.
 
 ## SDK updater compatibility
 
-Audited Electrobun **1.18.1** compares hash inequality, not SemVer or plist build
-numbers. Its non-dev hash uses wyhash of a pre-signing bundle archive, with a
-filename-only fallback; it is not a SHA-256 of the delivered app. Dev uses
-`hash=dev` and does not fetch updates. VERSION01 pins Updater.ts, CLI source and
-the actual macOS arm64 embedded CLI; SDK changes require a fresh audit.
+The [reviewed macOS arm64 toolchain](electrobun.md) uses Electrobun 2.0.8,
+Hutch 0.31.0 and Bun 1.4.4. Dev, QA, personal and preview builds use
+`hash=dev`, an empty endpoint and `updateAuthority=none`. Packaging uses
+local inputs. Delta generation remains off.
 
-ForgeOrbit keeps this updater framework and feed layout. A guard wraps the SDK
-check itself, including SDK-internal download/apply rechecks. It validates local
-metadata, stable channel/identity/platform, increasing SemVer **and** counter,
-rejects downgrade/same-version recuts/legacy feeds without provenance, and pins
-the selected feed metadata through one operation. A timestamp never wins an
-ordering comparison. The configured ForgeOrbit GitHub download URL remains a
-future distribution endpoint; local builds do not read a feed or require
-GitHub APIs. Delta generation remains off.
+**Stable updates are blocked**, including with `FORGEORBIT_ENABLE_UPDATES=1`.
+Core selects updates by hash inequality. Its native download and apply
+transaction omits the ForgeOrbit manifest extension and cannot bind that
+extension to the selected artifact through the JS API. A second JS request
+would leave the choice of artifact unverified.
 
-The updater is **disabled by default**. `FORGEORBIT_ENABLE_UPDATES=1` is an
-explicit opt-in; either disable flag still wins. Do not opt in for production
-until separate signed end-to-end updater acceptance. Offline policy/mock tests
-do not prove actual SDK download, replacement, relaunch, network trust or
-manifest verification of downloaded bytes. Production auto-updater is
-**NOT TESTED**. Existing 1.0.2 clients lack the new guard; use a manual upgrade
-for the first signed RC and do not assume they can reject an old feed.
+Keep stable verification of identity, platform, channel, increasing SemVer and
+build counter, exact source revision, archive checksums and manifest digest.
+Legacy feeds and same-version recuts must still be refused. Restoring opt-in
+requires a transaction bound to the approved metadata and a separate signed
+end-to-end test including interruption and rollback. Offline checks alone
+cannot establish production updater readiness.
 
 ## Manual rollback and data
 

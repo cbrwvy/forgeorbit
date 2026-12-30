@@ -107,6 +107,7 @@ const { CodexProfiles } = await import("../codex-profiles.ts");
 const { EmployeeCore } = await import("../employee-core.ts");
 const { noteAuthenticationCheck } = await import("../multiaccount/registry.ts");
 const { autonomyPolicyStore } = await import("../autonomy/policy-store.ts");
+const { emergencyStopAutonomy, clearEmergencyStop } = await import("../autonomy/coordinator.ts");
 const { taskBindingDigest } = await import("../owner-trust/admission.ts");
 const { getTaskWorkspace } = await import("../task-workspace.ts");
 
@@ -466,17 +467,31 @@ test("Emergency Stop refuses dispatch even with a valid grant, and lifting it re
   await save(project);
   await auth.authorizeProject(project);
   const taskId = await makeTask(project);
-  autonomyPolicyStore.writeEmergency(true, "test stop", []);
+  // Queue existing work before the stop. Writing just the flag and inserting
+  // an active row afterwards bypasses the coordinator's persisted stop.
+  const run = handsoff.handsoffStore.insertRun({ taskId: await makeTask(project, "Second"), projectPath: project, policyRevision: 1, policy: policy() });
+  const assertStopped = () => {
+    expect(handsoff.handsoffStore.getRun(run.id)?.status).toBe("stopped");
+    expect(store.db.query("SELECT status FROM handsoff_launches WHERE handsoff_run_id = ?").all(run.id)).toEqual([]);
+    expect(store.runs.listForTask(run.taskId)).toEqual([]);
+    expect(store.runs.listForTask(taskId)).toEqual([]);
+  };
+  expect(handsoff.handsoffStore.getRun(run.id)?.status).toBe("active");
+  await emergencyStopAutonomy("test stop");
+  assertStopped();
   expect(() => driver.submitTask(taskId)).toThrow(/Emergency Stop/);
-  await Bun.sleep(300);
   expect(handsoff.handsoffStore.latestRunForTask(taskId)).toBeNull();
   expect(spawns()).toEqual([]);
-  const run = handsoff.handsoffStore.insertRun({ taskId: await makeTask(project, "Second"), projectPath: project, policyRevision: 1, policy: policy() });
   const refused = await gate.authorizeSupervisedLaunch({ built: fakeBuilt({ project, taskId: run.taskId, role: "developer" }), projectGrant: { handsoffRunId: run.id, round: 0, intentAt: 1 } });
   expect(refused).toMatchObject({ ok: false, code: "owner-emergency-stop" });
-  autonomyPolicyStore.writeEmergency(false, null, []);
+  assertStopped();
+  clearEmergencyStop();
   driver.recoverHandsoff();
-  await Bun.sleep(500);
+  await driver.settled(run.id);
+  await driver.wake(run.id);
+  await driver.settled(run.id);
+  expect(autonomyPolicyStore.readEmergency().active).toBe(false);
+  assertStopped();
   // Nothing was submitted, nothing started, and lifting the stop submitted or started nothing either.
   expect(spawns()).toEqual([]);
   expect(handsoff.handsoffStore.latestRunForTask(taskId)).toBeNull();

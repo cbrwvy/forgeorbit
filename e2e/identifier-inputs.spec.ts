@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -102,15 +103,25 @@ const EXTENSIONS_TEST_PROJECT_NAME = "e2e-identifier-inputs-project";
 test.describe("identifier inputs opt out of autocorrect", () => {
   test("New Task panel: Project picker, Branch picker, and branch-name input all carry the opt-out set", async ({
     page,
-    backend,
+    freshBackend: backend,
   }) => {
+    // A shared worker may still list a project whose directory was removed
+    // by another spec. Give this picker its own repository with a real HEAD.
+    const cwd = path.join(backend.dataDir, "branch-picker");
+    mkdirSync(cwd);
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd });
+    execFileSync("git", [
+      "-c", "user.name=e2e", "-c", "user.email=e2e@example.com",
+      "commit", "-q", "--no-gpg-sign", "--allow-empty", "-m", "Initial commit",
+    ], { cwd });
+    const registered = await page.request.post(`${backend.apiBase}/projects`, {
+      headers: { authorization: `Bearer ${backend.apiToken}` },
+      data: { path: cwd },
+    });
+    expect(registered.ok()).toBe(true);
     await gotoApp(page, backend.bootBase);
 
-    // The New Task panel is the left <aside> — it has no test id, so scope
-    // by its own "New task" header text (there's exactly one <aside> with
-    // that text; the other <aside> in the app, RunPanel's slide-over, only
-    // mounts once a task is opened, which this spec never does).
-    const newTaskPanel = page.locator("aside").filter({ hasText: "New task" });
+    const newTaskPanel = page.getByTestId("new-task-panel");
     await expect(newTaskPanel).toBeVisible();
     // FO-UX02-D: project/branch/worktree controls live under "Advanced".
     await openNewTaskAdvanced(newTaskPanel);
@@ -127,6 +138,7 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     // 2. Branch picker search box, inside worktree-options.
     const worktreeOptions = newTaskPanel.getByTestId("worktree-options");
     await expect(worktreeOptions).toBeVisible();
+    await expect(worktreeOptions.getByTestId("isolate-toggle")).toBeChecked();
     const branchTrigger = worktreeOptions.getByTitle(BRANCH_PICKER_TITLE);
     await branchTrigger.click();
     const branchSearch = worktreeOptions.getByPlaceholder("Search branches…");

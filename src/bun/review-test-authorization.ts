@@ -307,19 +307,27 @@ export async function executeTestAuthorization(taskId: string, authId: string, b
     saveAuth(claimed);
     throw new ReviewTestAuthorizationError(observed.reason, 409, "test-failed-to-observe");
   }
-  const observationId = randomUUID();
-  db.run(
-    `INSERT INTO review_test_observations (id, task_id, project_path, workspace_path, command, source_fingerprint, observation_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [observationId, claimed.taskId, claimed.projectPath, observed.test.workspacePath, observed.test.command, observed.test.sourceFingerprint, JSON.stringify(observed.test), observed.test.executedAt],
-  );
-  claimed.observationId = observationId;
-  claimed.failureReason = null;
-  saveAuth(claimed);
-  journal(claimed, "qc.test.executed", { exitCode: observed.test.exitCode });
   const bound = bindObservedTest(bundle, observed.test);
   if (!bound) {
     throw new ReviewTestAuthorizationError("The observed test could not be bound to the source fingerprint.", 409, "evidence");
+  }
+  // The claim has already committed. A failed settlement must neither reopen
+  // the grant nor leave a standalone observation visible to a later Reviewer.
+  const observationId = randomUUID();
+  try {
+    db.transaction(() => {
+      db.run(
+        `INSERT INTO review_test_observations (id, task_id, project_path, workspace_path, command, source_fingerprint, observation_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [observationId, claimed.taskId, claimed.projectPath, observed.test.workspacePath, observed.test.command, observed.test.sourceFingerprint, JSON.stringify(observed.test), observed.test.executedAt],
+      );
+      const settled = { ...claimed, observationId, failureReason: null };
+      saveAuth(settled);
+      if (loadAuth(authId)?.observationId !== observationId) throw new Error("Missing test authorization");
+      journal(settled, "qc.test.executed", { exitCode: observed.test.exitCode });
+    })();
+  } catch {
+    throw new ReviewTestAuthorizationError("The test result could not be saved. The authorization was consumed and will not run again.", 409, "test-failed-to-observe");
   }
   return { authorization: loadAuth(authId)!, bundle: bound };
 }

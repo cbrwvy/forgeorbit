@@ -244,7 +244,7 @@ test.describe("markdown image rendering", () => {
   test("clicking a rendered image opens the headless 'couldn't open' dialog; clicking the missing-file chip opens the not-found dialog", async ({
     page,
     request,
-    backend,
+    freshBackend: backend,
   }) => {
     test.setTimeout(60_000);
     const title = `md-images-e2e-click ${randomUUID()}`;

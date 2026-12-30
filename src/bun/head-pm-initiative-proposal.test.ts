@@ -3,13 +3,14 @@
  */
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseInitiativeProposal } from "../shared/head-pm-initiative-proposal.ts";
-import { tryAnswerInitiativeStatusQuestion } from "./head-pm-initiative-status.ts";
 
-const DATA_DIR = mkdtempSync(path.join(tmpdir(), "fo-head03-"));
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-head03-")));
+const DATA_DIR = path.join(root, "data");
+process.env.FORGEORBIT_DATA_DIR = DATA_DIR;
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_API_PORT = "4694";
 process.env.AGETOR_CODEX_DRIVER = "fake";
@@ -28,6 +29,7 @@ let consent = "";
 
 beforeAll(async () => {
   store = await import("./db.ts");
+  expect(store.dataDir).toBe(DATA_DIR);
   proposalMod = await import("./head-pm-initiative-proposal.ts");
   initiativeMod = await import("./head-pm-initiative.ts");
   ({ ClusterCore } = await import("./cluster-core.ts"));
@@ -47,6 +49,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   server?.stop?.();
+  rmSync(root, { recursive: true, force: true });
 });
 
 beforeEach(() => {
@@ -70,7 +73,7 @@ async function call(method: string, route: string, body?: unknown): Promise<{ st
 }
 
 function newProject(name: string): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "fo-head03-proj-")));
+  const dir = mkdtempSync(path.join(root, "project-"));
   writeFileSync(path.join(dir, "README.md"), name);
   store.projects.upsert(dir, name);
   return dir;
@@ -176,7 +179,9 @@ test("link-batch rejects unrelated project batch", async () => {
   expect(bad.status).toBe(404);
 });
 
-test("tryAnswerInitiativeStatusQuestion uses persisted initiatives only", () => {
+test("tryAnswerInitiativeStatusQuestion uses persisted initiatives only", async () => {
+  // A static import opens db.ts before the test profile is selected.
+  const { tryAnswerInitiativeStatusQuestion } = await import("./head-pm-initiative-status.ts");
   const alpha = newProject("Status");
   initiativeMod.createHeadPmInitiative({ title: "Authentication initiative", goal: "auth", projectPaths: [alpha] });
   const answer = tryAnswerInitiativeStatusQuestion("What is the status of the authentication initiative?");

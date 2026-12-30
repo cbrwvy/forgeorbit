@@ -12,7 +12,8 @@
 // Idempotent: if the vendored files already exist and aren't older than the
 // system tmux, the script is a fast no-op.
 
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, readdir, chmod, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { ensurePortableTmuxBinary } from "./build-portable-tmux.ts";
@@ -47,18 +48,18 @@ export function isMachO64(file: string): boolean {
   }
 }
 
-async function run(cmd: string[], opts: { silent?: boolean } = {}): Promise<string> {
+async function run(cmd: string[], opts: { silent?: boolean; stderr?: boolean } = {}): Promise<string> {
   const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
   ]);
   const code = await p.exited;
-  if (code !== 0) {
+  if (p.signalCode || code !== 0) {
     if (!opts.silent) console.error(err.trim() || out.trim());
     throw new Error(`command failed (${code}): ${cmd.join(" ")}`);
   }
-  return out.trim();
+  return (opts.stderr ? err : out).trim();
 }
 
 async function which(bin: string): Promise<string | null> {
@@ -142,6 +143,69 @@ async function sourceWithinTarget(bin: string): Promise<boolean> {
   return true;
 }
 
+// Exact signed bytes from the verified arm64 development bundle, checked
+// against the separate portable vendor inventory. Re-review as one set when
+// changing the pinned sources in build-portable-tmux.ts or the signing steps.
+const offlineFiles = new Map([
+  ["tmux", "217f333730d0c7cdb06d1d25a361f3ed675eb3774d49c8986b4bfb4db26bf830"],
+  ["libevent_core-2.1.7.dylib", "02b216a06e329e372a2866a36491afb4b135ca98358bed5d562104077c6f7eb0"],
+  ["libjemalloc.2.dylib", "d2db4e4bad6ef9a9d54296902c1dd409c07739d768267d2b842a8bedd50f3e90"],
+  ["libncursesw.6.dylib", "d4a9aeb11d0beb7891e385b60e23b0c45b2e36d55b98507ebf36439635128a6c"],
+  ["libutf8proc.3.dylib", "fb327a8dd1c34819eb251a89a94ebaad05ca4da9d224895443a5e3cf7f16ffe1"],
+]);
+
+export function offlineTmuxRequested(env: NodeJS.ProcessEnv): boolean {
+  if (env.FORGEORBIT_OFFLINE_TMUX === undefined) return false;
+  const local = env.FORGEORBIT_LOCAL_BUILD === "1", qa = Boolean(env.FORGEORBIT_NATIVE_QA_ROOT);
+  if (env.FORGEORBIT_OFFLINE_TMUX !== "1" || local === qa || !env.FORGEORBIT_BUILD_SOURCE_REPOSITORY
+    || !env.FORGEORBIT_SDK_ROOT || env.FORGEORBIT_QA_LIVE_IDENTITY || env.FORGEORBIT_STABLE_BUILD
+    || env.FORGEORBIT_PREVIEW_BUILD || env.ELECTROBUN_DEVELOPER_ID) {
+    throw new Error("Offline tmux requires an isolated local or ephemeral QA build");
+  }
+  return true;
+}
+
+/** A prepared offline capsule must never search PATH for tmux, execute the
+ * vendor binary, rebuild it from a host prefix, or replace a rejected input. */
+export async function verifyOfflineTmux(dir: string): Promise<void> {
+  const names = [...offlineFiles.keys(), ".deploy-target", ".signed-by"].sort();
+  if (realpathSync(dir) !== dir || JSON.stringify((await readdir(dir)).sort()) !== JSON.stringify(names)) {
+    throw new Error("Unexpected offline tmux inventory");
+  }
+  for (const name of names) {
+    const file = path.join(dir, name), stat = lstatSync(file);
+    if (!stat.isFile() || (stat.mode & 0o7777) !== (name === "tmux" ? 0o755 : 0o644)) {
+      throw new Error("Unexpected offline tmux file or mode: " + name);
+    }
+    const bytes = await readFile(file);
+    const expected = offlineFiles.get(name);
+    if (expected) {
+      if (createHash("sha256").update(bytes).digest("hex") !== expected || !isMachO64(file)) {
+        throw new Error("Unreviewed offline tmux bytes: " + name);
+      }
+    } else if (bytes.toString() !== (name === ".signed-by" ? "adhoc\n" : MACOS_DEPLOYMENT_TARGET + "\n")) {
+      throw new Error("Unexpected offline tmux stamp: " + name);
+    }
+  }
+  const libraries = names.filter(name => name.endsWith(".dylib"));
+  for (const name of offlineFiles.keys()) {
+    const file = path.join(dir, name);
+    const minos = await machOMinOS(file);
+    if (!minos || !versionAtMost(minos, MACOS_DEPLOYMENT_TARGET) || await run(["/usr/bin/lipo", "-archs", file]) !== ARCH) {
+      throw new Error("Incompatible offline tmux binary: " + name);
+    }
+    await run(["/usr/bin/codesign", "--verify", file]);
+    await run(["/usr/bin/codesign", "--verify", "--strict", file]);
+    const signature = await run(["/usr/bin/codesign", "--display", "--verbose=4", file], { stderr: true });
+    if (!/^Signature=adhoc$/m.test(signature)) throw new Error("Unexpected offline tmux signing identity: " + name);
+    // otool -L includes the dylib's own install name. Each reviewed sibling
+    // has only system dependencies and the executable must reference all four.
+    const dependencies = (await loadCommands(file)).filter(d => !d.startsWith("/usr/lib/") && !d.startsWith("/System/")).sort();
+    const expected = (name === "tmux" ? libraries : [name]).map(lib => "@executable_path/" + lib);
+    if (JSON.stringify(dependencies) !== JSON.stringify(expected)) throw new Error("Unexpected offline tmux load commands: " + name);
+  }
+}
+
 async function vendoredIsCurrent(
   targetTmux: string,
   stampPath: string,
@@ -167,6 +231,12 @@ async function vendoredIsCurrent(
 }
 
 async function main() {
+  if (offlineTmuxRequested(process.env)) {
+    if (process.platform !== "darwin" || process.arch !== ARCH) fail("offline tmux requires macOS arm64");
+    await verifyOfflineTmux(VENDOR_DIR);
+    console.log("[fetch-tmux] verified offline tmux and four signed arm64 libraries");
+    return;
+  }
   if (process.platform !== "darwin") {
     // electrobun's dev watcher fs.watch()es every `copy` source dir in
     // electrobun.config.ts unconditionally, including vendor/tmux/arm64 —

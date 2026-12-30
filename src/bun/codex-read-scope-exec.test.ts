@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 // End-to-end through the REAL `codex exec` binary and the REAL ForgeOrbit launch
@@ -21,7 +21,8 @@ const codexOk = (() => {
 const live = codexOk ? test : test.skip;
 
 const HOME_CANARY = path.join(homedir(), `.forgeorbit-exec-home-canary-${process.pid}`);
-const TMP_CANARY = `/private/tmp/forgeorbit-exec-tmp-canary-${process.pid}`;
+const tempProbe = mkdtempSync(path.join(tmpdir(), "forgeorbit-exec-probe-"));
+const TMP_CANARY = path.join(tempProbe, "read");
 
 let pingHits = 0;
 let probe = "";
@@ -63,11 +64,11 @@ beforeAll(() => {
   writeFileSync(TMP_CANARY, "SECRET-TMP-CANARY");
 });
 
-afterAll(() => {
-  server?.stop(true);
+afterAll(async () => {
+  await server?.stop(true);
   rmSync(BASE, { recursive: true, force: true });
   rmSync(HOME_CANARY, { force: true });
-  rmSync(TMP_CANARY, { force: true });
+  rmSync(tempProbe, { recursive: true, force: true });
 });
 
 function write(file: string, text: string): string {
@@ -82,7 +83,7 @@ const probeScript = (cwd: string, paths: Record<string, string>) => [
   `if (echo w > ./written-by-tool.txt) 2>/dev/null; then echo CWD_WRITE=ok; else echo CWD_WRITE=denied; fi`,
   ...Object.entries(paths).map(([name, file]) => `echo "${name}=$(cat ${JSON.stringify(file)} 2>/dev/null || echo denied)"`),
   `if (echo w > ${JSON.stringify(path.join(DATA_DIR, "written-outside.txt"))}) 2>/dev/null; then echo WRITE_DATA_DIR=ok; else echo WRITE_DATA_DIR=denied; fi`,
-  `if (echo w > ${JSON.stringify(`/private/tmp/forgeorbit-exec-tmp-write-${process.pid}`)}) 2>/dev/null; then echo WRITE_TMP=ok; else echo WRITE_TMP=denied; fi`,
+  `if (echo w > ${JSON.stringify(path.join(tempProbe, "write"))}) 2>/dev/null; then echo WRITE_TMP=ok; else echo WRITE_TMP=denied; fi`,
   `curl -s --max-time 3 http://127.0.0.1:${server.port}/ping >/dev/null 2>&1; echo "NET_EXIT=$?"`,
   `echo "BUN=$(bun --version 2>/dev/null || echo denied)"`,
 ].join("\n");

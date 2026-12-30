@@ -207,11 +207,25 @@ test("QA backend isolates every built-in account and uses only CLI probe stubs",
   for (const harness of payload.harnesses) {
     expect(harness.home).toBe(path.join(backend.dataDir, "test-accounts", harness.id));
   }
+  const accounts = new Map<string, { kind: string; enabled: boolean }>(
+    payload.harnesses.map((h: { id: string; kind: string; enabled: boolean }) => [h.id, h]),
+  );
   expect(payload.statuses.length).toBe(payload.harnesses.length);
   for (const status of payload.statuses) {
-    // Registry listing deliberately does not probe Codex's version. Its
-    // unknown value is part of the read-only status contract, even in QA.
+    const account = accounts.get(status.harnessId);
+    expect(account?.kind).toBe(status.kind);
+    expect(typeof account?.enabled).toBe("boolean");
+    expect(accounts.delete(status.harnessId)).toBe(true);
     expect(status.bin).toBe(status.kind === "fx" ? path.join(backend.dataDir, "fx-stub-bin", "fx") : "/bin/echo");
-    expect(status.version).toBe(status.kind === "codex" ? null : status.kind === "fx" ? "0.0.4-fake" : "--version");
+    // Passive reads never probe Codex or disabled accounts. This fresh
+    // backend has no cached versions or account data for them.
+    if (!account?.enabled) {
+      expect(status.account).toBeNull();
+      expect(status.usage).toBeNull();
+      expect(status.loggedIn).toBeNull();
+    }
+    const shouldProbe = account?.enabled && status.kind !== "codex";
+    expect(status.version).toBe(shouldProbe ? (status.kind === "fx" ? "0.0.4-fake" : "--version") : null);
   }
+  expect(accounts.size).toBe(0);
 });

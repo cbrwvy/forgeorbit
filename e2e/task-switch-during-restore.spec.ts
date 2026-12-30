@@ -258,7 +258,21 @@ test.describe("task details stay responsive while another task's session restore
 
     const followUpText = `follow-up-during-restore-${suffix}`;
     const textareaA = panel.getByTestId("send-textarea");
+    const [initialRun] = await getRuns(request, freshBackend, taskA.id);
+    expect(initialRun).toBeDefined();
+    const submissions: string[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "POST" && new URL(req.url()).pathname === `/runs/${initialRun!.id}/input`) {
+        submissions.push(req.postDataJSON().line);
+      }
+    });
+    // Focus opens the composer's pickers. Confirm the controlled value and
+    // send readiness before Enter, without delaying the subsequent switch.
+    await textareaA.focus();
+    await expect(textareaA).toBeFocused();
     await textareaA.fill(followUpText);
+    await expect(textareaA).toHaveValue(followUpText);
+    await expect(panel.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
     // Enter (no Shift) sends — mirrors the composer's own keydown handler.
     // This POSTs /runs/<A's run>/input, which the backend bounds at
     // SPAWN_RESPONSE_BUDGET_MS (1.5s) and returns `pending: true` well
@@ -295,6 +309,7 @@ test.describe("task details stay responsive while another task's session restore
       timeout: remaining(),
     });
     const runsAWhileBShows = await getRuns(request, freshBackend, taskA.id);
+    expect(submissions, "Enter submitted A's follow-up exactly once").toEqual([followUpText]);
     expect(runsAWhileBShows.length, "A's follow-up run row exists").toBeGreaterThanOrEqual(2);
     expect(runsAWhileBShows[0]?.status, "A's follow-up spawn is still pending when B's transcript shows").toBe("running");
     // A's follow-up text must not have bled into B's transcript.
@@ -462,7 +477,14 @@ test.describe("terminals section is scoped per task", () => {
     // sections before the fix.
     const composer = panel.getByTestId("send-textarea");
     await composer.click();
-    await page.keyboard.type("re-render me", { delay: 20 });
+    // Distinguish a missed initial keystroke from a later draft reset.
+    // Keep typing into the focused control without re-focusing between keys.
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue("");
+    await page.keyboard.type("r", { delay: 20 });
+    await expect(composer).toHaveValue("r");
+    await expect(composer).toBeFocused();
+    await page.keyboard.type("e-render me", { delay: 20 });
     await expect(composer).toHaveValue("re-render me");
 
     await expect(panel.getByTestId("terminals-section")).toHaveCount(1);

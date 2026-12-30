@@ -8,8 +8,11 @@ Use macOS on Apple Silicon, Bun 1.3.5 or later, Git, Xcode Command Line Tools an
 
 ## Local development
 
+Prepare the [verified Electrobun 2.0.8 SDK](docs/electrobun.md) and export `FORGEORBIT_SDK_ROOT` before running these commands. TypeScript and Vite require the generated devkit. Keep the native model runtime and browser prerequisites separate from the frozen package install.
+
 ```sh
-bun install --frozen-lockfile
+bun --no-env-file install --frozen-lockfile --ignore-scripts
+bun run sdk:prepare
 scripts/dev-headless.sh start
 ```
 

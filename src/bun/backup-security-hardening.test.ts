@@ -10,7 +10,7 @@
  * 6. Packaged worker path resolution, production override immunity, and integrity checking.
  * 7. Extended profile security: no false dependencies from user prompts or external refs.
  * 8. Manifest path duplication rejection.
- * 9. Full complete-profile Backup -> Verify -> Restore under packaged Bun runtime (Bun 1.3.13).
+ * 9. Complete-profile backup, verification and restore under the packaged Bun runtime.
  */
 
 import { Database } from "bun:sqlite";
@@ -33,6 +33,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { verifiedRuntime } from "../../scripts/electrobun-sdk.ts";
 import {
   BackupCore,
   BackupCoreError,
@@ -678,14 +679,10 @@ describe("FO-P2-003-R4D: Security Hardening & Runtime Verification", () => {
     });
   });
 
-  // ── 6. Packaged Bun Execution (Electrobun Bun 1.3.13) ──────────────────────
+  // ── 6. Packaged Bun Execution ────────────────────────────────────────────
 
-  test("12. Packaged Bun runtime (Electrobun 1.3.13) successfully executes full isolated Backup -> Verify -> Restore round trip", async () => {
-    const electrobunBun = path.resolve(process.cwd(), "node_modules/electrobun/dist-macos-arm64/bun");
-    if (!existsSync(electrobunBun)) {
-      console.log("[test 12] Packaged Bun binary not found at", electrobunBun, "- skipping");
-      return;
-    }
+  test("12. Packaged Bun runtime (Electrobun Bun 1.4.4) executes a full isolated Backup -> Verify -> Restore round trip", async () => {
+    const electrobunBun = verifiedRuntime(path.resolve(import.meta.dir, "../.."));
 
     const testDir = path.join(testRoot, "packaged-bun-full-trip");
     mkdirSync(testDir, { recursive: true });

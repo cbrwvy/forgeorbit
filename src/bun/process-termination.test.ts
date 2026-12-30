@@ -28,8 +28,21 @@ async function launch(name: string, hup: "default" | "ignore") {
   writeFileSync(bin, `#!/bin/sh\necho $$ > "${pidFile}"\ncat >/dev/null\necho '{"type":"thread.started","thread_id":"t"}'\n${hup === "ignore" ? "trap '' HUP TERM\n" : ""}while :; do sleep 1; done\n`);
   chmodSync(bin, 0o755);
   const agent = await spawnCodexViaTmux({ taskId: `task-${name}`, runId: `run-${name}-${Date.now()}`, argv: [bin, "exec", "-"], env: {}, cwd: ROOT, promptText: "hi", onChunk: () => undefined });
-  for (let i = 0; i < 100 && !existsSync(pidFile); i++) await Bun.sleep(50);
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  // A failed tmux launch settles without a PID. Report that exit immediately,
+  // before the test timeout can leave a late read against a missing file.
+  let exit: number | "rejected" | undefined;
+  void agent.done.then(code => { exit = code; }, () => { exit = "rejected"; });
+  let pid = 0;
+  for (let i = 0; i < 80; i++) {
+    if (exit !== undefined) throw new Error(`tmux fixture exited before readiness (code ${exit})`);
+    if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf8").trim());
+    if (Number.isSafeInteger(pid) && pid > 1) break;
+    await Bun.sleep(50);
+  }
+  if (!Number.isSafeInteger(pid) || pid <= 1) {
+    agent.kill();
+    throw new Error("tmux fixture did not report its PID");
+  }
   spawned.push(pid);
   return { agent, pid };
 }

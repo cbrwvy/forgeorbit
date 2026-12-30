@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { BROWSER_ISOLATION_ARGS, chromiumIsolationOptions, type BrowserController, type BrowserEngine, type PageRead } from "./browser-engine.ts";
+import { BROWSER_ISOLATION_ARGS, chromiumIsolationOptions, launchChromiumSession, type BrowserController, type BrowserEngine, type PageRead } from "./browser-engine.ts";
 import { browserHttp } from "./browser-http.ts";
 import { BrowserSessionManager, isOwnedProfile, type BrowserJournalEvent } from "./browser-session.ts";
 import { BROWSER_LIMITS } from "../shared/browser/types.ts";
@@ -77,9 +77,12 @@ test("a session launches an isolated profile and records creation without page c
   expect(JSON.stringify(events)).not.toContain("cookie");
   expect(isOwnedProfile(root, path.join(root, session.id))).toBe(true);
   const options = chromiumIsolationOptions(path.join(root, session.id));
+  expect(options.chromiumSandbox).toBe(true);
+  expect(options.args).not.toContain("--no-sandbox");
   expect(options.channel).toBeUndefined();
   expect(options.executablePath).toBeUndefined();
   expect(options.acceptDownloads).toBe(false);
+  expect(options.env.CFFIXED_USER_HOME).toBe(path.join(root, session.id));
   expect(options.env.HOME).toBe(path.join(root, session.id));
   expect(BROWSER_ISOLATION_ARGS.join(" ")).toContain("--use-mock-keychain");
   expect(BROWSER_ISOLATION_ARGS.join(" ")).toContain("--password-store=basic");
@@ -243,5 +246,48 @@ test("browser control does not import agent execution", () => {
     expect(source).not.toContain("openai");
     expect(source).not.toContain("anthropic");
     expect(source).not.toContain("orchestrator");
+  }
+});
+
+test("Chromium startup distinguishes missing executables, profile refusal and early exit without leaking diagnostics", async () => {
+  for (const [reason, status, code] of [
+    ["spawn /private/example ENOENT", 503, "browser_runtime_unavailable"],
+    ["spawn /private/example EACCES", 503, "browser_runtime_unavailable"],
+    ["[pid=123] Failed to create socket directory.", 503, "browser_runtime_unavailable"],
+    ["browserType.launchPersistentContext: [pid=123] process exited", 500, "browser_crashed"],
+  ] as const) {
+    const result = await launchChromiumSession(async () => { throw new Error(reason + " PRIVATE_DETAIL"); },
+      "unused", "production").catch(error => error);
+    expect(result).toMatchObject({ status, code });
+    expect(result.message).not.toContain("PRIVATE_DETAIL");
+  }
+});
+
+test("partial Chromium startup closes the context before removing the session profile", async () => {
+  for (const stage of ["page", "controller"]) {
+    const root = tempRoot();
+    let closed = 0;
+    const context = {
+      pages: () => [],
+      newPage: async () => {
+        if (stage === "page") throw new Error("page unavailable");
+        return { on() {} };
+      },
+      on() {},
+      route: async () => { throw new Error("route unavailable"); },
+      close: async () => { closed++; },
+    } as unknown as import("playwright").BrowserContext;
+    const manager = new BrowserSessionManager({ root, mode: "production", engine: {
+      launch: (dir, mode) => launchChromiumSession(async () => context, dir, mode),
+    } });
+    try {
+      await expect(manager.create()).rejects.toMatchObject({ status: 500, code: "browser_crashed" });
+      expect(closed).toBe(1);
+      expect(await manager.listActive()).toEqual([]);
+      expect(readdirSync(root).filter(name => name.startsWith("brw_"))).toEqual([]);
+    } finally {
+      manager.closeSync();
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });

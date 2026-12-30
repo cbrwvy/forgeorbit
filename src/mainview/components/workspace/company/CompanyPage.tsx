@@ -107,6 +107,7 @@ export function CompanyPage({ onOpenPortfolioManager, focus, onOpenProject, onOp
   };
 
   const tree = data.tree;
+  const showRefresh = tab !== "activity" || !!employeeId;
 
   return (
     <div className="glass-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pb-[calc(1.25rem+var(--shell-dock-clearance))]" data-testid="company-page">
@@ -135,7 +136,19 @@ export function CompanyPage({ onOpenPortfolioManager, focus, onOpenProject, onOp
               </button>
             ))}
           </div>
-          {(tab !== "activity" || employeeId) && <Button type="button" variant="ghost" size="sm" data-testid="company-refresh" onClick={() => data.reload()}><I18nText id="common.refresh" /></Button>}
+          {/* Reserve the localized button width so selecting a tab never moves its hit target. */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="company-refresh"
+            className={showRefresh ? undefined : "invisible"}
+            disabled={!showRefresh}
+            aria-hidden={!showRefresh}
+            onClick={() => data.reload()}
+          >
+            <I18nText id="common.refresh" />
+          </Button>
       </PageHeader>
 
       <div id="company-panel" role="tabpanel" aria-labelledby={`company-tab-${tab}`} className="flex flex-col gap-6 px-4 pb-8 sm:px-page">

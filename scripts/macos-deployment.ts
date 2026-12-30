@@ -1,8 +1,8 @@
 // Load floor for Mach-O we compile ourselves.
 //
-// Electrobun 1.18.1 ships libNativeWrapper.dylib with minos 14.0. That is the
+// Electrobun 2.0.8 ships libNativeWrapper.dylib with minos 14.0. That is the
 // highest floor among binaries the inner app must load, and we do not rebuild
-// the SDK. The DMG's self-extractor is a separate prebuilt (minos 14.8.5).
+// the SDK. The DMG's self-extractor is a separate prebuilt.
 // Compiling with the host SDK and no -target makes clang stamp minos 27.0,
 // which raises the whole app to this build machine.
 //

@@ -8,7 +8,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { macBundleVersion, versionParts } from "../src/shared/release-version.ts";
+import { macBundleVersion, versionParts, type BuildMetadata } from "../src/shared/release-version.ts";
 import { hookMetadata, json } from "./release-metadata.ts";
 
 export const BUNDLE_COPYRIGHT = "© 2026 ForgeOrbit contributors";
@@ -53,30 +53,28 @@ async function patchFile(plistPath: string, version: string, buildNumber: number
   console.log(`[macos-bundle-metadata] ${path.relative(process.cwd(), plistPath)}`);
 }
 
-/** Electrobun postBuild / postWrap entry. Wrapper path wins when both are set. */
-export async function patchHookBundles(): Promise<void> {
-  const metadata = hookMetadata();
-  const version = metadata.productVersion;
-  if (!version) throw new Error("ELECTROBUN_APP_VERSION is required to stamp Info.plist");
-  const wrapper = process.env.ELECTROBUN_WRAPPER_BUNDLE_PATH;
-  if (wrapper) {
-    await patchFile(path.join(wrapper, "Contents", "Info.plist"), version, metadata.buildNumber);
-    await writeFile(path.join(wrapper, "Contents/Resources/forgeorbit-build.json"), json(metadata));
-    return;
+/** Hutch exposes the raw app name to both hooks. Only the output directory
+ * and bundle name include the channel, and stable bundles omit the suffix. */
+export function hookContents(metadata: BuildMetadata, hook: "postBuild" | "postWrap", env = process.env, project = process.cwd()): string {
+  const { channel, platform, arch, identifier } = metadata;
+  const name = identifier === "app.forgeorbit.qa" ? "ForgeOrbitQA" : "ForgeOrbit";
+  const dir = path.join(project, "build", `${channel}-${platform}-${arch}`);
+  if (env.ELECTROBUN_APP_NAME !== name || env.ELECTROBUN_BUILD_DIR !== dir) throw new Error("Unexpected Hutch package path or name");
+  const app = path.join(dir, name + (channel === "stable" ? "" : "-dev") + (platform === "macos" ? ".app" : ""));
+  const wrapper = env.ELECTROBUN_WRAPPER_BUNDLE_PATH;
+  if (hook === "postWrap" ? channel !== "stable" || wrapper !== app : wrapper !== undefined) {
+    throw new Error("Unexpected Hutch wrapper path or channel");
   }
-  const buildDir = process.env.ELECTROBUN_BUILD_DIR;
-  const appName = process.env.ELECTROBUN_APP_NAME;
-  if (!buildDir || !appName) {
-    throw new Error("ELECTROBUN_BUILD_DIR and ELECTROBUN_APP_NAME are required to stamp Info.plist");
-  }
-  if (process.env.ELECTROBUN_OS && process.env.ELECTROBUN_OS !== "macos") {
-    await writeFile(path.join(buildDir, appName, "Resources/forgeorbit-build.json"), json(metadata));
-    return;
-  }
-  await patchFile(path.join(buildDir, `${appName}.app`, "Contents", "Info.plist"), version, metadata.buildNumber);
-  await writeFile(path.join(buildDir, `${appName}.app`, "Contents/Resources/forgeorbit-build.json"), json(metadata));
+  return platform === "macos" ? path.join(app, "Contents") : app;
 }
 
-if (import.meta.main) {
-  await patchHookBundles();
+async function stamp(hook: "postBuild" | "postWrap"): Promise<void> {
+  const metadata = hookMetadata();
+  const contents = hookContents(metadata, hook);
+  if (metadata.platform === "macos") await patchFile(path.join(contents, "Info.plist"), metadata.productVersion, metadata.buildNumber);
+  await writeFile(path.join(contents, "Resources/forgeorbit-build.json"), json(metadata));
 }
+
+export const patchHookBundles = () => stamp("postBuild");
+// Hutch imports the hook module and awaits its default function.
+export default function postWrap() { return stamp("postWrap"); }

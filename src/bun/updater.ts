@@ -1,14 +1,24 @@
-import { Updater } from "electrobun/bun";
+import { Updater } from "electrobun/main/updater";
 import { publishGlobalEvent } from "./orchestrator.ts";
 import type { UpdateStatus } from "../shared/types.ts";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { validateBuildMetadata } from "../shared/release-version.ts";
-import { installUpdateGuard, updatesEnabled } from "./update-policy.ts";
+import { readPackagedMetadata } from "./build-info.ts";
+import { installUpdateGuard, nativeUpdateBlockReason, updatesEnabled } from "./update-policy.ts";
 
 function guardedUpdater() {
-  return installUpdateGuard(Updater, () => validateBuildMetadata(JSON.parse(readFileSync(
-    path.join(path.dirname(process.execPath), "../Resources/forgeorbit-build.json"), "utf8"))));
+  return installUpdateGuard(Updater, () => {
+    const build = readPackagedMetadata();
+    if (!build) throw new Error("Missing or invalid ForgeOrbit build metadata");
+    return build;
+  });
+}
+
+function nativeUpdatesAllowed(): boolean {
+  if (!updatesEnabled(process.env)) return false;
+  const build = readPackagedMetadata();
+  const reason = nativeUpdateBlockReason(build);
+  if (!reason) return true;
+  if (build?.channel !== "dev") setStatus("error", { error: reason });
+  return false;
 }
 
 /**
@@ -90,8 +100,8 @@ export function isAllowedUpdateBaseUrl(baseUrl: string | null | undefined): bool
  * race otherwise.
  */
 export async function checkForUpdate(): Promise<void> {
-  if (!updatesEnabled(process.env)) {
-    setStatus("idle");
+  if (!nativeUpdatesAllowed()) {
+    if (snapshot.status !== "error") setStatus("idle");
     return;
   }
   if (inFlight) return inFlight;
@@ -152,16 +162,10 @@ export async function checkForUpdate(): Promise<void> {
 }
 
 /**
- * Apply the staged update: Electrobun replaces the .app on disk, quits, and
- * relaunches into the new bundle. There's no return path — by the time the
- * underlying promise resolves the process is already exiting. Callers are
- * responsible for checking `getUpdateSnapshot().status === "ready"` first;
- * we don't re-guard here because the only caller is a route handler that
- * already does the synchronous check and would have rejected the request
- * back to the client at that point.
+ * Recheck the native gate and staged status even when a route already did so.
  */
 export async function applyUpdate(): Promise<void> {
-  if (!updatesEnabled(process.env) || snapshot.status !== "ready") throw new Error("Updates disabled or no accepted staged update");
+  if (!nativeUpdatesAllowed() || snapshot.status !== "ready") throw new Error("Updates disabled or no accepted staged update");
   guardedUpdater();
   const baseUrl = await Updater.localInfo.baseUrl();
   if (!isAllowedUpdateBaseUrl(baseUrl)) {
@@ -178,7 +182,7 @@ export async function applyUpdate(): Promise<void> {
  * don't end up with two timers running.
  */
 export function startUpdaterLoop(): void {
-  if (!updatesEnabled(process.env)) return;
+  if (!nativeUpdatesAllowed()) return;
   if (pollTimer) return;
   // Defer the first check past app-start critical-path so it doesn't slow
   // window open / DB warmup. 5 s is well under the user's first interaction.

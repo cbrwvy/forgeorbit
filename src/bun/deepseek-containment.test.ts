@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
@@ -11,7 +12,7 @@ afterEach(() => {
 });
 
 test("a path Seatbelt allows a project hard link to read an outside inode", () => {
-  const root = mkdtempSync("/private/tmp/fo-ds-hl-");
+  const root = mkdtempSync(path.join(tmpdir(), "fo-ds-hl-"));
   roots.push(root);
   const project = path.join(root, "project");
   const outside = path.join(root, "outside");
@@ -42,7 +43,7 @@ catch (e) { process.stdout.write("DENY " + (e.code || "error")); }
 });
 
 test("a setsid child survives its parent's process-group signal", async () => {
-  const root = mkdtempSync("/private/tmp/fo-ds-pg-");
+  const root = mkdtempSync(path.join(tmpdir(), "fo-ds-pg-"));
   roots.push(root);
   const marker = path.join(root, "child-pid");
   const parent = spawn(process.execPath, ["-e", `

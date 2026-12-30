@@ -37,6 +37,7 @@ import {
 import { BackupRestore, RestoreError } from "./backup-restore.ts";
 import { resolveDataDir } from "./data-dir.ts";
 import { verifyBackupWorkerPackage } from "../../scripts/backup-worker-package.ts";
+import { verifiedRuntime } from "../../scripts/electrobun-sdk.ts";
 import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
 
@@ -1519,12 +1520,8 @@ test("33. Cheap post-completion filesystem verification does not block event loo
   }
 });
 
-test("34. Packaged Bun runtime compatibility test (Bun 1.3.13 Electrobun)", async () => {
-  const electrobunBun = path.resolve(process.cwd(), "node_modules/electrobun/dist-macos-arm64/bun");
-  if (!existsSync(electrobunBun)) {
-    console.log("[test 34] Packaged Bun binary not found at", electrobunBun, "- skipping");
-    return;
-  }
+test("34. Packaged Bun runtime compatibility test (Electrobun Bun 1.4.4)", async () => {
+  const electrobunBun = verifiedRuntime(path.resolve(import.meta.dir, "../.."));
 
   const root = mkdtempSync(path.join(tmpdir(), "fo-iso-packaged-bun-"));
   const srcDbPath = path.join(root, "src.sqlite");
@@ -1538,16 +1535,13 @@ test("34. Packaged Bun runtime compatibility test (Bun 1.3.13 Electrobun)", asyn
 
   const runner = new BackupProcessRunner({ bunExecutable: electrobunBun });
   try {
-    // 1. backupDatabase with packaged Bun 1.3.13
     const backupRes = await runner.backupDatabase(srcDbPath, backupOut);
     expect(backupRes.path).toBe(backupOut);
     expect(existsSync(backupOut)).toBe(true);
 
-    // 2. verifyDatabase with packaged Bun 1.3.13
     const verifyDbRes = await runner.verifyDatabase(backupOut);
     expect(verifyDbRes.ok).toBe(true);
 
-    // 3. createSnapshot with packaged Bun 1.3.13
     const snapRes = await runner.createSnapshot(srcDbPath, snapDir, {
       isExplicitPath: true,
       knowledgeRootDir: knowledgeDir,
@@ -1557,11 +1551,9 @@ test("34. Packaged Bun runtime compatibility test (Bun 1.3.13 Electrobun)", asyn
     expect(existsSync(path.join(snapDir, "manifest.json"))).toBe(true);
     expect(snapRes.manifest.verified).toBe(true);
 
-    // 4. verifySnapshot with packaged Bun 1.3.13
     const verifySnapRes = await runner.verifySnapshot(snapDir);
     expect(verifySnapRes.ok).toBe(true);
 
-    // 5. restoreSnapshot with packaged Bun 1.3.13
     const restoreRes = await runner.restoreSnapshot(snapDir, restoreDir, {
       dbFilename: "restored.sqlite",
       createDirectory: true,

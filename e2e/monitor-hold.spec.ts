@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, openAllTasks } from "./helpers";
+import { gotoApp, openAllTasks, putPreference } from "./helpers";
 
 /**
  * E2E coverage for TT4 of `docs/plans/claude-code-monitors-hold-running.md`:
@@ -184,6 +184,11 @@ function taskInColumn(page: Page, label: string, title: string) {
 }
 
 test.describe("claude code monitor hold", () => {
+  // Both scenarios locate columns by English headings on a shared backend.
+  test.beforeEach(async ({ request, backend }) => {
+    await putPreference(request, backend, "locale", "en");
+  });
+
   test("a live Monitor holds the card in running (badge, hold line, tab) and releases it to review once the monitor settles", async ({
     page,
     request,
